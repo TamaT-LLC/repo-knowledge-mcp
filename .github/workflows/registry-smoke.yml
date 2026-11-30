@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  REGISTRY_SMOKE_NPM_VERSION: 12.0.2
+  REGISTRY_SMOKE_NPM_VERSION: 12.2.3
 
 jobs:
   registry-smoke:
