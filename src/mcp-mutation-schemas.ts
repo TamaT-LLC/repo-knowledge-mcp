@@ -392,12 +392,11 @@ const SubmitFinalizeInputSchema = z.strictObject({
   submission_id: NonEmptyStringSchema,
 });
 
-export const SubmitDistillationInputSchema = compileWhenHot(
-  z.discriminatedUnion("phase", [
-    SubmitExtractInputSchema,
-    SubmitFinalizeInputSchema,
-  ]),
-);
+// Not compileWhenHot: compiling measured 1.1–3.5×, not reliably faster.
+export const SubmitDistillationInputSchema = z.discriminatedUnion("phase", [
+  SubmitExtractInputSchema,
+  SubmitFinalizeInputSchema,
+]);
 
 const SubmitSkippedResultMcpSchema = z.strictObject({
   skip_reason: SkipReasonSchema,
