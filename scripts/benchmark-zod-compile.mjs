@@ -72,6 +72,16 @@ function percentile(values, p) {
 const round = (value, digits = 2) =>
   value === null ? null : Number(value.toFixed(digits));
 
+const roundTiming = (timing) =>
+  timing === null
+    ? null
+    : {
+        compiled_us: round(timing.compiled_us, 3),
+        inputs: timing.inputs,
+        ratio: round(timing.ratio),
+        runtime_us: round(timing.runtime_us, 3),
+      };
+
 const loadBefore = loadavg();
 await rm(WORK, { force: true, recursive: true });
 await mkdir(WORK, { recursive: true });
@@ -104,14 +114,14 @@ try {
   const timing = (rows, key) => {
     const measured = rows.map((row) => row[key]).filter(Boolean);
     if (measured.length === 0) return null;
+    // Unrounded, so the summary compares the real ratio with MIN_RATIO; the
+    // output rounds it.
     return {
-      compiled_us: round(median(measured.map((row) => row.compiled_us)), 3),
+      compiled_us: median(measured.map((row) => row.compiled_us)),
       inputs: measured.reduce((sum, row) => sum + row.inputs, 0),
       // Inputs differ between files, so the ratio is taken within each file.
-      ratio: round(
-        median(measured.map((row) => row.runtime_us / row.compiled_us)),
-      ),
-      runtime_us: round(median(measured.map((row) => row.runtime_us)), 3),
+      ratio: median(measured.map((row) => row.runtime_us / row.compiled_us)),
+      runtime_us: median(measured.map((row) => row.runtime_us)),
     };
   };
 
@@ -201,7 +211,11 @@ try {
           first_ms: round(row.first_ms),
           steady_median_ms: round(row.steady_median_ms),
         })),
-        schemas,
+        schemas: schemas.map((schema) => ({
+          ...schema,
+          invalid: roundTiming(schema.invalid),
+          valid: roundTiming(schema.valid),
+        })),
         summary,
       },
       null,

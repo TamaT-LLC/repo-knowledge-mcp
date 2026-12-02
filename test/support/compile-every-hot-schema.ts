@@ -32,9 +32,17 @@ function settle<T>(
   }
 }
 
-/** A ZodError compares by its issues; anything else as it is. */
-function issuesOf(error: unknown): unknown {
-  return error instanceof z.ZodError ? error.issues : error;
+/**
+ * A ZodError compares by its issues, another Error by its name, message and
+ * cause (not its stack, which differs between the two parsers), anything else
+ * as it is.
+ */
+function describeError(error: unknown): unknown {
+  if (error instanceof z.ZodError) return error.issues;
+  if (error instanceof Error) {
+    return { cause: error.cause, message: error.message, name: error.name };
+  }
+  return error;
 }
 
 /**
@@ -57,7 +65,7 @@ function agree<T>(
     }
     return outcome.ok
       ? { ok: true, value: view(outcome.value) }
-      : { ok: false, error: issuesOf(outcome.error) };
+      : { ok: false, error: describeError(outcome.error) };
   };
   const [a, b] = [seen(actual), seen(expected)];
   // isDeepStrictEqual ignores key order, which output serialised as JSON keeps.
