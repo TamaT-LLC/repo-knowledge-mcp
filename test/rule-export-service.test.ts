@@ -453,6 +453,33 @@ describe("RuleExportService", () => {
     expect(capture.calls).toBe(4);
   });
 
+  it("restarts confirmation after a writer seen only after a capture", async () => {
+    const home = await createRuleExportHome(temporaryDirectories);
+    // Two disagreeing captures use the whole confirmation budget; a writer
+    // then starts during the third capture and finishes before the next look.
+    capture.changing = true;
+    capture.onCapture = async () => {
+      if (capture.calls === 3) {
+        await startWriter(home.globalRoot);
+        capture.changing = false;
+      }
+    };
+    let polls = 0;
+    journal.onRead = async (root) => {
+      polls += 1;
+      if (polls === 7) await finishWriter(root);
+    };
+    const exporter = new RuleExportService({
+      retry: { attempts: 2, delayMs: 1 },
+      storageRoot: home.storageRoot,
+    });
+
+    expect(await exporter.collect({ origin: "all", store: "global" })).toEqual(
+      GLOBAL_RULES,
+    );
+    expect(capture.calls).toBe(5);
+  });
+
   it("reads the hint with the shared schema, so a hint without rationale is prose", async () => {
     const home = await createRuleExportHome(temporaryDirectories);
     const id = "kn_01ARZ3NDEKTSV4RRFFQ69G5FC2";
@@ -714,13 +741,30 @@ describe("renderRuleExport", () => {
     );
   });
 
-  it("fences a scope longer than any backtick run in the rule text", () => {
-    // A lone backtick in the rule must not pair with the scope's fence.
-    expect(
+  it("escapes an unclosed backtick in a scoped rule so it pairs with no scope backtick", () => {
+    const line = (text: string, scope: string[]) =>
       render("claude-md", "repository", [
-        { ...rule("repoPlain"), rule: "use `foo", scope: ["src/**"] },
-      ]).split("\n")[3],
-    ).toBe("- use `foo（適用範囲: ``src/**``）");
+        { ...rule("repoPlain"), rule: text, scope },
+      ]).split("\n")[3];
+
+    // A lone backtick in the rule must pair neither with the fence nor with
+    // a backtick inside the scope pattern.
+    expect(line("use `foo", ["src/**"])).toBe(
+      "- use \\`foo（適用範囲: `src/**`）",
+    );
+    expect(line("use `foo", ["src/`bar"])).toBe(
+      "- use \\`foo（適用範囲: `` src/`bar ``）",
+    );
+    // A code span the rule closes itself is kept; only the unclosed run is escaped.
+    expect(line("run `npm ci` then ``x", ["a`b"])).toBe(
+      "- run `npm ci` then \\`\\`x（適用範囲: `` a`b ``）",
+    );
+    // An already escaped backtick stays a literal and opens nothing.
+    expect(line("keep \\`as is", ["src/**"])).toBe(
+      "- keep \\`as is（適用範囲: `src/**`）",
+    );
+    // An unscoped rule is left as stored.
+    expect(line("use `foo", [])).toBe("- use `foo");
   });
 
   it("names the paths of a scoped rule in code spans no backtick can close", () => {

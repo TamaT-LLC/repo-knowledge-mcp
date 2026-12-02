@@ -292,6 +292,11 @@ async function captureConsistently(
       const after = await observeCanonicalWriter(storeRoot);
       // A journal left during the capture gets its second look next round.
       if (after.state === "abandoned") abandoned = after.prepared.join("/");
+      if (after.state !== "idle") {
+        // A writer seen only after the capture changes the store as well.
+        captures = 0;
+        previousDigest = undefined;
+      }
       if (capture === undefined) {
         failed = after.state === "idle" ? failed + 1 : 0;
         if (failed >= 2) throw failure;
