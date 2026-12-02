@@ -4,11 +4,12 @@ import { z } from "zod";
  * Uses of one schema (`parse`, `safeParse`, `validate` or
  * `~standard.validate`) that stay on the runtime parser; the next use compiles
  * it. `scripts/benchmark-zod-compile.mjs` measures every mark on the test
- * suite's inputs: compiling cost 0.02–4 ms per schema, valid inputs then
- * parsed 1.5–20× faster (median 3.5×), and over two runs the break-even was
- * 230–240 uses at the median and 400–410 at the 75th percentile. One
- * threshold for every schema bounds the loss to one compile, in a process
- * that has already used that schema this often.
+ * suite's inputs and reports, per mark, the uses after which compiling has
+ * paid for itself (`break_even_uses`). Those vary with the machine and its
+ * load, and some marks need more than this many; see the script's `summary`
+ * (`above_threshold`). One threshold for every schema bounds the loss to one
+ * compile (a few milliseconds at most), in a process that has already used
+ * that schema this often.
  */
 const DEFAULT_COMPILE_AFTER_USES = 500;
 
@@ -55,6 +56,11 @@ let enabled: Required<CompileWhenHotOptions> | undefined;
  *   can use it 500 times (not a dev tool or a setup step that parses a few
  *   times per run). `scripts/benchmark-zod-compile.mjs` measures every mark:
  *   to judge a new one, mark the schema and run it.
+ * - Most inputs it sees are valid. A compiled schema is slower on an invalid
+ *   input than the runtime parser (it checks, then the runtime parser
+ *   reports the issues), so a `safeParse` that mostly fails, such as one
+ *   used to tell inputs apart, is better left unmarked. The script lists the
+ *   marks whose invalid inputs got slower (`slower_when_invalid`).
  * - Its checks, refinements and transforms have no side effects. After the
  *   switch, an invalid input runs them twice: once in the compiled copy, and
  *   again in the runtime parser that reports the issues.

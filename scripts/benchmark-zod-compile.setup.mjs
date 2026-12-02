@@ -20,6 +20,7 @@ if (OUT === undefined) throw new Error("RKM_ZOD_BENCH_OUT is not set");
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const MAX_INPUTS = 64;
 const MIN_SAMPLE_MS = 20;
+const CALLS_PER_READ = 256;
 /** Payload schemas whose inputs the reduceDomainRecords stage reuses. */
 const PAYLOADS = new Set([
   "src/domain-schemas.ts#CommentObservationSchema",
@@ -106,8 +107,14 @@ enableCompileWhenHot({
   },
 });
 
-/** Mean microseconds per call of `run` over the inputs, after a warm-up. */
+/**
+ * Mean microseconds per call of `run` over the inputs, after a warm-up. The
+ * clock is read once per batch of at least CALLS_PER_READ calls, so its cost
+ * does not pull the ratio of a schema that parses in tens of nanoseconds
+ * towards 1.
+ */
 function microsecondsPerCall(run, inputs) {
+  const rounds = Math.ceil(CALLS_PER_READ / inputs.length);
   for (let round = 0; round < 20; round += 1) {
     for (const input of inputs) run(input);
   }
@@ -115,8 +122,10 @@ function microsecondsPerCall(run, inputs) {
   const start = performance.now();
   let elapsed = 0;
   while (elapsed < MIN_SAMPLE_MS) {
-    for (const input of inputs) run(input);
-    calls += inputs.length;
+    for (let round = 0; round < rounds; round += 1) {
+      for (const input of inputs) run(input);
+    }
+    calls += rounds * inputs.length;
     elapsed = performance.now() - start;
   }
   return (elapsed * 1000) / calls;

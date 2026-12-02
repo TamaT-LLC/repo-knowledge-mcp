@@ -15,8 +15,9 @@
 //     invalid ones separately. A compiled invalid input runs the compiled check
 //     and then the runtime parser, so it is slower; valid inputs decide.
 //   - compile_ms: median time of three z.compile() calls in a warm process.
-// A mark appears once per test file that uses it; the report takes the median
-// over files. The inputs are whatever the tests pass, so the figures are a
+// A mark appears once per test file that uses it, each with that file's
+// inputs; the report takes the median over files, of the times and of each
+// file's ratio. The inputs are whatever the tests pass, so the figures are a
 // guide, not a production profile.
 //
 // Stage 2 times reduceDomainRecords() (the projection rebuild's parse step)
@@ -27,9 +28,18 @@
 // Figures for small schemas move between runs; for a mark near 1.5×, run this
 // twice and keep the mark only if both runs clear it.
 //
-// Output: one JSON object. `summary.below_1_5x` lists marks whose valid inputs
-// are less than 1.5× faster compiled; `summary.no_inputs` lists marks the
-// suite never validated, which this cannot measure. os.loadavg() is recorded
+// Output: one JSON object. In `summary`:
+//   - below_1_5x: marks whose valid inputs are less than 1.5× faster compiled.
+//   - no_inputs: marks the suite never validated, which this cannot measure.
+//   - unknown: how many rows (one per mark per test file) could not be named
+//     by their definition; they appear as "unknown" in `schemas`.
+//   - above_threshold: marks that need more than THRESHOLD_USES uses to pay
+//     for the compile. A loss of one compile each, so this is a report, not a
+//     failure.
+//   - slower_when_invalid: marks whose invalid inputs are slower compiled. A
+//     report too: it matters only where most inputs are invalid.
+// The process exits with 1 when below_1_5x, no_inputs or unknown is not
+// empty, so a run can gate a change to the marks. os.loadavg() is recorded
 // before and after, as in benchmark-global-rules.mjs.
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -78,9 +88,11 @@ try {
   );
 
   const byName = new Map();
+  let unknownMarks = 0;
   for (const line of (await readFile(out, "utf8")).split("\n")) {
     if (line === "") continue;
     const row = JSON.parse(line);
+    if (row.name === "unknown") unknownMarks += 1;
     const rows = byName.get(row.name) ?? [];
     rows.push(row);
     byName.set(row.name, rows);
@@ -89,13 +101,14 @@ try {
   const timing = (rows, key) => {
     const measured = rows.map((row) => row[key]).filter(Boolean);
     if (measured.length === 0) return null;
-    const runtimeUs = median(measured.map((row) => row.runtime_us));
-    const compiledUs = median(measured.map((row) => row.compiled_us));
     return {
-      compiled_us: round(compiledUs, 3),
+      compiled_us: round(median(measured.map((row) => row.compiled_us)), 3),
       inputs: measured.reduce((sum, row) => sum + row.inputs, 0),
-      ratio: round(runtimeUs / compiledUs),
-      runtime_us: round(runtimeUs, 3),
+      // Inputs differ between files, so the ratio is taken within each file.
+      ratio: round(
+        median(measured.map((row) => row.runtime_us / row.compiled_us)),
+      ),
+      runtime_us: round(median(measured.map((row) => row.runtime_us)), 3),
     };
   };
 
@@ -109,7 +122,14 @@ try {
     }
     const compileMs = median(used.map((row) => row.compile_ms));
     const valid = timing(used, "valid");
-    const saveUs = valid === null ? null : valid.runtime_us - valid.compiled_us;
+    const saveUs =
+      valid === null
+        ? null
+        : median(
+            used
+              .filter((row) => row.valid)
+              .map((row) => row.valid.runtime_us - row.valid.compiled_us),
+          );
     schemas.push({
       break_even_uses:
         saveUs !== null && saveUs > 0
@@ -145,6 +165,26 @@ try {
     ),
   );
 
+  const summary = {
+    above_threshold: schemas
+      .filter((schema) => (schema.break_even_uses ?? 0) > THRESHOLD_USES)
+      .map((schema) => schema.name),
+    below_1_5x: schemas
+      .filter((schema) => (schema.valid?.ratio ?? 0) < MIN_RATIO)
+      .map((schema) => schema.name),
+    break_even_median_uses: breakEvens.length === 0 ? null : median(breakEvens),
+    break_even_p75_uses:
+      breakEvens.length === 0 ? null : percentile(breakEvens, 0.75),
+    marks: byName.size,
+    measured: schemas.length,
+    no_inputs: noInputs.sort(),
+    slower_when_invalid: schemas
+      .filter((schema) => schema.invalid !== null && schema.invalid.ratio < 1)
+      .map((schema) => schema.name),
+    threshold_uses: THRESHOLD_USES,
+    unknown: unknownMarks,
+  };
+
   console.log(
     JSON.stringify(
       {
@@ -161,24 +201,19 @@ try {
           steady_median_ms: round(row.steady_median_ms),
         })),
         schemas,
-        summary: {
-          below_1_5x: schemas
-            .filter((schema) => (schema.valid?.ratio ?? 0) < MIN_RATIO)
-            .map((schema) => schema.name),
-          break_even_median_uses:
-            breakEvens.length === 0 ? null : median(breakEvens),
-          break_even_p75_uses:
-            breakEvens.length === 0 ? null : percentile(breakEvens, 0.75),
-          marks: byName.size,
-          measured: schemas.length,
-          no_inputs: noInputs.sort(),
-          threshold_uses: THRESHOLD_USES,
-        },
+        summary,
       },
       null,
       2,
     ),
   );
+  if (
+    summary.below_1_5x.length > 0 ||
+    summary.no_inputs.length > 0 ||
+    summary.unknown > 0
+  ) {
+    process.exitCode = 1;
+  }
 } finally {
   await rm(work, { force: true, recursive: true });
 }
