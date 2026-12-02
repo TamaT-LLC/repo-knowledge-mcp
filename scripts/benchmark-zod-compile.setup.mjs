@@ -6,28 +6,27 @@
 // keeps the runtime parser and records the inputs the suite passes it. After
 // each test file, every mark that received inputs is measured on them:
 // runtime versus z.compile() per call, and the cost of z.compile() itself.
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { appendFileSync, readFileSync } from "node:fs";
+import { relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { afterAll } from "vitest";
 import { z } from "zod";
 
 import { enableCompileWhenHot } from "../src/zod-compile-when-hot.js";
+import { MARKS, PAYLOADS } from "./benchmark-zod-compile.paths.mjs";
 
-const OUT = process.env.RKM_ZOD_BENCH_OUT;
-if (OUT === undefined) throw new Error("RKM_ZOD_BENCH_OUT is not set");
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const MAX_INPUTS = 64;
 const MIN_SAMPLE_MS = 20;
 const CALLS_PER_READ = 256;
-/** Payload schemas whose inputs the reduceDomainRecords stage reuses. */
-const PAYLOADS = new Set([
-  "src/domain-schemas.ts#CommentObservationSchema",
-  "src/domain-schemas.ts#PullRequestObservationSchema",
-  "src/domain-schemas.ts#PullRequestSnapshotSchema",
-  "src/domain-schemas.ts#ThreadObservationSchema",
-]);
+/** Where each payload schema's valid inputs go, by mark name. */
+const PAYLOAD_FILES = new Map(
+  Object.entries(PAYLOADS).map(([name, file]) => [
+    `src/domain-schemas.ts#${name}`,
+    file,
+  ]),
+);
 
 const sources = new Map();
 function sourceLines(file) {
@@ -188,17 +187,16 @@ afterAll(() => {
       name: mark.name,
       valid: timing(valid),
     });
-    if (PAYLOADS.has(mark.name) && valid.length > 0) {
-      const dir = `${OUT}.payloads`;
-      mkdirSync(dir, { recursive: true });
+    const payloadFile = PAYLOAD_FILES.get(mark.name);
+    if (payloadFile !== undefined && valid.length > 0) {
       appendFileSync(
-        join(dir, `${mark.name.split("#")[1]}.jsonl`),
+        payloadFile,
         valid.map((input) => `${JSON.stringify(input)}\n`).join(""),
       );
     }
   }
   appendFileSync(
-    OUT,
+    MARKS,
     lines.map((line) => `${JSON.stringify(line)}\n`).join(""),
   );
 });

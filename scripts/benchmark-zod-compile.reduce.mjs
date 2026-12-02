@@ -1,30 +1,30 @@
 /* global performance, process */
 // Child process for scripts/benchmark-zod-compile.mjs; see that file.
 //
-// Usage: node benchmark-zod-compile.reduce.mjs <payloadDir> <prs> <mode>
+// Usage: node benchmark-zod-compile.reduce.mjs <prs> <mode>
 // Builds a canonical history of <prs> pull requests from the payloads the
-// suite recorded (per PR: 1 PR, 1 snapshot, 5 threads, 15 comments) and times
+// suite recorded (benchmark-zod-compile.paths.mjs) (per PR: 1 PR, 1 snapshot, 5 threads, 15 comments) and times
 // reduceDomainRecords() over it, with compileWhenHot off (`runtime`) or on
 // (`compiled`). Prints one JSON line.
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 
 import { reduceDomainRecords } from "../dist/domain-projection.js";
 import { enableCompileWhenHot } from "../dist/zod-compile-when-hot.js";
+import { PAYLOADS } from "./benchmark-zod-compile.paths.mjs";
 
-const [payloadDir, prsArgument, mode] = process.argv.slice(2);
+const [prsArgument, mode] = process.argv.slice(2);
 const prs = Number(prsArgument);
 const MIX = [
-  ["PullRequestObserved", "PullRequestObservationSchema", 1],
-  ["PullRequestSnapshotCompleted", "PullRequestSnapshotSchema", 1],
-  ["ThreadObserved", "ThreadObservationSchema", 5],
-  ["CommentObserved", "CommentObservationSchema", 15],
+  ["PullRequestObserved", PAYLOADS.PullRequestObservationSchema, 1],
+  ["PullRequestSnapshotCompleted", PAYLOADS.PullRequestSnapshotSchema, 1],
+  ["ThreadObserved", PAYLOADS.ThreadObservationSchema, 5],
+  ["CommentObserved", PAYLOADS.CommentObservationSchema, 15],
 ];
 const STEADY_RUNS = 15;
 
 const records = [];
-for (const [recordType, schema, perPr] of MIX) {
-  const pool = readFileSync(join(payloadDir, `${schema}.jsonl`), "utf8")
+for (const [recordType, file, perPr] of MIX) {
+  const pool = readFileSync(file, "utf8")
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line));

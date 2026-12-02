@@ -40,12 +40,16 @@
 //     report too: it matters only where most inputs are invalid.
 // The process exits with 1 when below_1_5x, no_inputs or unknown is not
 // empty, so a run can gate a change to the marks. os.loadavg() is recorded
-// before and after, as in benchmark-global-rules.mjs.
+// before and after, as in benchmark-global-rules.mjs. Intermediate files go
+// to node_modules/.cache/benchmark-zod-compile/ (benchmark-zod-compile.paths.mjs)
+// and are removed at the end; run one benchmark at a time per checkout.
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { cpus, loadavg, release, tmpdir } from "node:os";
+import { mkdir, readFile, rm } from "node:fs/promises";
+import { cpus, loadavg, release } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { MARKS, WORK } from "./benchmark-zod-compile.paths.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const THRESHOLD_USES = 500;
@@ -69,8 +73,8 @@ const round = (value, digits = 2) =>
   value === null ? null : Number(value.toFixed(digits));
 
 const loadBefore = loadavg();
-const work = await mkdtemp(join(tmpdir(), "rkm-zod-bench-"));
-const out = join(work, "marks.jsonl");
+await rm(WORK, { force: true, recursive: true });
+await mkdir(WORK, { recursive: true });
 try {
   execFileSync(
     process.execPath,
@@ -82,14 +86,13 @@ try {
     ],
     {
       cwd: ROOT,
-      env: { ...process.env, RKM_ZOD_BENCH_OUT: out },
       stdio: ["ignore", "ignore", "inherit"],
     },
   );
 
   const byName = new Map();
   let unknownMarks = 0;
-  for (const line of (await readFile(out, "utf8")).split("\n")) {
+  for (const line of (await readFile(MARKS, "utf8")).split("\n")) {
     if (line === "") continue;
     const row = JSON.parse(line);
     if (row.name === "unknown") unknownMarks += 1;
@@ -147,7 +150,6 @@ try {
     .map((schema) => schema.break_even_uses)
     .filter((value) => value !== null);
 
-  const payloads = `${out}.payloads`;
   const reduce = prsList.flatMap((prs) =>
     ["runtime", "compiled"].map((mode) =>
       JSON.parse(
@@ -155,7 +157,6 @@ try {
           process.execPath,
           [
             join(ROOT, "scripts", "benchmark-zod-compile.reduce.mjs"),
-            payloads,
             String(prs),
             mode,
           ],
@@ -215,5 +216,5 @@ try {
     process.exitCode = 1;
   }
 } finally {
-  await rm(work, { force: true, recursive: true });
+  await rm(WORK, { force: true, recursive: true });
 }
