@@ -89,6 +89,7 @@
     "install-scripts:check": "node scripts/install-scripts-gate.mjs",
     "lint": "biome lint --error-on-warnings .",
     "package:gate": "node scripts/package-artifact-gate.mjs",
+    "legacy:compat": "npm run build && node scripts/legacy-compat-smoke.mjs",
     "package:smoke": "node scripts/package-smoke.mjs",
     "pilot:daily": "npm run build && node dist/pilot-daily-record-cli.js",
     "prepack": "npm run --silent build",
