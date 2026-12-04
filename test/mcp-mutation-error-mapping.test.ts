@@ -6,13 +6,14 @@ import {
 } from "../src/canonical-finalize-service.js";
 import {
   CanonicalStoreError,
-  KnowledgeConflictError,
   type CanonicalStoreErrorCode,
+  KnowledgeConflictError,
 } from "../src/canonical-transaction-store.js";
 import {
   DistillJobCoordinatorError,
   type DistillJobCoordinatorErrorCode,
 } from "../src/distill-job-coordinator.js";
+import { GitHubSnapshotError } from "../src/github-graphql.js";
 import {
   HostAssistedDistillationError,
   type HostAssistedDistillationErrorCode,
@@ -21,13 +22,12 @@ import {
   IngestPrMutationError,
   type IngestPrMutationErrorCode,
 } from "../src/ingest-pr-mutation-service.js";
-import { GitHubSnapshotError } from "../src/github-graphql.js";
+import { mapMutationError } from "../src/mcp-mutation-error-mapping.js";
+import type { MergeCandidateSearchResult } from "../src/merge-candidate-service.js";
 import {
   MergeClassifierError,
   type MergeClassifierErrorCode,
 } from "../src/merge-classifier.js";
-import type { MergeCandidateSearchResult } from "../src/merge-candidate-service.js";
-import { mapMutationError } from "../src/mcp-mutation-error-mapping.js";
 import {
   ModelPlaneKnowledgeError,
   type ModelPlaneKnowledgeErrorCode,
@@ -42,13 +42,13 @@ import {
   type RecordOutcomeErrorCode,
 } from "../src/record-outcome-mutation-service.js";
 import {
-  RequestIntegrityError,
-  type RequestIntegrityErrorCode,
-} from "../src/request-integrity.js";
-import {
   RepositoryResolutionError,
   type RepositoryResolutionErrorCode,
 } from "../src/repository-resolver.js";
+import {
+  RequestIntegrityError,
+  type RequestIntegrityErrorCode,
+} from "../src/request-integrity.js";
 import {
   RuntimeFinalizeContextStoreError,
   type RuntimeFinalizeContextStoreErrorCode,

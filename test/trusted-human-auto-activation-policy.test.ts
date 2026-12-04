@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  TrustedHumanAutoActivationPolicy,
+  type CommentObservation,
   computeTrustPolicyDigest,
   parseRepoKnowledgeConfig,
-  type CommentObservation,
   type RepoKnowledgeConfig,
+  TrustedHumanAutoActivationPolicy,
 } from "../src/experimental.js";
 
 const HASH_A = `sha256:${"a".repeat(64)}`;

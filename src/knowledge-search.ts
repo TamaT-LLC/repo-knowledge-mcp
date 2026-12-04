@@ -1,9 +1,9 @@
+import type { ProjectedKnowledge } from "./domain-projection.js";
 import type {
   KnowledgeCategory,
   KnowledgeStatus,
   Severity,
 } from "./domain-schemas.js";
-import type { ProjectedKnowledge } from "./domain-projection.js";
 
 export const DEFAULT_KNOWLEDGE_SEARCH_CANDIDATE_LIMIT = 50;
 export const MAX_KNOWLEDGE_SEARCH_CANDIDATE_LIMIT = 500;

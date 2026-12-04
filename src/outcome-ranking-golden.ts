@@ -3,15 +3,15 @@ import { z } from "zod";
 import { compareCodeUnits } from "./canonical.js";
 import { SeveritySchema } from "./domain-schemas.js";
 import {
+  type GoldenMetric,
   goldenMetric,
   rankingNdcg,
   rankingReciprocalRank,
-  type GoldenMetric,
 } from "./golden-evaluator.js";
 import {
   computeKnowledgeSearchScore,
-  OUTCOME_RANKING_POLICY,
   type KnowledgeOutcomeCounts,
+  OUTCOME_RANKING_POLICY,
 } from "./knowledge-search.js";
 import { addCustomIssue, addDuplicateIdIssues } from "./zod-issues.js";
 

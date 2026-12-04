@@ -1,8 +1,8 @@
 import {
   mkdir,
   mkdtemp,
-  readFile,
   readdir,
+  readFile,
   rm,
   symlink,
   writeFile,
@@ -12,31 +12,30 @@ import { join, relative } from "node:path";
 
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
-
+import { inspectCanonicalState } from "../src/doctor/checks-canonical.js";
 import {
-  CanonicalTransactionStore,
-  ModelPlaneKnowledgeService,
-  RepoKnowledgeDoctor,
-  RepositoryRegistry,
+  createProjectionConsistencyContext,
+  PROJECTION_MISMATCH_CHECKS,
+} from "../src/doctor/checks-projection.js";
+import { DoctorReportBuilder } from "../src/doctor/report-builder.js";
+import {
   applyKnowledgeDocumentPatch,
-  createDomainId,
-  initializeStorage,
-  updateRepoKnowledgeConfig,
   type CanonicalJsonlRecord,
+  CanonicalTransactionStore,
+  createDomainId,
   type DoctorCheck,
   type DoctorReport,
   type GhCommandResult,
   type GhRunnerLike,
+  initializeStorage,
   type KnowledgeEvidence,
   type LlmSubscriptionInspectorLike,
+  ModelPlaneKnowledgeService,
+  RepoKnowledgeDoctor,
+  RepositoryRegistry,
   type ResolvedTypeSafeCredential,
+  updateRepoKnowledgeConfig,
 } from "../src/experimental.js";
-import { inspectCanonicalState } from "../src/doctor/checks-canonical.js";
-import {
-  PROJECTION_MISMATCH_CHECKS,
-  createProjectionConsistencyContext,
-} from "../src/doctor/checks-projection.js";
-import { DoctorReportBuilder } from "../src/doctor/report-builder.js";
 
 const REPOSITORY = "owner/repository";
 const REPOSITORY_ID = "R_repository";

@@ -3,11 +3,11 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 import {
+  evaluateOutcomeRankingFixture,
   OUTCOME_RANKING_BASELINE_POLICY_VERSION,
   OUTCOME_RANKING_POLICY,
-  OutcomeRankingFixtureSchema,
-  evaluateOutcomeRankingFixture,
   type OutcomeRankingFixture,
+  OutcomeRankingFixtureSchema,
 } from "../src/experimental.js";
 
 const FIXTURE_PATH = new URL(

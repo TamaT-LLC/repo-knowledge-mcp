@@ -1,7 +1,11 @@
+import type {
+  CanonicalFinalizeService,
+  CanonicalSkipFinalizeResult,
+} from "./canonical-finalize-service.js";
 import {
-  FinalizeStableResponseSchema,
   type ExtractCandidate,
   type FinalizeStableResponse,
+  FinalizeStableResponseSchema,
 } from "./domain-schemas.js";
 import { createDomainId } from "./ids.js";
 import type {
@@ -12,10 +16,6 @@ import type {
   MergeClassificationResult,
   MergeRelationClassifier,
 } from "./merge-classifier.js";
-import type {
-  CanonicalFinalizeService,
-  CanonicalSkipFinalizeResult,
-} from "./canonical-finalize-service.js";
 import type {
   ProviderDistillationFailedResult,
   ProviderDistillationPendingResult,

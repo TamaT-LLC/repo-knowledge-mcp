@@ -5,12 +5,21 @@ import { basename, join } from "node:path";
 import { z } from "zod";
 
 import { canonicalizeJson, compareCodeUnits } from "./canonical.js";
+import { ensurePrivateDirectory, resolveStorageRoot } from "./config.js";
 import {
-  EpisodesFileRecordSchema,
+  CheckpointsFileSchema,
+  emptyCheckpoints,
+  filesWithUnknownFormat,
+  type IngestStatus,
+  type ProjectStatus,
+  ProjectTally,
+  summarizeIngest,
+} from "./conversation-checkpoint-store.js";
+import {
   type EpisodeRecord,
   type EpisodesFileRecord,
+  EpisodesFileRecordSchema,
 } from "./conversation-clustering.js";
-import { ensurePrivateDirectory, resolveStorageRoot } from "./config.js";
 import type { ConversationDistillationConfig } from "./conversation-config.js";
 import {
   ConversationKey,
@@ -24,41 +33,32 @@ import {
   projectPathMatchKey,
 } from "./conversation-paths.js";
 import {
-  CheckpointsFileSchema,
-  ProjectTally,
-  emptyCheckpoints,
-  filesWithUnknownFormat,
-  summarizeIngest,
-  type IngestStatus,
-  type ProjectStatus,
-} from "./conversation-checkpoint-store.js";
-import { IsoDateTimeSchema, NonEmptyStringSchema } from "./domain-schemas.js";
-import {
+  type ConversationDataRecord,
   ConversationDataRecordSchema,
+  type ConversationSource,
   ConversationSourceSchema,
   MAX_UTTERANCE_TEXT_CHARACTERS,
-  PurgeFilterSchema,
-  UtteranceIdSchema,
-  purgeBoundMilliseconds,
-  UtteranceRecordSchema,
   matchesExcludedProject,
   matchesPurgeFilter,
+  type PurgeCriteria,
+  type PurgeFilter,
+  PurgeFilterSchema,
+  purgeBoundMilliseconds,
   rawMatchTarget,
   storedMatchTarget,
   toExpiredTombstone,
-  type ConversationDataRecord,
-  type ConversationSource,
-  type PurgeCriteria,
-  type PurgeFilter,
+  UtteranceIdSchema,
   type UtteranceRecord,
+  UtteranceRecordSchema,
 } from "./conversation-records.js";
 import {
+  type ConversationRedactionCount,
   computeConversationMaskingVersion,
   mergeRedactionCounts,
   redactConversationText,
   truncateMaskedText,
-  type ConversationRedactionCount,
 } from "./conversation-redaction.js";
+import { IsoDateTimeSchema, NonEmptyStringSchema } from "./domain-schemas.js";
 import {
   appendDurable,
   fsyncDirectory,

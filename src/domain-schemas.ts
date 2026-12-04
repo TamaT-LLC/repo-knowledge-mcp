@@ -1,8 +1,6 @@
 import { z } from "zod";
-
-import { LLM_PROVIDER_MODES } from "./llm-provider-config.js";
-
 import { sortAndDedupeStrings } from "./canonical.js";
+import { LLM_PROVIDER_MODES } from "./llm-provider-config.js";
 import { addCustomIssue } from "./zod-issues.js";
 
 const NON_EMPTY_MESSAGE = "must be a non-empty string";

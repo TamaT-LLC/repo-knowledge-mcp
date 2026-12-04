@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import type { CanonicalJsonlRecord } from "../src/canonical-jsonl.js";
-import type { DistillJob } from "../src/domain-schemas.js";
 import {
   applyDistillationJobRecord,
   reduceDistillationJobRecords,
 } from "../src/distill-job-state.js";
+import type { DistillJob } from "../src/domain-schemas.js";
 
 const JOB_ID = "job_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const OTHER_JOB_ID = "job_01ARZ3NDEKTSV4RRFFQ69G5FAW";

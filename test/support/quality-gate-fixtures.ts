@@ -3,14 +3,14 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  TrustConfigSchema,
   captureProviderGoldenBaseline,
   computeBaselineIdentityDigest,
   createRecordedPredictionProvider,
-  loadDistillationPrompt,
   type DistillationPromptTemplate,
+  loadDistillationPrompt,
   type ProviderGoldenBaselineArtifact,
   type TrustConfig,
+  TrustConfigSchema,
 } from "../../src/experimental.js";
 
 export const repositoryRoot = resolve(

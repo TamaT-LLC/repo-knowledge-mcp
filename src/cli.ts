@@ -1,7 +1,3 @@
-import type { ConversationIngestRequest } from "./conversation-ingest-service.js";
-import type { PurgeCriteria } from "./conversation-records.js";
-import type { TerminalActivityUpdate } from "./terminal-progress.js";
-import type { GuidedSetupPrompt } from "./setup-service.js";
 import { parseRepoKnowledgeCliArguments } from "./cli-args.js";
 import {
   cliDiagnostic,
@@ -23,9 +19,14 @@ import type {
   RepoKnowledgeCliIo,
   RunRepoKnowledgeCliOptions,
 } from "./cli-types.js";
+import type { DistillConversationsCommand } from "./conversation-admin-service.js";
+import type { ConversationIngestRequest } from "./conversation-ingest-service.js";
+import type { PurgeCriteria } from "./conversation-records.js";
 import { REPO_KNOWLEDGE_BOOTSTRAP_INSTRUCTION } from "./mcp-server.js";
+import type { GuidedSetupPrompt } from "./setup-service.js";
 import { SyncRepoError } from "./sync-repo-service.js";
 import type { SyncScheduleSpec } from "./sync-schedule.js";
+import type { TerminalActivityUpdate } from "./terminal-progress.js";
 
 export { parseRepoKnowledgeCliArguments } from "./cli-args.js";
 export {
@@ -112,6 +113,12 @@ Commands:
                                 Read enabled local Claude Code and Codex logs
                                 and store masked turns with correction signals
                                 (local only; --dry-run writes nothing)
+  distill-conversations [--store repository|global|all]
+                        [--repo <owner/name>] [--plan] [--limit <n>]
+                                Group stored conversation turns into clusters
+                                and create distillation jobs for the clusters
+                                over their thresholds (nothing is sent; --plan
+                                writes nothing; at most 20 jobs by default)
   conversations reset-key [--yes] [--restart]
                                 Replace the conversation key and discard stored
                                 utterances; --restart starts over when the new
@@ -246,6 +253,8 @@ async function executeCliCommand(
       return executeConversationCommand(command, options);
     case "ingest-conversations":
       return executeIngestConversations(command.request, options);
+    case "distill-conversations":
+      return executeDistillConversations(command.request, options);
     case "doctor": {
       const result = await options.doctor.run(command.selection);
       writeJson(options.io, result);
@@ -556,6 +565,25 @@ async function executeIngestConversations(
     "CONVERSATION_RESET_PENDING: a key reset is unfinished; run repo-knowledge conversations reset-key\n",
   );
   return REPO_KNOWLEDGE_CLI_EXIT.failure;
+}
+
+/**
+ * `distill-conversations`: JSON plan and counts only (cluster and job IDs,
+ * never utterance text). Creates jobs; nothing is sent to a model.
+ */
+async function executeDistillConversations(
+  request: DistillConversationsCommand,
+  options: RunRepoKnowledgeCliOptions,
+): Promise<number | undefined> {
+  if (options.conversations === undefined) {
+    throw new RepoKnowledgeCliError(
+      "CLI_COMMAND_UNAVAILABLE",
+      "distill-conversations is unavailable in this runtime",
+      REPO_KNOWLEDGE_CLI_EXIT.failure,
+    );
+  }
+  writeJson(options.io, await options.conversations.distill(request));
+  return;
 }
 
 const RESET_KEY_CONFIRMATION =

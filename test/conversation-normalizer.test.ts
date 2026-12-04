@@ -6,11 +6,11 @@ import {
 } from "../scripts/generate-conversation-fixtures.mjs";
 import { parseConversationDistillationConfig } from "../src/conversation-config.js";
 import {
-  PASTE_MAX_CHARACTERS,
+  type CandidateUtterance,
   computeConversationDetectorVersion,
   createConversationDetector,
+  PASTE_MAX_CHARACTERS,
   splitPastes,
-  type CandidateUtterance,
 } from "../src/conversation-normalizer.js";
 
 const config = (overrides: Record<string, unknown> = {}) =>

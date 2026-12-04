@@ -3,12 +3,12 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 
 import { compareCodeUnits } from "./canonical.js";
+import { ClusterIdSchema } from "./conversation-job-state.js";
 import {
-  UtteranceIdSchema,
   type ConversationDataRecord,
+  UtteranceIdSchema,
   type UtteranceRecord,
 } from "./conversation-records.js";
-import { ClusterIdSchema } from "./conversation-job-state.js";
 
 /** Candidates in one session this close (inclusive) form one episode. */
 export const EPISODE_GAP_MS = 10 * 60 * 1_000;

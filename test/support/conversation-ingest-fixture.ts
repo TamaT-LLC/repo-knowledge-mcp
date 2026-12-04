@@ -1,15 +1,14 @@
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-import type { ConversationGitReader } from "../../src/conversation-project-resolver.js";
 import {
   ConversationIngestService,
   type ConversationIngestServiceOptions,
 } from "../../src/conversation-ingest-service.js";
+import type { ConversationGitReader } from "../../src/conversation-project-resolver.js";
+import type { UtteranceRecord } from "../../src/conversation-records.js";
 import { ConversationStore } from "../../src/conversation-store.js";
 import type { ResolvedRepository } from "../../src/repository-registry.js";
-import type { UtteranceRecord } from "../../src/conversation-records.js";
 
 /**
  * A storage root, a synthetic user home and work directories. The temporary

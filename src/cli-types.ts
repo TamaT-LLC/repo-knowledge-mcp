@@ -1,9 +1,8 @@
-import type {
-  KnowledgeRevisionPatch,
-  KnowledgeStatus,
-} from "./domain-schemas.js";
 import type { AdminPlaneService } from "./admin-plane-service.js";
-import type { ConversationAdminOperations } from "./conversation-admin-service.js";
+import type {
+  ConversationAdminOperations,
+  DistillConversationsCommand,
+} from "./conversation-admin-service.js";
 import type {
   ConversationIngestRequest,
   ConversationIngestService,
@@ -11,13 +10,17 @@ import type {
 import type { PurgeCriteria } from "./conversation-records.js";
 import type { RepoKnowledgeDoctorLike } from "./doctor-service.js";
 import type {
+  KnowledgeRevisionPatch,
+  KnowledgeStatus,
+} from "./domain-schemas.js";
+import type {
   KnowledgeMutationServiceResolutionInput,
   KnowledgeMutationServiceResolver,
 } from "./mcp-mutation-tools.js";
 import type {
-  RepositoryStats,
-  RepositoryStatsRequest,
-} from "./stats-read-service.js";
+  ReviewInboxRequest,
+  ReviewInboxResult,
+} from "./review-inbox-service.js";
 import type {
   GuidedSetupPrompt,
   GuidedSetupRequest,
@@ -26,11 +29,11 @@ import type {
   SetupTextInputRequest,
 } from "./setup-service.js";
 import type {
-  ReviewInboxRequest,
-  ReviewInboxResult,
-} from "./review-inbox-service.js";
-import type { TerminalActivityUpdate } from "./terminal-progress.js";
+  RepositoryStats,
+  RepositoryStatsRequest,
+} from "./stats-read-service.js";
 import type { SyncScheduleFormat, SyncSchedulerLike } from "./sync-schedule.js";
+import type { TerminalActivityUpdate } from "./terminal-progress.js";
 
 export interface RepoKnowledgeCliIo {
   activity?(update: TerminalActivityUpdate): void;
@@ -172,6 +175,10 @@ export interface RunRepoKnowledgeCliOptions {
 export type ParsedCliCommand =
   | { readonly kind: "reindex-global" | "always-return-list" }
   | { readonly kind: "conversations-status" }
+  | {
+      readonly kind: "distill-conversations";
+      readonly request: DistillConversationsCommand;
+    }
   | {
       readonly kind: "ingest-conversations";
       readonly request: ConversationIngestRequest;

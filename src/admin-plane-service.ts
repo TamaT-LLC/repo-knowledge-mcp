@@ -1,93 +1,91 @@
-import { GLOBAL_STORE_ID } from "./global-always-return.js";
 import { createInterface } from "node:readline/promises";
-
+import {
+  adminSearchRequests,
+  applyRevisionPatch,
+  assertEditableStatus,
+  assertKnowledgeStatus,
+  assertMutationBinding,
+  assertStatusTransition,
+  binding,
+  canonicalProposalPath,
+  fileTransaction,
+  findKnowledge,
+  findProposal,
+  findRevisionMutation,
+  humanActivationValue,
+  knowledgeReview,
+  latestIso,
+  operationTime,
+  parseAddActiveInput,
+  parseKnowledgeBinding,
+  parseRevisionBinding,
+  positiveLimit,
+  possibleMatchesForReview,
+  renderAddActiveAction,
+  renderEditAction,
+  renderKnowledgeAction,
+  renderRevisionAction,
+  revisionBinding,
+  revisionProposalEvent,
+  safeTerminalValue,
+} from "./admin-plane-operations.js";
+import {
+  type AdminAddActiveInput,
+  type AdminInteractionResult,
+  type AdminKnowledgeReview,
+  type AdminKnowledgeReviewBinding,
+  AdminPlaneError,
+  type AdminPlaneServiceOptions,
+  type AdminPossibleMatch,
+  type AdminReviewQueue,
+  type AdminRevisionProposalReview,
+  type AdminRevisionProposalReviewBinding,
+  type AdminSearchSubject,
+  DEFAULT_ADMIN_POSSIBLE_MATCH_LIMIT,
+} from "./admin-plane-types.js";
 import { canonicalizeJson, compareCodeUnits } from "./canonical.js";
+import { REVISION_PROPOSAL_EVENT_PATH } from "./canonical-finalize-service.js";
 import { CanonicalTransactionStore } from "./canonical-transaction-store.js";
+import type { ProjectedKnowledge } from "./domain-projection.js";
 import {
   EventIdSchema,
   KnowledgeIdSchema,
+  type KnowledgeRevisionPatch,
   KnowledgeRevisionPatchSchema,
+  type KnowledgeRevisionProposal,
   KnowledgeRevisionProposalSchema,
   NonEmptyStringSchema,
   RepositoryIdSchema,
   RepositoryNameSchema,
   TransactionIdSchema,
-  type KnowledgeRevisionPatch,
-  type KnowledgeRevisionProposal,
 } from "./domain-schemas.js";
-import type { ProjectedKnowledge } from "./domain-projection.js";
+import { GLOBAL_STORE_ID } from "./global-always-return.js";
 import { createDomainId } from "./ids.js";
 import {
   applyKnowledgeDocumentPatch,
+  type KnowledgeDocument,
   parseKnowledgeDocument,
   serializeKnowledgeDocument,
-  type KnowledgeDocument,
 } from "./knowledge-document.js";
-import { REVISION_PROPOSAL_EVENT_PATH } from "./canonical-finalize-service.js";
 
-import {
-  DEFAULT_ADMIN_POSSIBLE_MATCH_LIMIT,
-  AdminPlaneError,
-  type AdminPossibleMatch,
-  type AdminReviewQueue,
-  type AdminKnowledgeReview,
-  type AdminRevisionProposalReview,
-  type AdminKnowledgeReviewBinding,
-  type AdminRevisionProposalReviewBinding,
-  type AdminInteractionResult,
-  type AdminAddActiveInput,
-  type AdminPlaneServiceOptions,
-  type AdminSearchSubject,
-} from "./admin-plane-types.js";
-import {
-  knowledgeReview,
-  findKnowledge,
-  findProposal,
-  adminSearchRequests,
-  possibleMatchesForReview,
-  findRevisionMutation,
-  revisionProposalEvent,
-  binding,
-  revisionBinding,
-  parseKnowledgeBinding,
-  parseRevisionBinding,
-  assertMutationBinding,
-  assertStatusTransition,
-  assertEditableStatus,
-  assertKnowledgeStatus,
-  applyRevisionPatch,
-  fileTransaction,
-  humanActivationValue,
-  parseAddActiveInput,
-  renderKnowledgeAction,
-  renderEditAction,
-  renderRevisionAction,
-  renderAddActiveAction,
-  safeTerminalValue,
-  positiveLimit,
-  canonicalProposalPath,
-  operationTime,
-  latestIso,
-} from "./admin-plane-operations.js";
-
-export {
-  DEFAULT_ADMIN_POSSIBLE_MATCH_LIMIT,
-  type AdminPlaneErrorCode,
-  AdminPlaneError,
-  type AdminEvidenceReview,
-  type AdminPossibleMatch,
-  type AdminKnowledgeSummary,
-  type AdminRevisionProposalSummary,
-  type AdminReviewQueue,
-  type AdminKnowledgeReview,
-  type AdminRevisionProposalReview,
-  type AdminKnowledgeReviewBinding,
-  type AdminRevisionProposalReviewBinding,
-  type AdminInteractionResult,
-  type AdminAddActiveInput,
-  type AdminPlaneServiceOptions,
-} from "./admin-plane-types.js";
 export { safeTerminalValue } from "./admin-plane-operations.js";
+export {
+  type AdminAddActiveInput,
+  type AdminEvidenceReview,
+  type AdminInteractionResult,
+  type AdminKnowledgeReview,
+  type AdminKnowledgeReviewBinding,
+  type AdminKnowledgeSummary,
+  AdminPlaneError,
+  type AdminPlaneErrorCode,
+  type AdminPlaneServiceOptions,
+  type AdminPossibleMatch,
+  type AdminReviewQueue,
+  type AdminRevisionProposalReview,
+  type AdminRevisionProposalReviewBinding,
+  type AdminRevisionProposalSummary,
+  DEFAULT_ADMIN_POSSIBLE_MATCH_LIMIT,
+} from "./admin-plane-types.js";
 
 /**
  * Human-only review and mutation service. Every state-changing public method

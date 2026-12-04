@@ -1,8 +1,8 @@
 import { dirname, isAbsolute } from "node:path";
 
 import {
-  executeBufferedCommand,
   type BufferedCommandExecutor,
+  executeBufferedCommand,
 } from "./buffered-command.js";
 import {
   emptyRouteCache,

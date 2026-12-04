@@ -2,22 +2,21 @@ import {
   chmod,
   lstat,
   mkdir,
-  readFile,
   readdir,
+  readFile,
   rename,
   rm,
   unlink,
 } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
-
+import { canonicalizeJson, compareCodeUnits } from "./canonical.js";
+import { findCanonicalJsonlPaths } from "./canonical-files.js";
 import {
+  type CanonicalJsonlRecord,
   canonicalJsonlLineSha256,
   parseCanonicalJsonlLine,
   serializeCanonicalJsonlRecord,
-  type CanonicalJsonlRecord,
 } from "./canonical-jsonl.js";
-import { findCanonicalJsonlPaths } from "./canonical-files.js";
-import { canonicalizeJson, compareCodeUnits } from "./canonical.js";
 import {
   CanonicalStoreError,
   decodeUtf8,
@@ -28,6 +27,18 @@ import {
   validateKnowledgePath,
 } from "./canonical-path-validation.js";
 import {
+  type CanonicalTransactionManifest,
+  type CommittedMarker,
+  type ExistingRecord,
+  inspectJsonlTarget,
+  type ManifestAppendRecord,
+  type ManifestFileWrite,
+  type ManifestPrecondition,
+  parseCommittedMarker,
+  parseManifest,
+  validateRequest,
+} from "./canonical-transaction-manifest.js";
+import {
   appendDurable,
   fsyncDirectory,
   hashFileOrNull,
@@ -35,39 +46,27 @@ import {
   writeDurable,
 } from "./durable-fs.js";
 import {
-  inspectJsonlTarget,
-  parseCommittedMarker,
-  parseManifest,
-  validateRequest,
-  type CanonicalTransactionManifest,
-  type CommittedMarker,
-  type ExistingRecord,
-  type ManifestAppendRecord,
-  type ManifestFileWrite,
-  type ManifestPrecondition,
-} from "./canonical-transaction-manifest.js";
-import {
   applyKnowledgeDocumentPatch,
   computeByteSha256,
-  parseKnowledgeDocument,
   type KnowledgeDocument,
   type KnowledgeDocumentPatch,
+  parseKnowledgeDocument,
 } from "./knowledge-document.js";
-import { withPosixFileLock } from "./posix-file-lock.js";
-import {
-  SqliteCanonicalProjection,
-  type CanonicalKnowledgeReadView,
-  type CanonicalKnowledgeSearchView,
-  type CanonicalProjectionSnapshot,
-} from "./sqlite-projection.js";
 import type {
   ExhaustiveKnowledgeSearchRequest,
   KnowledgeSearchRequest,
   KnowledgeSearchResult,
 } from "./knowledge-search.js";
+import { withPosixFileLock } from "./posix-file-lock.js";
+import {
+  type CanonicalKnowledgeReadView,
+  type CanonicalKnowledgeSearchView,
+  type CanonicalProjectionSnapshot,
+  SqliteCanonicalProjection,
+} from "./sqlite-projection.js";
 
-export { CanonicalStoreError };
 export type { CanonicalStoreErrorCode } from "./canonical-path-validation.js";
+export { CanonicalStoreError };
 
 export type CanonicalCommitPoint =
   | "after_staged_payloads"

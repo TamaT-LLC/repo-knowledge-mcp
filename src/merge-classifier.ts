@@ -3,13 +3,13 @@ import { z } from "zod";
 import { canonicalizeJson, compareCodeUnits } from "./canonical.js";
 import {
   CandidateIdSchema,
+  type ExtractCandidate,
   ExtractCandidateSchema,
   KnowledgeIdSchema,
+  type MergeDecision,
   MergeDecisionSchema,
   MergeRelationSchema,
   NonEmptyStringSchema,
-  type ExtractCandidate,
-  type MergeDecision,
   type RepoKnowledgeConfig,
 } from "./domain-schemas.js";
 import type {

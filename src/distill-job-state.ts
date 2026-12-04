@@ -3,6 +3,7 @@ import { z } from "zod";
 import { compareCodeUnits } from "./canonical.js";
 import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import {
+  type DistillJob,
   DistillJobSchema,
   DistillJobStateSchema,
   EventIdSchema,
@@ -13,7 +14,6 @@ import {
   Sha256DigestSchema,
   SkipReasonSchema,
   TransactionIdSchema,
-  type DistillJob,
 } from "./domain-schemas.js";
 
 export const DISTILLATION_JOB_CREATED = "DistillationJobCreated";

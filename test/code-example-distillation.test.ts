@@ -5,16 +5,16 @@ import { describe, expect, it } from "vitest";
 
 import {
   CODE_EXAMPLE_GENERIC_TOKENS,
+  computeOutputSchemaDigest,
+  computeThreadDistillationKey,
   DISTILLATION_OUTPUT_JSON_SCHEMA,
   DISTILLATION_OUTPUT_SCHEMA_DIGEST,
   DISTILLATION_OUTPUT_SCHEMA_VERSION,
-  computeOutputSchemaDigest,
-  computeThreadDistillationKey,
   evaluateCodeExampleGrounding,
   extractCodeExampleReferenceTokens,
+  type GeneratedCodeExample,
   loadDistillationPrompt,
   parseDistillationOutput,
-  type GeneratedCodeExample,
 } from "../src/experimental.js";
 
 interface CodeExampleFixtureComment {

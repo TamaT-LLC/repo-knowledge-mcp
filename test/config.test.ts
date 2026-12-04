@@ -3,28 +3,26 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  rm,
   stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-
 import { afterEach, describe, expect, it } from "vitest";
-
 import {
-  RepoKnowledgeConfigError,
   computeOutputSchemaDigest,
   computePromptDigest,
   computeTrustPolicyDigest,
   initializeStorage,
   loadRepoKnowledgeConfig,
   parseRepoKnowledgeConfig,
+  RepoKnowledgeConfigError,
   resolveRepositoryPolicy,
   SqliteCanonicalProjection,
   updateRepoKnowledgeConfig,
 } from "../src/experimental.js";
-import { rm } from "node:fs/promises";
 
 const temporaryDirectories: string[] = [];
 

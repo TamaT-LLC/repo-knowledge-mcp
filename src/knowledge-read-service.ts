@@ -1,47 +1,45 @@
 import { posix } from "node:path";
-
-import type { GlobalStore } from "./global-store.js";
-import {
-  GLOBAL_STORE_ID,
-  ALWAYS_RETURN_LIMIT,
-} from "./global-always-return.js";
+import picomatch from "picomatch";
+import { z } from "zod";
+import { compareCodeUnits, sortAndDedupeStrings } from "./canonical.js";
 import {
   conversationSummary,
   isConversationKnowledge,
 } from "./conversation-knowledge-summary.js";
-import picomatch from "picomatch";
-import { z } from "zod";
-
-import { compareCodeUnits, sortAndDedupeStrings } from "./canonical.js";
+import type { ProjectedKnowledge } from "./domain-projection.js";
 import {
-  EvidenceIdSchema,
-  IsoDateTimeSchema,
-  KnowledgeIdSchema,
-  RepositoryReadinessSchema,
-  RepositoryIdSchema,
-  RepositoryNameSchema,
   type DistillJob,
+  EvidenceIdSchema,
   type GeneratedCodeExample,
+  IsoDateTimeSchema,
   type KnowledgeCategory,
   type KnowledgeEvidence,
+  KnowledgeIdSchema,
+  RepositoryIdSchema,
+  RepositoryNameSchema,
   type RepositoryReadiness,
+  RepositoryReadinessSchema,
   type Severity,
 } from "./domain-schemas.js";
-import type { ProjectedKnowledge } from "./domain-projection.js";
-import { parseKnowledgeBodyCodeExample } from "./knowledge-code-example.js";
 import {
-  normalizeKnowledgeSearchQuery,
+  ALWAYS_RETURN_LIMIT,
+  GLOBAL_STORE_ID,
+} from "./global-always-return.js";
+import type { GlobalStore } from "./global-store.js";
+import { parseKnowledgeBodyCodeExample } from "./knowledge-code-example.js";
+import type { KnowledgeFrontmatter } from "./knowledge-document.js";
+import {
   type ExhaustiveKnowledgeSearchRequest,
   type KnowledgeSearchRequest,
+  normalizeKnowledgeSearchQuery,
   type KnowledgeSearchResult as ProjectionSearchResult,
 } from "./knowledge-search.js";
-import type { KnowledgeFrontmatter } from "./knowledge-document.js";
-import type { SyncCheckpoint } from "./sync-checkpoint-store.js";
 import { scopeGlobOptions } from "./scope-glob.js";
 import type {
   CanonicalKnowledgeReadView,
   CanonicalProjectionSnapshot,
 } from "./sqlite-projection.js";
+import type { SyncCheckpoint } from "./sync-checkpoint-store.js";
 
 export const DEFAULT_GET_RULES_LIMIT = 20;
 export const DEFAULT_SEARCH_KNOWLEDGE_LIMIT = 20;

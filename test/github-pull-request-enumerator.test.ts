@@ -5,13 +5,13 @@ import {
   DEFAULT_SYNC_PULL_REQUEST_PAGE_SIZE,
   DEFAULT_SYNC_SORT_LAG_TOLERANCE_MS,
   DEFAULT_SYNC_UPDATE_SETTLE_MS,
+  type GhRunnerLike,
+  GITHUB_SERVER_TIME_ARGS,
+  GitHubPullRequestEnumerator,
   LIST_UPDATED_PULL_REQUESTS_PAGE_QUERY,
   LIST_UPDATED_PULL_REQUESTS_QUERY,
-  GitHubPullRequestEnumerator,
-  SYNC_CURSOR_VERSION,
-  GITHUB_SERVER_TIME_ARGS,
   parseGitHubServerDate,
-  type GhRunnerLike,
+  SYNC_CURSOR_VERSION,
   type SyncCursor,
 } from "../src/experimental.js";
 

@@ -1,14 +1,4 @@
 import { z } from "zod";
-
-import {
-  IsoDateTimeSchema,
-  KnowledgeCategorySchema,
-  KnowledgeIdSchema,
-  KnowledgeStatusSchema,
-  NonEmptyStringSchema,
-  SeveritySchema,
-  type KnowledgeRevisionPatch,
-} from "./domain-schemas.js";
 import {
   REPO_KNOWLEDGE_CLI_EXIT,
   RepoKnowledgeCliError,
@@ -18,12 +8,22 @@ import type {
   CliRepositorySelection,
   ParsedCliCommand,
 } from "./cli-types.js";
+import { DEFAULT_CONVERSATION_JOB_LIMIT } from "./conversation-job-coordinator.js";
 import { ProjectPathSchema } from "./conversation-paths.js";
 import {
   ConversationSourceSchema,
-  purgeBoundMilliseconds,
   type PurgeCriteria,
+  purgeBoundMilliseconds,
 } from "./conversation-records.js";
+import {
+  IsoDateTimeSchema,
+  KnowledgeCategorySchema,
+  KnowledgeIdSchema,
+  type KnowledgeRevisionPatch,
+  KnowledgeStatusSchema,
+  NonEmptyStringSchema,
+  SeveritySchema,
+} from "./domain-schemas.js";
 import { parseRepositoryName } from "./repository-resolver.js";
 import { StatsBucketSchema } from "./stats-read-service.js";
 import { MAX_SYNC_PULL_REQUESTS_PER_RUN } from "./sync-repo-service.js";
@@ -105,6 +105,8 @@ function parseNamedCommand(
       return parseConversations(args);
     case "ingest-conversations":
       return parseIngestConversations(args);
+    case "distill-conversations":
+      return parseDistillConversations(args);
     default:
       throw usage(`unknown command ${name}`);
   }
@@ -680,6 +682,53 @@ function parseIngestConversations(args: readonly string[]): ParsedCliCommand {
       ...(since === undefined
         ? {}
         : { since: parseSchema(IsoDateTimeSchema, since, "since") }),
+    },
+  };
+}
+
+const DistillStoreScopeSchema = z.enum(["repository", "global", "all"]);
+/** Upper bound on `--limit`: a guard against a mistyped huge number. */
+const MAX_CONVERSATION_JOB_LIMIT = 1_000;
+
+function parseJobLimit(value: string): number {
+  const limit = Number(value);
+  if (!/^[1-9][0-9]*$/u.test(value) || limit > MAX_CONVERSATION_JOB_LIMIT) {
+    throw usage(
+      `limit must be an integer between 1 and ${String(MAX_CONVERSATION_JOB_LIMIT)}`,
+    );
+  }
+  return limit;
+}
+
+function parseDistillConversations(args: readonly string[]): ParsedCliCommand {
+  // Output is always JSON; --json is accepted for symmetry with setup.
+  const parsed = parseOptions(args, {
+    booleans: ["json", "plan"],
+    values: ["store", "repo", "limit"],
+  });
+  assertPositionalCount(parsed, 0, 0, "distill-conversations");
+  const store = parsed.values.get("store");
+  const repo = parsed.values.get("repo");
+  const limit = parsed.values.get("limit");
+  const scope =
+    store === undefined
+      ? undefined
+      : parseSchema(DistillStoreScopeSchema, store, "store");
+  if (repo !== undefined && scope !== undefined && scope !== "repository") {
+    throw usage(
+      "--repo selects a repository store; omit --store or use --store repository",
+    );
+  }
+  return {
+    kind: "distill-conversations",
+    request: {
+      limit:
+        limit === undefined
+          ? DEFAULT_CONVERSATION_JOB_LIMIT
+          : parseJobLimit(limit),
+      plan: parsed.booleans.has("plan"),
+      ...(repo === undefined ? {} : { repo: parseRepositoryName(repo) }),
+      scope: scope ?? (repo === undefined ? "all" : "repository"),
     },
   };
 }

@@ -50,9 +50,9 @@ import { generateConversationFixtures } from "../scripts/generate-conversation-f
 import {
   digestHead,
   parseSourceLines,
+  type SourceLine,
   sortedEntries,
   sourceFile,
-  type SourceLine,
 } from "../src/conversation-source.js";
 
 const roots: string[] = [];

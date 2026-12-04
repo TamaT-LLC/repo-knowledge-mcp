@@ -7,19 +7,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ConversationIngestService } from "../src/conversation-ingest-service.js";
 import {
-  runDefaultRepoKnowledgeCli,
-  serveRepoKnowledgeStdio,
   type KnowledgeMutationServiceResolver,
   type KnowledgeReadServiceResolver,
+  runDefaultRepoKnowledgeCli,
+  serveRepoKnowledgeStdio,
 } from "../src/experimental.js";
 import { parseStdioEntryArguments } from "../src/stdio-entry.js";
 import {
-  WireClient,
   callTool,
   readTools,
   toolResult,
   toolStructuredContent,
   toolText,
+  WireClient,
 } from "./support/mcp-test-client.js";
 
 const cleanups: (() => Promise<void>)[] = [];

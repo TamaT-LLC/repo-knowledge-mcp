@@ -3,39 +3,39 @@ import { z } from "zod";
 import { canonicalizeJson, compareCodeUnits, sha256Jcs } from "./canonical.js";
 import { computeTrustPolicyDigest } from "./config.js";
 import {
+  buildDistillationUserInput,
   DISTILLATION_OUTPUT_JSON_SCHEMA,
   DISTILLATION_OUTPUT_SCHEMA_DIGEST,
   DISTILLATION_OUTPUT_SCHEMA_VERSION,
-  buildDistillationUserInput,
   type DistillationPromptActor,
   type DistillationPromptComment,
   type DistillationPromptTemplate,
 } from "./distillation-prompt.js";
 import {
+  type DistillationOutput,
   IsoDateTimeSchema,
   NonEmptyStringSchema,
   Sha256DigestSchema,
-  type DistillationOutput,
   type TrustConfig,
 } from "./domain-schemas.js";
 import { computeThreadContentFingerprint } from "./github-snapshot-normalizer.js";
 import {
-  GoldenFixtureSchema,
-  evaluateGoldenFixture,
-  type GoldenEvaluationReport,
-  type GoldenFixture,
-} from "./golden-evaluator.js";
-import {
-  SensitiveContentError,
-  findSensitiveContent,
-  parseAnonymizedThreadCorpus,
   type AnonymizedCorpusSearch,
   type AnonymizedCorpusThread,
   type AnonymizedThreadCorpus,
+  findSensitiveContent,
+  parseAnonymizedThreadCorpus,
+  SensitiveContentError,
 } from "./golden-corpus.js";
 import {
-  OUTCOME_RANKING_POLICY,
+  evaluateGoldenFixture,
+  type GoldenEvaluationReport,
+  type GoldenFixture,
+  GoldenFixtureSchema,
+} from "./golden-evaluator.js";
+import {
   computeKnowledgeSearchScore,
+  OUTCOME_RANKING_POLICY,
 } from "./knowledge-search.js";
 import type { LlmProviderAdapter } from "./llm-provider.js";
 import { parseDistillationOutput } from "./provider-distillation-service.js";

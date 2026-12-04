@@ -1,26 +1,35 @@
-import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ConversationAdminService } from "../src/conversation-admin-service.js";
 import {
-  parseConversationDistillationConfig,
+  CONVERSATION_CONFIG_FILE_NAME,
   type ConversationDistillationConfig,
+  parseConversationDistillationConfig,
 } from "../src/conversation-config.js";
 import {
   ConversationJobCoordinator,
-  storageRootJobStores,
   type DistillConversationsRequest,
+  storageRootJobStores,
 } from "../src/conversation-job-coordinator.js";
+import {
+  type ConversationDistillJobEventType,
+  createConversationDistillJobEventRecord,
+} from "../src/conversation-job-state.js";
 import {
   ConversationStore,
   type UtteranceDraft,
 } from "../src/conversation-store.js";
-import {
-  createConversationDistillJobEventRecord,
-  type ConversationDistillJobEventType,
-} from "../src/conversation-job-state.js";
 import { reduceDomainRecords } from "../src/domain-projection.js";
 import { GLOBAL_STORE_ID } from "../src/global-always-return.js";
 import { openStore } from "../src/global-store.js";
@@ -406,14 +415,16 @@ describe("ending jobs whose inputs are removed", () => {
     });
     const transactionId = "txn_01ARZ3NDEKTSV4RRFFQ69G5FZZ";
     let n = 0;
-    const record = (type: string, payload: unknown, at: string) =>
-      createConversationDistillJobEventRecord({
-        eventId: `evt_01ARZ3NDEKTSV4RRFFQ69G5F${String((n += 1)).padStart(2, "0")}`,
+    const record = (type: string, payload: unknown, at: string) => {
+      n += 1;
+      return createConversationDistillJobEventRecord({
+        eventId: `evt_01ARZ3NDEKTSV4RRFFQ69G5F${String(n).padStart(2, "0")}`,
         payload,
         recordedAt: at,
         transactionId,
         type: type as ConversationDistillJobEventType,
       });
+    };
     await store.runLockedMutation(() => ({
       transaction: {
         appendRecords: [
@@ -461,5 +472,101 @@ describe("ending jobs whose inputs are removed", () => {
     const jobs = await jobsIn(storeRoot);
     expect(jobs).toHaveLength(1);
     expect(jobs[0]).toMatchObject({ job_id: jobId, state: "pending" });
+  });
+});
+
+describe("ConversationAdminService distill and job counts", () => {
+  async function service(settings: Record<string, unknown> | null) {
+    if (settings !== null) {
+      await writeFile(
+        join(root, CONVERSATION_CONFIG_FILE_NAME),
+        JSON.stringify(settings),
+        { mode: 0o600 },
+      );
+    }
+    const registry = new RepositoryRegistry(root);
+    return new ConversationAdminService(root, {
+      clock: () => NOW,
+      repositories: () => registry.listRepositories(),
+    });
+  }
+
+  it("reports disabled without a config file or when it is off", async () => {
+    const request = { limit: 20, plan: false, scope: "all" } as const;
+    await expect((await service(null)).distill(request)).resolves.toEqual({
+      missing_settings: ["conversation-distillation.json", "enabled"],
+      state: "disabled",
+    });
+    await expect(
+      (await service({ enabled: false, schemaVersion: 1 })).distill(request),
+    ).resolves.toEqual({ missing_settings: ["enabled"], state: "disabled" });
+  });
+
+  it("creates jobs by --repo name or alias and counts them in status", async () => {
+    await register(APP, LIB);
+    await save([
+      draft(),
+      draft(),
+      draft({ project: LIB, text: "コミット前に必ず lint を通してください" }),
+      draft({ project: LIB, text: "コミット前に必ず lint を通してください" }),
+    ]);
+    const admin = await service({ enabled: true, schemaVersion: 1 });
+    expect((await admin.status()).jobs).toEqual({
+      awaiting_finalize: 0,
+      done: 0,
+      failed: 0,
+      pending: 0,
+      processing: 0,
+      skipped: 0,
+    });
+
+    const report = await admin.distill({
+      limit: 20,
+      plan: false,
+      repo: "OCTO/LIB",
+      scope: "repository",
+    });
+
+    expect(report).toMatchObject({ state: "completed" });
+    expect(
+      report.state === "completed" && report.jobs.map((job) => job.store_id),
+    ).toEqual(["R_lib"]);
+    expect((await admin.status()).jobs).toMatchObject({ pending: 1 });
+    await expect(
+      admin.distill({
+        limit: 20,
+        plan: false,
+        repo: "octo/unknown",
+        scope: "repository",
+      }),
+    ).rejects.toMatchObject({ code: "CLI_ARGUMENT_INVALID" });
+  });
+
+  it("takes refused repositories from config.json repoPolicies", async () => {
+    await register(APP);
+    await save([draft(), draft()]);
+    await writeFile(
+      join(root, "config.json"),
+      JSON.stringify({
+        repoPolicies: { "Octo/App": { allowCloudTransmission: false } },
+      }),
+    );
+    const admin = await service({ enabled: true, schemaVersion: 1 });
+    const report = await admin.distill({
+      limit: 20,
+      plan: true,
+      scope: "all",
+    });
+    expect(report).toMatchObject({ jobs: [], state: "completed" });
+  });
+
+  it("is unavailable without the registry", async () => {
+    await expect(
+      new ConversationAdminService(root).distill({
+        limit: 20,
+        plan: true,
+        scope: "all",
+      }),
+    ).rejects.toMatchObject({ code: "CLI_COMMAND_UNAVAILABLE" });
   });
 });

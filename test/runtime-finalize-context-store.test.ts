@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  RuntimeFinalizeContextStore,
   computeMatchSetDigest,
   hashFinalizeToken,
   type PossibleMatchBinding,
+  RuntimeFinalizeContextStore,
 } from "../src/experimental.js";
 
 const NOW = Date.parse("2026-08-06T00:00:00.000Z");

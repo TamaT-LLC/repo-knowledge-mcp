@@ -1,16 +1,15 @@
-import type { CommandIo } from "./command-io.js";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-
 import { AnthropicProviderAdapter } from "./anthropic-provider.js";
+import type { CommandIo } from "./command-io.js";
 import { loadDistillationPrompt } from "./distillation-prompt.js";
 import { TrustConfigSchema } from "./domain-schemas.js";
 import {
-  GoldenBaselineCaptureError,
+  type BaselinePredictionProvider,
   captureProviderGoldenBaseline,
   createAdapterPredictionProvider,
   createRecordedPredictionProvider,
-  type BaselinePredictionProvider,
+  GoldenBaselineCaptureError,
 } from "./golden-baseline.js";
 
 const USAGE = [

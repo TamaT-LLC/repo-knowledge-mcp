@@ -1,14 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  type BufferedCommandExecutor,
+  type BufferedCommandRequest,
+  type BufferedCommandResult,
   ExecaGitRemoteReader,
   GhCommandError,
   GhRunner,
   GitRemoteError,
   parseGitHubRemoteUrl,
-  type BufferedCommandExecutor,
-  type BufferedCommandRequest,
-  type BufferedCommandResult,
 } from "../src/experimental.js";
 
 const successfulResult: BufferedCommandResult = {
