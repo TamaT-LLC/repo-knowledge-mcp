@@ -427,6 +427,15 @@ describe("conversations command dispatch", () => {
     const missing = harness(["distill-conversations"]);
     expect(await missing.run()).toBe(1);
     expect(missing.stderr()).toMatch(/^CLI_COMMAND_UNAVAILABLE/u);
+
+    conversations.distill.mockRejectedValueOnce(
+      Object.assign(new Error("CONVERSATION_PURGE_PENDING: finish it"), {
+        code: "CONVERSATION_PURGE_PENDING",
+      }),
+    );
+    const pending = harness(["distill-conversations"], { conversations });
+    expect(await pending.run()).toBe(1);
+    expect(pending.stderr()).toMatch(/^CONVERSATION_PURGE_PENDING/u);
   });
 
   it("reports an unavailable runtime and store errors by code", async () => {

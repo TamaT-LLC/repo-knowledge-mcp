@@ -271,7 +271,8 @@ export class ConversationJobCoordinator
       candidates,
       await area.readEpisodes(),
     );
-    if (!request.plan) await area.appendEpisodes(newEpisodes);
+    // A no-op in the read-only area of --plan.
+    await area.appendEpisodes(newEpisodes);
 
     const stores = await this.#stores.existing();
     const plans =
@@ -295,7 +296,7 @@ export class ConversationJobCoordinator
     stores: readonly ConversationJobStore[],
     request: DistillConversationsRequest,
   ): Promise<ClusterPlan[]> {
-    const jobs = (await Promise.all(stores.map(readJobs))).flat();
+    const jobs = (await Promise.all(stores.map(readConversationJobs))).flat();
     const registered = new Set(
       stores
         .filter((store) => store.kind === "repository")
@@ -531,8 +532,8 @@ function transaction(
 }
 
 /** Reads a store's conversation jobs without writing to it. */
-async function readJobs(
-  store: ConversationJobStore,
+export async function readConversationJobs(
+  store: Pick<ConversationJobStore, "absolutePath">,
 ): Promise<readonly ConversationDistillJob[]> {
   const capture = await captureCanonicalStateReadOnly(store.absolutePath);
   return reduceDomainRecords(capture.records.map((entry) => entry.record))
