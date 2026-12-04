@@ -1,43 +1,42 @@
-import { stat, realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { performance } from "node:perf_hooks";
 
 import { compareCodeUnits } from "./canonical.js";
-import { isDirectory } from "./durable-fs.js";
 import {
+  type CheckpointsFile,
   CheckpointsFileSchema,
-  McpIngestStateSchema,
-  RouteCacheFileSchema,
   emptyCarry,
   emptyCheckpoints,
   emptySourceTotals,
-  type CheckpointsFile,
   type FileCarry,
   type FileCheckpoint,
+  McpIngestStateSchema,
   type RouteCacheFile,
+  RouteCacheFileSchema,
   type SourceTotals,
 } from "./conversation-checkpoint-store.js";
 import {
-  loadConversationDistillationConfig,
   type ConversationDistillationConfig,
+  loadConversationDistillationConfig,
 } from "./conversation-config.js";
 import {
-  ConversationStoreError,
   type ConversationKey,
+  ConversationStoreError,
 } from "./conversation-key.js";
 import {
-  computeConversationDetectorVersion,
-  createConversationDetector,
   type CandidateEnvironment,
   type ConversationDetector,
   type CorrectionSignal,
+  computeConversationDetectorVersion,
+  createConversationDetector,
   type NormalizedUtterance,
 } from "./conversation-normalizer.js";
 import {
+  type ConversationGitReader,
   ConversationProjectResolver,
   createConversationGitReader,
-  type ConversationGitReader,
   type ResolvedConversationProject,
 } from "./conversation-project-resolver.js";
 import type {
@@ -45,29 +44,30 @@ import type {
   ConversationSource,
 } from "./conversation-records.js";
 import type { ConversationRedactionOptions } from "./conversation-redaction.js";
-import { claudeCodeSourceAdapter } from "./conversation-source-claude-code.js";
-import { codexSourceAdapter } from "./conversation-source-codex.js";
 import {
-  HEAD_BYTES,
-  digestHead,
-  readHead,
   type ConversationSourceAdapter,
+  digestHead,
+  HEAD_BYTES,
   type RawConversationEvent,
+  readHead,
   type SourceFile,
   type SourceLine,
 } from "./conversation-source.js";
+import { claudeCodeSourceAdapter } from "./conversation-source-claude-code.js";
+import { codexSourceAdapter } from "./conversation-source-codex.js";
 import {
+  type ConversationIngestSession,
   ConversationStore,
   localAccountNames,
   maskToFixpoint,
-  projectHmacKey,
-  storedTextDigest,
-  retentionCutoff,
-  type ConversationIngestSession,
   type ProjectUpdate,
+  projectHmacKey,
+  retentionCutoff,
   type SupersededPair,
+  storedTextDigest,
   type UtteranceDraft,
 } from "./conversation-store.js";
+import { isDirectory } from "./durable-fs.js";
 import { computeByteSha256 } from "./knowledge-document.js";
 import { FileLockTimeoutError } from "./posix-file-lock.js";
 import type { ResolvedRepository } from "./repository-registry.js";

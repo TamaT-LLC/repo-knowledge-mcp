@@ -1,36 +1,36 @@
 import { compareCodeUnits, sha256Jcs } from "./canonical.js";
 import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import {
-  CanonicalTransactionStore,
   type CanonicalAppendRecordRequest,
+  CanonicalTransactionStore,
 } from "./canonical-transaction-store.js";
+import { DISTILL_JOB_EVENT_PATH } from "./distill-job-coordinator.js";
 import {
-  ObservationIdSchema,
-  PullRequestSnapshotSchema,
-  ThreadRemovedObservationSchema,
-  type CommentObservation,
-  type PullRequestObservation,
-  type PullRequestSnapshot,
-  type ThreadObservation,
-  type ThreadRemovedObservation,
-  type TrustConfig,
-} from "./domain-schemas.js";
-import {
+  createDistillationJobEventRecord,
   DISTILLATION_JOB_CREATED,
   DISTILLATION_JOB_OBSOLETED,
-  createDistillationJobEventRecord,
-  jobUniqueKey,
   type DistillationJobEvent,
+  jobUniqueKey,
 } from "./distill-job-state.js";
-import { DISTILL_JOB_EVENT_PATH } from "./distill-job-coordinator.js";
+import {
+  type CommentObservation,
+  ObservationIdSchema,
+  type PullRequestObservation,
+  type PullRequestSnapshot,
+  PullRequestSnapshotSchema,
+  type ThreadObservation,
+  type ThreadRemovedObservation,
+  ThreadRemovedObservationSchema,
+  type TrustConfig,
+} from "./domain-schemas.js";
 import {
   type CompleteGitHubPullRequestSnapshot,
   type FetchGitHubPullRequestRequest,
   reviewSummaryThreadId,
 } from "./github-pull-request-client.js";
 import {
-  normalizeGitHubPullRequestSnapshot,
   type NormalizedGitHubPullRequestSnapshot,
+  normalizeGitHubPullRequestSnapshot,
   type UnknownBotWarning,
 } from "./github-snapshot-normalizer.js";
 import { createDomainId } from "./ids.js";

@@ -141,11 +141,58 @@ describe("conversations argument parsing", () => {
     expect(() => parse(argv)).toThrow(message);
   });
 
+  it.each([
+    [["distill-conversations"], { limit: 20, plan: false, scope: "all" }],
+    [
+      ["distill-conversations", "--plan", "--json", "--store", "global"],
+      { limit: 20, plan: true, scope: "global" },
+    ],
+    [
+      ["distill-conversations", "--repo", "Acme/App", "--limit", "1"],
+      { limit: 1, plan: false, repo: "Acme/App", scope: "repository" },
+    ],
+    [
+      [
+        "distill-conversations",
+        "--store=repository",
+        "--repo=acme/app",
+        "--limit=1000",
+      ],
+      { limit: 1000, plan: false, repo: "acme/app", scope: "repository" },
+    ],
+    [
+      ["distill-conversations", "--store", "repository"],
+      { limit: 20, plan: false, scope: "repository" },
+    ],
+  ])("parses %j", (argv, request) => {
+    expect(parse(argv)).toEqual({ kind: "distill-conversations", request });
+  });
+
+  it.each([
+    [["distill-conversations", "--limit", "0"], /between 1 and 1000/u],
+    [["distill-conversations", "--limit", "1001"], /between 1 and 1000/u],
+    [["distill-conversations", "--limit", "-1"], /between 1 and 1000/u],
+    [["distill-conversations", "--limit", "1.5"], /between 1 and 1000/u],
+    [["distill-conversations", "--limit", "01"], /between 1 and 1000/u],
+    [["distill-conversations", "--store", "other"], /store is invalid/u],
+    [
+      ["distill-conversations", "--store", "global", "--repo", "a/b"],
+      /--repo selects a repository store/u,
+    ],
+    [["distill-conversations", "--repo", "noslash"], /owner\/name/u],
+    [["distill-conversations", "x"], /expects 0 positional/u],
+  ])("rejects %j", (argv, message) => {
+    expect(() => parse(argv)).toThrow(message);
+  });
+
   it("documents the commands without suggesting purge for re-masking", () => {
     expect(REPO_KNOWLEDGE_CLI_HELP).toContain("conversations status");
     expect(REPO_KNOWLEDGE_CLI_HELP).toContain("conversations purge");
     expect(REPO_KNOWLEDGE_CLI_HELP).toContain(
       "conversations reset-key [--yes] [--restart]",
+    );
+    expect(REPO_KNOWLEDGE_CLI_HELP).toContain(
+      "distill-conversations [--store repository|global|all]",
     );
     expect(REPO_KNOWLEDGE_CLI_HELP).not.toMatch(/re-?mask/iu);
   });
@@ -212,6 +259,10 @@ function fakeConversations() {
     })),
     status: vi.fn(
       async () => ({ config: { present: false }, ok: true }) as never,
+    ),
+    distill: vi.fn(
+      async () =>
+        ({ missing_settings: ["enabled"], state: "disabled" }) as never,
     ),
   };
 }
@@ -354,6 +405,28 @@ describe("conversations command dispatch", () => {
     expect(await current.run()).toBe(1);
     expect(current.stderr()).toMatch(/^CLI_TTY_REQUIRED: .*--yes/u);
     expect(conversations.resetKey).not.toHaveBeenCalled();
+  });
+
+  it("prints the distill report, disabled included, as JSON", async () => {
+    const conversations = fakeConversations();
+    const current = harness(
+      ["distill-conversations", "--plan", "--limit", "3"],
+      { conversations },
+    );
+    expect(await current.run()).toBe(0);
+    expect(conversations.distill).toHaveBeenCalledWith({
+      limit: 3,
+      plan: true,
+      scope: "all",
+    });
+    expect(JSON.parse(current.stdout())).toEqual({
+      missing_settings: ["enabled"],
+      state: "disabled",
+    });
+
+    const missing = harness(["distill-conversations"]);
+    expect(await missing.run()).toBe(1);
+    expect(missing.stderr()).toMatch(/^CLI_COMMAND_UNAVAILABLE/u);
   });
 
   it("reports an unavailable runtime and store errors by code", async () => {
@@ -561,6 +634,7 @@ describe("conversation admin service and doctor", () => {
         file: null,
         message: expect.stringContaining("purge-filters.json"),
       },
+      jobs: null,
     });
     const current = harness(["conversations", "status"], {
       conversations: service,

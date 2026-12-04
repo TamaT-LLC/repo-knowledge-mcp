@@ -13,7 +13,7 @@ import type { RepoKnowledgeConfig } from "../domain-schemas.js";
 import type { ResolvedTypeSafeCredential } from "../jev-client.js";
 import { getLlmProviderDefinition } from "../llm-provider-config.js";
 import type { LlmSubscriptionInspectorLike } from "../subscription-cli-provider.js";
-import { DoctorReportBuilder, type DoctorCheck } from "./report-builder.js";
+import { type DoctorCheck, DoctorReportBuilder } from "./report-builder.js";
 import {
   errorCode,
   errorMessage,

@@ -1,9 +1,9 @@
 import { z } from "zod";
 
 import {
-  AdminPlaneError,
   type AdminEvidenceReview,
   type AdminKnowledgeReview,
+  AdminPlaneError,
   type AdminRevisionProposalReview,
 } from "./admin-plane-service.js";
 import {
@@ -12,26 +12,26 @@ import {
   sha256Jcs,
   sortAndDedupeStrings,
 } from "./canonical.js";
+import type { ProjectedKnowledge } from "./domain-projection.js";
 import {
   EvidenceActorSchema,
   EvidenceIdSchema,
   EvidenceStatusSchema,
   IsoDateTimeSchema,
   KnowledgeCategorySchema,
+  type KnowledgeEvidence,
   KnowledgeIdSchema,
   KnowledgeRevisionPatchSchema,
+  type KnowledgeRevisionProposal,
   KnowledgeStatusSchema,
   NonEmptyStringSchema,
   RepositoryIdSchema,
   RepositoryNameSchema,
+  type Severity,
   SeveritySchema,
   SourceProviderSchema,
   TrustLevelSchema,
-  type KnowledgeEvidence,
-  type KnowledgeRevisionProposal,
-  type Severity,
 } from "./domain-schemas.js";
-import type { ProjectedKnowledge } from "./domain-projection.js";
 import type { KnowledgeDocument } from "./knowledge-document.js";
 import type {
   CanonicalKnowledgeReadView,

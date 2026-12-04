@@ -6,8 +6,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   SYNC_STATUS_SCHEMA_VERSION,
-  SyncStatusStore,
   type SyncRunRecord,
+  SyncStatusStore,
 } from "../src/experimental.js";
 
 const REPO_ID = "R_repo_node";

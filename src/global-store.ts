@@ -1,19 +1,19 @@
 import { lstat, realpath } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
-import { resolveStorageRoot, ensurePrivateDirectory } from "./config.js";
-import { CanonicalTransactionStore } from "./canonical-transaction-store.js";
 import { AdminPlaneService } from "./admin-plane-service.js";
+import { CanonicalTransactionStore } from "./canonical-transaction-store.js";
+import { ensurePrivateDirectory, resolveStorageRoot } from "./config.js";
+import { KnowledgeIdSchema } from "./domain-schemas.js";
 import {
-  AlwaysReturnChangeSchema,
   ALWAYS_RETURN_LIMIT,
   ALWAYS_RETURN_PATH,
+  type AlwaysReturnActor,
+  AlwaysReturnChangeSchema,
+  type AlwaysReturnResult,
   GLOBAL_STORE_ID,
   latestAlwaysReturn,
-  type AlwaysReturnActor,
-  type AlwaysReturnResult,
 } from "./global-always-return.js";
 import { createDomainId } from "./ids.js";
-import { KnowledgeIdSchema } from "./domain-schemas.js";
 
 export type StoreReference =
   | { kind: "repository"; repoId: string; absolutePath: string }

@@ -1,8 +1,9 @@
 import {
-  CanonicalTransactionStore,
   type CanonicalAppendRecordRequest,
   type CanonicalTransactionRequest,
+  CanonicalTransactionStore,
 } from "./canonical-transaction-store.js";
+import { type DistillJobLeaseCredentials } from "./distill-job-coordinator.js";
 import {
   type CommentObservation,
   type DistillJob,
@@ -10,11 +11,10 @@ import {
   type FinalizeStableResponse,
   type KnowledgeEvidence,
   type MergeDecision,
-  type SkipReason,
   type SkippedStableResponse,
+  type SkipReason,
   type ThreadObservation,
 } from "./domain-schemas.js";
-import { type DistillJobLeaseCredentials } from "./distill-job-coordinator.js";
 import type { ManualReviewMarker } from "./evidence-policy.js";
 import { type MergeCandidateSearchResult } from "./merge-candidate-service.js";
 import type { DistillationProvenance } from "./provider-distillation-service.js";

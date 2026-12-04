@@ -1,36 +1,36 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 import { compareCodeUnits } from "./canonical.js";
-import {
-  CanonicalTransactionStore,
-  type CanonicalTransactionRequest,
-} from "./canonical-transaction-store.js";
 import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import {
+  type CanonicalTransactionRequest,
+  CanonicalTransactionStore,
+} from "./canonical-transaction-store.js";
+import {
+  applyDistillationJobRecord,
+  createDistillationJobEventRecord,
+  DISTILLATION_JOB_AWAITING_FINALIZE,
+  DISTILLATION_JOB_CREATED,
+  DISTILLATION_JOB_FAILED,
+  DISTILLATION_JOB_LEASE_EXPIRED,
+  DISTILLATION_JOB_LEASE_RENEWED,
+  DISTILLATION_JOB_LEASE_REVOKED,
+  DISTILLATION_JOB_LEASED,
+  DISTILLATION_JOB_SKIPPED,
+  DISTILLATION_JOB_SUCCEEDED,
+  type DistillationFailureKind,
+  type DistillationJobEvent,
+  type DistillationJobEventType,
+  jobUniqueKey,
+} from "./distill-job-state.js";
+import {
+  type DistillJob,
   JobIdSchema,
   NonEmptyStringSchema,
   RepositoryIdSchema,
   Sha256DigestSchema,
-  type DistillJob,
   type SkipReason,
 } from "./domain-schemas.js";
-import {
-  DISTILLATION_JOB_AWAITING_FINALIZE,
-  DISTILLATION_JOB_CREATED,
-  DISTILLATION_JOB_FAILED,
-  DISTILLATION_JOB_LEASED,
-  DISTILLATION_JOB_LEASE_EXPIRED,
-  DISTILLATION_JOB_LEASE_RENEWED,
-  DISTILLATION_JOB_LEASE_REVOKED,
-  DISTILLATION_JOB_SKIPPED,
-  DISTILLATION_JOB_SUCCEEDED,
-  applyDistillationJobRecord,
-  createDistillationJobEventRecord,
-  jobUniqueKey,
-  type DistillationFailureKind,
-  type DistillationJobEvent,
-  type DistillationJobEventType,
-} from "./distill-job-state.js";
 import { createDomainId } from "./ids.js";
 
 export const DISTILL_JOB_EVENT_PATH = "events/distillation.jsonl";

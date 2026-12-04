@@ -1,7 +1,6 @@
 import { lstat } from "node:fs/promises";
-
-import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import { compareCodeUnits } from "./canonical.js";
+import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import type { CanonicalTransactionStore } from "./canonical-transaction-store.js";
 import {
   assignEpisodes,
@@ -10,30 +9,30 @@ import {
 } from "./conversation-clustering.js";
 import type { ConversationDistillationConfig } from "./conversation-config.js";
 import {
-  CONVERSATION_DISTILL_JOB_TYPES,
-  CONVERSATION_DISTILLATION_EVENTS_FILE,
-  conversationJobUniqueKey,
-  createConversationDistillJobEventRecord,
-  type ConversationDistillJob,
-  type ConversationDistillJobEventType,
-} from "./conversation-job-state.js";
-import {
-  planCluster,
   type ClusterPlan,
   type ExclusionReason,
   type HoldReason,
   type PlanReason,
+  planCluster,
 } from "./conversation-job-planner.js";
+import {
+  CONVERSATION_DISTILL_JOB_TYPES,
+  CONVERSATION_DISTILLATION_EVENTS_FILE,
+  type ConversationDistillJob,
+  type ConversationDistillJobEventType,
+  conversationJobUniqueKey,
+  createConversationDistillJobEventRecord,
+} from "./conversation-job-state.js";
 import type { ConversationKey } from "./conversation-key.js";
 import type {
   ConversationCanonicalFollowUp,
   ConversationPlanningArea,
   ConversationStore,
 } from "./conversation-store.js";
+import { reduceDomainRecords } from "./domain-projection.js";
 import { GLOBAL_STORE_ID } from "./global-always-return.js";
 import { GlobalStore, openStore } from "./global-store.js";
 import { createDomainId } from "./ids.js";
-import { reduceDomainRecords } from "./domain-projection.js";
 import { captureCanonicalStateReadOnly } from "./sqlite-projection.js";
 
 /** Jobs created or retried per run unless `--limit` says otherwise. */

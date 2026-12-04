@@ -1,22 +1,55 @@
-import { computeTrustPolicyDigest } from "./config.js";
 import { CanonicalTransactionStore } from "./canonical-transaction-store.js";
+import { computeTrustPolicyDigest } from "./config.js";
 import {
-  RepoKnowledgeConfigSchema,
-  RepositoryIdSchema,
-  Sha256DigestSchema,
-  type DistillJob,
-  type RepoKnowledgeConfig,
-} from "./domain-schemas.js";
+  assertCurrentDistillJobLease,
+  DistillJobCoordinator,
+  DistillJobCoordinatorError,
+  type DistillJobLease,
+} from "./distill-job-coordinator.js";
 import {
   DISTILLATION_OUTPUT_JSON_SCHEMA,
   DISTILLATION_OUTPUT_SCHEMA_DIGEST,
 } from "./distillation-prompt.js";
 import {
-  DistillJobCoordinator,
-  DistillJobCoordinatorError,
-  assertCurrentDistillJobLease,
-  type DistillJobLease,
-} from "./distill-job-coordinator.js";
+  type DistillJob,
+  type RepoKnowledgeConfig,
+  RepoKnowledgeConfigSchema,
+  RepositoryIdSchema,
+  Sha256DigestSchema,
+} from "./domain-schemas.js";
+import {
+  appendBlocked,
+  assertCandidateIdentityPreserved,
+  blockedJobFromError,
+  blockedReason,
+  cloneCanonicalJson,
+  comparePrepareCandidates,
+  computeCandidateSetSha256,
+  disabledResult,
+  extractCandidates,
+  extractReceipt,
+  findLeasedJob,
+  hostAssistedTransmissionAllowed,
+  hostError,
+  isPrepareLeaseEligible,
+  isSafePerJobError,
+  jobMetadata,
+  operationTimestamp,
+  prepareReviewContent,
+  resolveHostAssistedDistillationSource,
+  sensitiveContentBlockedJob,
+  validatePrepareLimit,
+} from "./host-assisted-distillation-preparation.js";
+import {
+  type CurrentHostAssistedDistillationSource,
+  type HostAssistedBlockedJob,
+  type HostAssistedDistillationServiceOptions,
+  type HostAssistedFinalizeJob,
+  type HostAssistedMergeCandidateSearch,
+  type HostAssistedPreparedJob,
+  type PrepareDistillationRequest,
+  type PrepareDistillationResult,
+} from "./host-assisted-distillation-types.js";
 import { MergeCandidateSearchService } from "./merge-candidate-service.js";
 import {
   RuntimeFinalizeContextStore,
@@ -25,67 +58,33 @@ import {
 import { assertNoSensitiveContent } from "./sensitive-content.js";
 import type { CanonicalProjectionSnapshot } from "./sqlite-projection.js";
 
-import {
-  type PrepareDistillationRequest,
-  type HostAssistedFinalizeJob,
-  type HostAssistedPreparedJob,
-  type HostAssistedBlockedJob,
-  type PrepareDistillationResult,
-  type HostAssistedDistillationServiceOptions,
-  type HostAssistedMergeCandidateSearch,
-  type CurrentHostAssistedDistillationSource,
-} from "./host-assisted-distillation-types.js";
-import {
-  resolveHostAssistedDistillationSource,
-  disabledResult,
-  prepareReviewContent,
-  extractCandidates,
-  extractReceipt,
-  computeCandidateSetSha256,
-  assertCandidateIdentityPreserved,
-  findLeasedJob,
-  jobMetadata,
-  isPrepareLeaseEligible,
-  comparePrepareCandidates,
-  hostAssistedTransmissionAllowed,
-  validatePrepareLimit,
-  cloneCanonicalJson,
-  operationTimestamp,
-  appendBlocked,
-  isSafePerJobError,
-  blockedReason,
-  blockedJobFromError,
-  sensitiveContentBlockedJob,
-  hostError,
-} from "./host-assisted-distillation-preparation.js";
-
 export {
+  computeCandidateSetSha256,
+  resolveHostAssistedDistillationSource,
+} from "./host-assisted-distillation-preparation.js";
+export {
+  type CurrentHostAssistedDistillationSource,
   DEFAULT_PREPARE_DISTILLATION_LIMIT,
-  MAX_PREPARE_DISTILLATION_LIMIT,
-  MAX_PREPARE_BLOCKED_JOB_METADATA,
-  type PrepareDistillationRequest,
-  type HostAssistedDistillationJobMetadata,
+  type HostAssistedBlockedJob,
+  type HostAssistedBlockedJobReason,
   type HostAssistedDistillationActor,
   type HostAssistedDistillationComment,
+  type HostAssistedDistillationDisabledResult,
+  HostAssistedDistillationError,
+  type HostAssistedDistillationErrorCode,
+  type HostAssistedDistillationJobMetadata,
+  type HostAssistedDistillationPreparedResult,
+  type HostAssistedDistillationServiceOptions,
   type HostAssistedExtractJob,
   type HostAssistedFinalizeJob,
-  type HostAssistedPreparedJob,
-  type HostAssistedBlockedJobReason,
-  type HostAssistedBlockedJob,
-  type HostAssistedDistillationDisabledResult,
-  type HostAssistedDistillationPreparedResult,
-  type PrepareDistillationResult,
-  type HostAssistedDistillationServiceOptions,
   type HostAssistedMergeCandidateSearch,
-  type HostAssistedDistillationErrorCode,
-  HostAssistedDistillationError,
-  type CurrentHostAssistedDistillationSource,
+  type HostAssistedPreparedJob,
+  MAX_PREPARE_BLOCKED_JOB_METADATA,
+  MAX_PREPARE_DISTILLATION_LIMIT,
+  type PrepareDistillationRequest,
+  type PrepareDistillationResult,
   type ResolveHostAssistedDistillationSourceInput,
 } from "./host-assisted-distillation-types.js";
-export {
-  resolveHostAssistedDistillationSource,
-  computeCandidateSetSha256,
-} from "./host-assisted-distillation-preparation.js";
 
 /**
  * Leases host-assisted work only after its canonical source and transmission

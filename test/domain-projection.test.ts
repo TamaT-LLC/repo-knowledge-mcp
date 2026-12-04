@@ -7,26 +7,26 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import {
-  CommentObservationSchema,
-  DomainProjectionError,
-  PullRequestObservationSchema,
-  ThreadObservationSchema,
-  captureCanonicalStateReadOnly,
-  PROJECTION_SCHEMA_VERSION,
-  SqliteCanonicalProjection,
-  createDomainId,
-  serializeCanonicalJsonlRecord,
-  serializeKnowledgeDocument,
   type CanonicalJsonlRecord,
   type CommentObservation,
+  CommentObservationSchema,
+  captureCanonicalStateReadOnly,
+  createDomainId,
   type DistillJob,
+  DomainProjectionError,
   type KnowledgeEvidence,
   type KnowledgeOutcome,
   type KnowledgeRevisionProposal,
+  PROJECTION_SCHEMA_VERSION,
   type PullRequestObservation,
+  PullRequestObservationSchema,
   type PullRequestSnapshot,
+  SqliteCanonicalProjection,
   type SubmissionReceipt,
+  serializeCanonicalJsonlRecord,
+  serializeKnowledgeDocument,
   type ThreadObservation,
+  ThreadObservationSchema,
 } from "../src/experimental.js";
 
 const NOW = "2026-08-06T00:00:00.000Z";

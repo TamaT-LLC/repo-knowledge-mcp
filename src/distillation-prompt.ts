@@ -4,8 +4,8 @@ import { canonicalizeJson } from "./canonical.js";
 import { computeOutputSchemaDigest, computePromptDigest } from "./config.js";
 import {
   NonEmptyStringSchema,
-  Sha256DigestSchema,
   type ReviewerIdentity,
+  Sha256DigestSchema,
 } from "./domain-schemas.js";
 import { assertNoSensitiveContent } from "./sensitive-content.js";
 

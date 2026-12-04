@@ -2,8 +2,8 @@ import {
   CLIENT_CAPABILITIES_META_KEY,
   CLIENT_INFO_META_KEY,
   InMemoryTransport,
-  PROTOCOL_VERSION_META_KEY,
   type JSONRPCMessage,
+  PROTOCOL_VERSION_META_KEY,
 } from "@modelcontextprotocol/server";
 
 export interface JsonRpcReply {

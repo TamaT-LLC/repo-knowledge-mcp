@@ -3,17 +3,17 @@ import { describe, expect, it, vi } from "vitest";
 import {
   computeMatchSetDigest,
   computeRequestSha256,
-  verifyRequestBoundToken,
   type ExtractRequest,
   type FinalizeRequest,
   type PossibleKnowledgeMatch,
   type PossibleMatchSet,
+  verifyRequestBoundToken,
 } from "../src/experimental.js";
 import {
-  InMemoryReceiptStore,
-  ReceiptReplayEngine,
   type ExtractReceipt,
   type FinalizeReceipt,
+  InMemoryReceiptStore,
+  ReceiptReplayEngine,
   type ReplayJob,
 } from "../src/receipt-replay.js";
 

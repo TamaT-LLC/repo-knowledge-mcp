@@ -1,38 +1,10 @@
 import { z } from "zod";
-
-import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import { compareCodeUnits, sortAndDedupeStrings } from "./canonical.js";
-import {
-  CommentObservationSchema,
-  KnowledgeCategorySchema,
-  KnowledgeEvidenceSchema,
-  KnowledgeIdSchema,
-  KnowledgeOutcomeSchema,
-  KnowledgeRevisionProposalSchema,
-  KnowledgeStatusSchema,
-  PullRequestObservationSchema,
-  PullRequestSnapshotSchema,
-  RepositoryIdSchema,
-  ScopePatternSchema,
-  SeveritySchema,
-  SubmissionReceiptSchema,
-  ThreadRemovedObservationSchema,
-  ThreadObservationSchema,
-  type CommentObservation,
-  type DistillJob,
-  type KnowledgeEvidence,
-  type KnowledgeOutcome,
-  type KnowledgeRevisionProposal,
-  type PullRequestObservation,
-  type PullRequestSnapshot,
-  type SubmissionReceipt,
-  type ThreadRemovedObservation,
-  type ThreadObservation,
-} from "./domain-schemas.js";
+import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import {
   CONVERSATION_DISTILL_JOB_RECORD_TYPES,
-  reduceConversationDistillJobRecords,
   type ConversationDistillJob,
+  reduceConversationDistillJobRecords,
 } from "./conversation-job-state.js";
 import {
   DISTILLATION_JOB_RECORD_TYPES,
@@ -40,8 +12,35 @@ import {
   reduceDistillationJobRecords,
 } from "./distill-job-state.js";
 import {
-  KnowledgeStoreInvalidError,
+  type CommentObservation,
+  CommentObservationSchema,
+  type DistillJob,
+  KnowledgeCategorySchema,
+  type KnowledgeEvidence,
+  KnowledgeEvidenceSchema,
+  KnowledgeIdSchema,
+  type KnowledgeOutcome,
+  KnowledgeOutcomeSchema,
+  type KnowledgeRevisionProposal,
+  KnowledgeRevisionProposalSchema,
+  KnowledgeStatusSchema,
+  type PullRequestObservation,
+  PullRequestObservationSchema,
+  type PullRequestSnapshot,
+  PullRequestSnapshotSchema,
+  RepositoryIdSchema,
+  ScopePatternSchema,
+  SeveritySchema,
+  type SubmissionReceipt,
+  SubmissionReceiptSchema,
+  type ThreadObservation,
+  ThreadObservationSchema,
+  type ThreadRemovedObservation,
+  ThreadRemovedObservationSchema,
+} from "./domain-schemas.js";
+import {
   type KnowledgeDocument,
+  KnowledgeStoreInvalidError,
 } from "./knowledge-document.js";
 import { compileWhenHot } from "./zod-compile-when-hot.js";
 

@@ -12,7 +12,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  type CanonicalCommitPoint,
+  type CanonicalProjectionSnapshot,
   CanonicalTransactionStore,
+  deriveOutcomeEventId,
+  type KnowledgeStatus,
   MAX_OUTCOME_EVENT_KEY_LENGTH,
   MAX_OUTCOME_FILE_PATHS,
   MAX_OUTCOME_NOTE_LENGTH,
@@ -20,11 +24,7 @@ import {
   OUTCOME_EVENT_PATH,
   OUTCOME_RECORDED_RECORD_TYPE,
   RecordOutcomeMutationService,
-  deriveOutcomeEventId,
   serializeKnowledgeDocument,
-  type CanonicalCommitPoint,
-  type CanonicalProjectionSnapshot,
-  type KnowledgeStatus,
 } from "../src/experimental.js";
 
 const NOW = "2026-08-07T01:00:00.000Z";

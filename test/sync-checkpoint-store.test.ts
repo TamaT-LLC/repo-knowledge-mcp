@@ -7,8 +7,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   SYNC_CHECKPOINT_SCHEMA_VERSION,
   SYNC_CURSOR_VERSION,
-  SyncCheckpointStore,
   type SyncCheckpoint,
+  SyncCheckpointStore,
 } from "../src/experimental.js";
 
 const REPO_ID = "R_repo_node";

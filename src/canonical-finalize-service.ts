@@ -1,39 +1,77 @@
 import { sortAndDedupeStrings } from "./canonical.js";
+import {
+  buildActiveEvidence,
+  canonicalEventPath,
+  compareComments,
+  currentActiveEvidence,
+  emptyEvidenceLifecycle,
+  evidenceGroups,
+  hasActiveEvidenceAfter,
+  isAutomaticStaleCandidate,
+  isNewAssignedCandidate,
+  newKnowledgeFileWrite,
+  operationTime,
+  parseMatchSetDigest,
+  parseProvenance,
+  parseSourceBinding,
+  revisionPatch,
+  staleKnowledgeFileWrites,
+  validateCandidateEvidenceComments,
+  validateEvidenceCommentIds,
+} from "./canonical-finalize-plan.js";
+import {
+  type AssignedCandidate,
+  CanonicalFinalizeError,
+  type CanonicalFinalizeMutationPlan,
+  type CanonicalFinalizeRequest,
+  type CanonicalFinalizeServiceOptions,
+  type CanonicalFinalizeSourceBinding,
+  type CanonicalSkipFinalizeRequest,
+  type CanonicalSkipFinalizeResult,
+  type CurrentFinalizeContext,
+  EVIDENCE_EVENT_PATH,
+  type EvidenceGroup,
+  type IdentifierFactory,
+  type OperationTime,
+  type PlannedEvidenceLifecycle,
+  PROPOSE_ONLY_AUTO_ACTIVATION_POLICY,
+  REVISION_PROPOSAL_EVENT_PATH,
+} from "./canonical-finalize-types.js";
 import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import {
-  CanonicalTransactionStore,
   type CanonicalAppendRecordRequest,
   type CanonicalFileWriteRequest,
   type CanonicalTransactionRequest,
+  CanonicalTransactionStore,
 } from "./canonical-transaction-store.js";
 import {
-  ExtractCandidateSchema,
-  FinalizeStableResponseSchema,
-  KnowledgeEvidenceSchema,
-  KnowledgeRevisionProposalSchema,
-  NonEmptyStringSchema,
-  RepositoryIdSchema,
-  SkipReasonSchema,
-  SkippedStableResponseSchema,
+  assertCurrentDistillJobLease,
+  DISTILL_JOB_EVENT_PATH,
+  type DistillJobLeaseCredentials,
+} from "./distill-job-coordinator.js";
+import {
+  applyDistillationJobRecord,
+  createDistillationJobEventRecord,
+  DISTILLATION_JOB_SKIPPED,
+  DISTILLATION_JOB_SUCCEEDED,
+} from "./distill-job-state.js";
+import {
   type CommentObservation,
   type DistillJob,
   type ExtractCandidate,
+  ExtractCandidateSchema,
   type FinalizeStableResponse,
+  FinalizeStableResponseSchema,
+  KnowledgeEvidenceSchema,
+  KnowledgeRevisionProposalSchema,
   type MergeDecision,
+  NonEmptyStringSchema,
+  RepositoryIdSchema,
+  SkippedStableResponseSchema,
   type SkipReason,
+  SkipReasonSchema,
   type ThreadObservation,
 } from "./domain-schemas.js";
-import {
-  DISTILLATION_JOB_SKIPPED,
-  DISTILLATION_JOB_SUCCEEDED,
-  applyDistillationJobRecord,
-  createDistillationJobEventRecord,
-} from "./distill-job-state.js";
-import {
-  DISTILL_JOB_EVENT_PATH,
-  assertCurrentDistillJobLease,
-  type DistillJobLeaseCredentials,
-} from "./distill-job-coordinator.js";
 import { createDomainId } from "./ids.js";
 import {
   createMergeCandidateSearchPlan,
@@ -47,58 +85,19 @@ import type {
 } from "./sqlite-projection.js";
 import type { TrustedHumanAutoActivationPolicyLike } from "./trusted-human-auto-activation-policy.js";
 
-import {
-  EVIDENCE_EVENT_PATH,
-  REVISION_PROPOSAL_EVENT_PATH,
-  CanonicalFinalizeError,
-  type CanonicalFinalizeSourceBinding,
-  type CanonicalFinalizeRequest,
-  type CanonicalSkipFinalizeRequest,
-  type CanonicalSkipFinalizeResult,
-  type CanonicalFinalizeMutationPlan,
-  type CanonicalFinalizeServiceOptions,
-  type OperationTime,
-  type CurrentFinalizeContext,
-  type AssignedCandidate,
-  PROPOSE_ONLY_AUTO_ACTIVATION_POLICY,
-  type EvidenceGroup,
-  type PlannedEvidenceLifecycle,
-  type IdentifierFactory,
-} from "./canonical-finalize-types.js";
-import {
-  evidenceGroups,
-  isNewAssignedCandidate,
-  buildActiveEvidence,
-  compareComments,
-  validateCandidateEvidenceComments,
-  validateEvidenceCommentIds,
-  newKnowledgeFileWrite,
-  revisionPatch,
-  staleKnowledgeFileWrites,
-  currentActiveEvidence,
-  hasActiveEvidenceAfter,
-  isAutomaticStaleCandidate,
-  emptyEvidenceLifecycle,
-  parseSourceBinding,
-  parseProvenance,
-  parseMatchSetDigest,
-  operationTime,
-  canonicalEventPath,
-} from "./canonical-finalize-plan.js";
-
-export {
-  EVIDENCE_EVENT_PATH,
-  REVISION_PROPOSAL_EVENT_PATH,
-  type CanonicalFinalizeErrorCode,
-  CanonicalFinalizeError,
-  type CanonicalFinalizeSourceBinding,
-  type CanonicalFinalizeRequest,
-  type CanonicalSkipFinalizeRequest,
-  type CanonicalSkipFinalizeResult,
-  type CanonicalFinalizeMutationPlan,
-  type CanonicalFinalizeServiceOptions,
-} from "./canonical-finalize-types.js";
 export { renderDistilledCandidateBody } from "./canonical-finalize-plan.js";
+export {
+  CanonicalFinalizeError,
+  type CanonicalFinalizeErrorCode,
+  type CanonicalFinalizeMutationPlan,
+  type CanonicalFinalizeRequest,
+  type CanonicalFinalizeServiceOptions,
+  type CanonicalFinalizeSourceBinding,
+  type CanonicalSkipFinalizeRequest,
+  type CanonicalSkipFinalizeResult,
+  EVIDENCE_EVENT_PATH,
+  REVISION_PROPOSAL_EVENT_PATH,
+} from "./canonical-finalize-types.js";
 
 /**
  * Applies merge and skip outcomes to all canonical artifacts in one commit.

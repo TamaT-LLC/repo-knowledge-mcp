@@ -6,15 +6,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   CanonicalTransactionStore,
+  type GeneratedCodeExample,
   IngestPrMutationError,
   IngestPrMutationService,
+  type IngestPullRequestResult,
   KnowledgeConflictError,
   ModelPlaneKnowledgeService,
-  RepoKnowledgeConfigSchema,
   parseKnowledgeBodyCodeExample,
+  RepoKnowledgeConfigSchema,
   renderKnowledgeBodyWithCodeExample,
-  type GeneratedCodeExample,
-  type IngestPullRequestResult,
 } from "../src/experimental.js";
 
 const KNOWLEDGE_ID = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAV";

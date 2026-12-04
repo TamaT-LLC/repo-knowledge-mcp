@@ -1,18 +1,16 @@
-import type { ConversationIngestService } from "./conversation-ingest-service.js";
 import {
   McpServer,
   type ToolAnnotations,
   type Transport,
 } from "@modelcontextprotocol/server";
 import {
-  serveStdio,
   type StdioServerHandle,
+  serveStdio,
 } from "@modelcontextprotocol/server/stdio";
 import pino, { type Logger } from "pino";
 import { z } from "zod";
+import type { ConversationIngestService } from "./conversation-ingest-service.js";
 import { ConversationSummarySchema } from "./conversation-knowledge-summary.js";
-import { openStore, type GlobalStore } from "./global-store.js";
-
 import {
   DistillJobStateSchema,
   EvidenceActorSchema,
@@ -28,39 +26,40 @@ import {
   RepositoryIdSchema,
   RepositoryNameSchema,
   RepositoryReadinessSchema,
-  Sha256DigestSchema,
   SeveritySchema,
+  Sha256DigestSchema,
   SourceProviderSchema,
 } from "./domain-schemas.js";
+import { type GlobalStore, openStore } from "./global-store.js";
 import {
-  MAX_EVIDENCE_LIMIT,
-  MAX_READ_RESULT_LIMIT,
-  KnowledgeReadService,
   type GetKnowledgeRequest,
   type GetKnowledgeResult,
   type GetRulesRequest,
   type GetRulesResult,
+  KnowledgeReadService,
+  MAX_EVIDENCE_LIMIT,
+  MAX_READ_RESULT_LIMIT,
   type SearchKnowledgeRequest,
   type SearchKnowledgeResult,
 } from "./knowledge-read-service.js";
 import {
-  registerMutationTools,
   type KnowledgeMutationServiceResolver,
+  registerMutationTools,
 } from "./mcp-mutation-tools.js";
 import { REPO_KNOWLEDGE_PACKAGE_VERSION } from "./package-version.js";
 import {
-  RepositoryResolver,
   type RepositoryResolutionInput,
+  RepositoryResolver,
   type RepositoryResolverOptions,
 } from "./repository-resolver.js";
 import {
+  type RepositoryStats,
+  type RepositoryStatsRequest,
   RepositoryStatsRequestSchema,
   STATS_SCHEMA_VERSION,
   STATS_TIMEZONE,
   StatsBucketSchema,
   StatsReadService,
-  type RepositoryStats,
-  type RepositoryStatsRequest,
 } from "./stats-read-service.js";
 import { SyncCheckpointStore } from "./sync-checkpoint-store.js";
 import { SyncRunOutcomeSchema, SyncStatusStore } from "./sync-status-store.js";

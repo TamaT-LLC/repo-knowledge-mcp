@@ -1,4 +1,4 @@
-import { readFile, rm, mkdtemp } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -6,14 +6,14 @@ import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  type CanonicalLockedMutationPlanner,
   CanonicalTransactionStore,
-  DISTILLATION_JOB_LEASE_EXPIRED,
-  DISTILLATION_JOB_LEASED,
-  DISTILLATION_JOB_LEASE_REVOKED,
   DISTILL_JOB_EVENT_PATH,
+  DISTILLATION_JOB_LEASE_EXPIRED,
+  DISTILLATION_JOB_LEASE_REVOKED,
+  DISTILLATION_JOB_LEASED,
   DistillJobCoordinator,
   reduceDistillationJobRecords,
-  type CanonicalLockedMutationPlanner,
 } from "../src/experimental.js";
 
 const REPO_ID = "repo-1";

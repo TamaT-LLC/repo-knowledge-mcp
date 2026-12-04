@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  type M1SmokeCommandExecutor,
   M1SmokeManifestSchema,
   runM1SmokeGate,
-  type M1SmokeCommandExecutor,
 } from "../src/experimental.js";
 
 const REPOSITORY = "owner/repository";

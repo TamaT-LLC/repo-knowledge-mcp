@@ -1,4 +1,5 @@
 import { CanonicalTransactionStore } from "./canonical-transaction-store.js";
+import type { ProjectedKnowledge } from "./domain-projection.js";
 import {
   type EvidenceActor,
   type KnowledgeCategory,
@@ -7,7 +8,6 @@ import {
   type KnowledgeStatus,
   type Severity,
 } from "./domain-schemas.js";
-import type { ProjectedKnowledge } from "./domain-projection.js";
 import { type KnowledgeDocument } from "./knowledge-document.js";
 
 export const DEFAULT_ADMIN_POSSIBLE_MATCH_LIMIT = 8;

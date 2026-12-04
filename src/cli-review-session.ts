@@ -1,27 +1,27 @@
-import {
-  KnowledgeRevisionPatchSchema,
-  type KnowledgeRevisionPatch,
-} from "./domain-schemas.js";
 import type {
   AdminKnowledgeReviewBinding,
   AdminRevisionProposalReviewBinding,
 } from "./admin-plane-service.js";
+import { runCliActivity, safeDiagnosticMessage } from "./cli-diagnostics.js";
 import {
   REPO_KNOWLEDGE_CLI_EXIT,
   RepoKnowledgeCliError,
 } from "./cli-errors.js";
-import { runCliActivity, safeDiagnosticMessage } from "./cli-diagnostics.js";
 import {
+  type NextReviewItem,
   renderReviewInboxItem,
   renderReviewSessionComplete,
   renderReviewSessionPaused,
-  type NextReviewItem,
 } from "./cli-render.js";
 import type {
   CliAdminOperations,
   CliRepositoryOperations,
   RepoKnowledgeCliIo,
 } from "./cli-types.js";
+import {
+  type KnowledgeRevisionPatch,
+  KnowledgeRevisionPatchSchema,
+} from "./domain-schemas.js";
 import type { ReviewInboxItem } from "./review-inbox-service.js";
 
 const REVIEW_INBOX_PAGE_LIMIT = 100;

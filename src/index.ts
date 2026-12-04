@@ -5,6 +5,6 @@
  * the unsupported `@tamat-llc/repo-knowledge-mcp/experimental` migration path.
  */
 export {
-  runDefaultRepoKnowledgeCli,
   type RunDefaultRepoKnowledgeCliOptions,
+  runDefaultRepoKnowledgeCli,
 } from "./cli-runtime.js";

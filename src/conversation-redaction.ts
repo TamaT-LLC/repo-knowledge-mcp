@@ -11,8 +11,8 @@ import { foldCase } from "./case-fold.js";
 import { computeByteSha256 } from "./knowledge-document.js";
 import {
   SENSITIVE_PATTERNS,
-  SensitiveContentKindSchema,
   type SensitiveContentKind,
+  SensitiveContentKindSchema,
   type SensitivePattern,
 } from "./sensitive-content.js";
 

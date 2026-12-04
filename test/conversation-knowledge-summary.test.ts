@@ -7,14 +7,14 @@ import {
 } from "../src/conversation-knowledge-summary.js";
 import {
   buildDomainProjectionSnapshot,
-  createDomainId,
-  parseKnowledgeDocument,
-  serializeKnowledgeDocument,
   type CanonicalJsonlRecord,
   type CanonicalProjectionSnapshot,
+  createDomainId,
   type KnowledgeDocument,
   type KnowledgeStatus,
   type ProjectedCanonicalRecord,
+  parseKnowledgeDocument,
+  serializeKnowledgeDocument,
 } from "../src/experimental.js";
 
 const NOW = "2026-08-06T00:00:00.000Z";

@@ -1,6 +1,6 @@
 import {
-  GeneratedCodeExampleSchema,
   type GeneratedCodeExample,
+  GeneratedCodeExampleSchema,
 } from "./domain-schemas.js";
 
 /**

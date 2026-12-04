@@ -2,11 +2,11 @@ import { createHmac, randomBytes } from "node:crypto";
 import type { Stats } from "node:fs";
 
 import { canonicalizeJson } from "./canonical.js";
-import { openRegularFileNoFollow } from "./durable-fs.js";
 import {
   projectPathMatchKey,
   projectPathPrefixes,
 } from "./conversation-paths.js";
+import { openRegularFileNoFollow } from "./durable-fs.js";
 
 export type ConversationStoreErrorCode =
   | "CONVERSATION_DATA_CORRUPT"

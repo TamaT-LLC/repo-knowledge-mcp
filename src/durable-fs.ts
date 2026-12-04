@@ -1,5 +1,5 @@
-import { lstat, open, readFile, stat, type FileHandle } from "node:fs/promises";
 import { constants, type Stats } from "node:fs";
+import { type FileHandle, lstat, open, readFile, stat } from "node:fs/promises";
 
 import { CanonicalStoreError } from "./canonical-path-validation.js";
 import { computeByteSha256 } from "./knowledge-document.js";

@@ -1,13 +1,13 @@
-import type { CommandIo } from "./command-io.js";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import type { CommandIo } from "./command-io.js";
 
 import { loadDistillationPrompt } from "./distillation-prompt.js";
 import { TrustConfigSchema } from "./domain-schemas.js";
 import {
   buildUnreadableInputOutcome,
-  runQualityGate,
   type QualityGateRunOutcome,
+  runQualityGate,
 } from "./quality-gate-runner.js";
 
 const USAGE = [

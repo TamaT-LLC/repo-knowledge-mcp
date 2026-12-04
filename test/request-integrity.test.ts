@@ -3,13 +3,13 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
-  SubmissionIdempotencyStore,
   buildRequestHashPayload,
   computeRequestSha256,
-  issueRequestBoundToken,
-  verifyRequestBoundToken,
   type ExtractRequest,
   type FinalizeRequest,
+  issueRequestBoundToken,
+  SubmissionIdempotencyStore,
+  verifyRequestBoundToken,
 } from "../src/request-integrity.js";
 
 const TOKEN_SECRET = Buffer.from(

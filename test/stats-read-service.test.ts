@@ -5,15 +5,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
-  CanonicalTransactionStore,
-  StatsReadError,
-  StatsReadService,
-  SyncCheckpointStore,
-  SyncStatusStore,
-  createDomainId,
-  serializeCanonicalJsonlRecord,
-  serializeKnowledgeDocument,
   type CanonicalJsonlRecord,
+  CanonicalTransactionStore,
+  createDomainId,
   type DistillJob,
   type KnowledgeCategory,
   type KnowledgeEvidence,
@@ -23,6 +17,12 @@ import {
   type RepositoryStatsRequest,
   type Severity,
   type SourceProviderKey,
+  StatsReadError,
+  StatsReadService,
+  SyncCheckpointStore,
+  SyncStatusStore,
+  serializeCanonicalJsonlRecord,
+  serializeKnowledgeDocument,
 } from "../src/experimental.js";
 
 const NOW = "2026-08-06T00:00:00.000Z";

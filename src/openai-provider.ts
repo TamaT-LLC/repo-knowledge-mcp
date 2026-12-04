@@ -4,9 +4,9 @@ import { join } from "node:path";
 import {
   SubscriptionCliOutputError,
   SubscriptionCliProviderAdapter,
-  writePrivateSubscriptionFile,
   type SubscriptionCliProviderAdapterOptions,
   type SubscriptionCliProviderDefinition,
+  writePrivateSubscriptionFile,
 } from "./subscription-cli-provider.js";
 
 export const OPENAI_PROVIDER = "openai";
