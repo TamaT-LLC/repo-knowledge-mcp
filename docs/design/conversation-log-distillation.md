@@ -611,7 +611,11 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - `session_keys` と `project_keys` を job に持たせる。「根拠の追加」（新しいセッションか新しいプロジェクトが加わったか）は最後に `done` で終わった job と比べるが、その job の構成発言は保存期間や削除で会話データ領域から消えることがある。job 自身に数えた対象を残せば、発言が消えた後も比べられる。値は鍵で作った HMAC なので、生のセッション ID やパスは canonical に入らない
 - `ConversationDistillJobAbandoned`（`job_id`、`lease_generation`、`reason`: `utterances_purged` \| `key_reset`）を追加する。purge の 5 段目と reset-key の 3 段目は未完了の job を failed にするが、既存の `Failed` は lease を持つワーカーだけが書けるため、pending の job を failed にできない。この record は lease なしで未完了の job を failed にし、lease を外す。lease を持っていたワーカーはその後 finalize できない。`lease_generation` は job の現在の世代（未リースなら 0）で、record を世代順に並べる reducer で、後の record より前に並ぶようにするために持つ
 - `ConversationDistillJobObsoleted` の理由は `superseded_context` だけとし、置き換え先の key を持たない。会話 job の置き換えは構成発言の削除でだけ起き、置き換え先の job は次の計画で作るため、書く時点では key が決まっていない
-- 「根拠の追加」の比較の基準は、最後に `done` で終わった job ではなく、最後に `done` か（`superseded_context` 以外の理由で）`skipped` で終わった job とする。モデルが見送ったクラスタに同じセッションの発言が増えただけで、同じ判断をやり直さないためである。`superseded_context` で終わった job は「未完了の終了」として扱う
+- 「根拠の追加」の比較の基準は、最後に `done` で終わった job ではなく、最後に「根拠を待っている」job とする。`done`、（`superseded_context` 以外の理由で）`skipped`、再試行の上限に達した `failed` のどれかである。モデルが見送ったクラスタに同じセッションの発言が増えただけで、同じ判断をやり直さないためと、上限に達した job が「根拠の追加」で作り直せるようにするためである。purge や reset-key で終えた job、`superseded_context` の job、上限に達していない `failed` の job は「未完了の終了」として扱う
+- 再試行の上限は、既存の上限（JSON 検証の再試行 1 回）だけとし、`validation_failures` が 2 以上の `failed` を上限に達したとみなす。それ以外の `failed` は、key が同じなら計画のたびに `RedistillRequested` で pending に戻す（ワーカーが付けた失敗の種類に回数の上限がないため。PR4b でワーカーが失敗の種類を決めるときに見直す）
+- `session_keys` と `project_keys` は、擬似セッションの重複を除いた数える対象から作る。除いた擬似セッションの発言には同じプロジェクトの実セッションの発言があるため、プロジェクトの集合は除く前と同じになる
+- `distill-conversations --limit` の上限は 1000 とする（桁を誤った指定への備え）。`--store` や `--repo` の対象外のストアに作る分は `deferred` に数える
+- 保存期間や purge で発言が消えると、圧縮はその発言を含む `episodes.jsonl` の行を丸ごと消す（PR2 の規則）。残った発言は次の計画で新しいエピソードとして割り当て直すため、別のクラスタに移ることがある
 - distillation key の `detector_version` と `masking_version` は、単一の値ではなく構成発言の値の重複を除いた昇順の配列とする。版の異なる発言が混ざったクラスタでも key が一つに決まり、どれかの版が変われば key も変わる
 - `assistantContext.enabled` が `false` のとき、key の文脈の digest は `null` とする。方針の digest は閾値、人間度の扱い、`assistantContext`（`enabled`、`maxCharacters`）、`sdkAllowlist` を含む
 - プロンプトと出力スキーマの digest は、PR4b でプロンプトと出力スキーマを追加するまで仮の値（`sha256Jcs` の固定値）とする。PR4b で値が変わると、それまでの job はすべて key が変わる
