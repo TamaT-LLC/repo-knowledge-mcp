@@ -252,16 +252,7 @@ export class ConversationJobCoordinator
     request: DistillConversationsRequest,
   ): Promise<DistillConversationsReport> {
     if (request.plan) {
-      await conversations.assertNoResetPending();
-      return this.#distill(
-        {
-          appendEpisodes: async () => undefined,
-          key: () => conversations.readKey(),
-          readEpisodes: () => conversations.readEpisodes(),
-          readRecords: () => conversations.readRecords(),
-        },
-        request,
-      );
+      return this.#distill(await conversations.readOnlyPlanningArea(), request);
     }
     return conversations.withJobPlanningLock((area) =>
       this.#distill(area, request),
@@ -405,10 +396,11 @@ export class ConversationJobCoordinator
 
   /** Never before the last update of a job in the store. */
   #time(jobs: readonly ConversationDistillJob[]) {
-    const timestamp = Math.max(
-      this.#now().getTime(),
-      ...jobs.map((job) => Date.parse(job.updated_at)),
-    );
+    // A loop, not Math.max(...): a store can hold more jobs than arguments.
+    let timestamp = this.#now().getTime();
+    for (const job of jobs) {
+      timestamp = Math.max(timestamp, Date.parse(job.updated_at));
+    }
     return { recordedAt: new Date(timestamp).toISOString(), timestamp };
   }
 

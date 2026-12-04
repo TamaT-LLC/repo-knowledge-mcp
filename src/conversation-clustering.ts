@@ -288,15 +288,17 @@ export function assignEpisodes(
   };
   for (let left = 0; left < unmatched.length; left += 1) {
     for (let right = left + 1; right < unmatched.length; right += 1) {
+      const a = find(left);
+      const b = find(right);
+      // Already joined: the pair cannot change the result, so skip it.
       if (
+        a !== b &&
         jaccard(unmatched[left]!.grams, unmatched[right]!.grams) >=
-        SIMILARITY_THRESHOLD
+          SIMILARITY_THRESHOLD
       ) {
-        const a = find(left);
-        const b = find(right);
         // The lower index (lower episode ID) stays the root: the cluster is
         // named after its first episode.
-        if (a !== b) parent[Math.max(a, b)] = Math.min(a, b);
+        parent[Math.max(a, b)] = Math.min(a, b);
       }
     }
   }

@@ -1061,20 +1061,42 @@ export class ConversationStore {
     work: (area: ConversationPlanningArea) => Promise<T>,
   ): Promise<T> {
     return this.#withLock(async () => {
-      await this.assertNoResetPending();
-      await this.#assertNoPurgeInProgress();
+      await this.#assertNothingPending();
       await this.#recoverInterruptedWrites();
-      return work({
-        appendEpisodes: (episodes) =>
+      return work(
+        this.#planningArea((episodes) =>
           this.#appendLines(
             FILES.episodes,
             episodes.map((episode) => JSON.stringify(episode)),
           ),
-        key: () => this.readKey(),
-        readEpisodes: () => this.readEpisodes(),
-        readRecords: () => this.readRecords(),
-      });
+        ),
+      );
     });
+  }
+
+  /**
+   * The same area for `--plan`: refused in the same states, without the
+   * lock, and episodes are not written.
+   */
+  async readOnlyPlanningArea(): Promise<ConversationPlanningArea> {
+    await this.#assertNothingPending();
+    return this.#planningArea(async () => undefined);
+  }
+
+  #planningArea(
+    appendEpisodes: ConversationPlanningArea["appendEpisodes"],
+  ): ConversationPlanningArea {
+    return {
+      appendEpisodes,
+      key: () => this.readKey(),
+      readEpisodes: () => this.readEpisodes(),
+      readRecords: () => this.readRecords(),
+    };
+  }
+
+  async #assertNothingPending(): Promise<void> {
+    await this.assertNoResetPending();
+    await this.#assertNoPurgeInProgress();
   }
 
   async #assertNoPurgeInProgress(): Promise<void> {
