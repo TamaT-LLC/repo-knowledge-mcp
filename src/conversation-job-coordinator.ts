@@ -454,6 +454,7 @@ function summarize(
   readonly selected: readonly SelectedPlan[];
 } {
   const excluded: Record<ExclusionReason, number> = {
+    excluded_project: 0,
     repository_policy_denied: 0,
     unregistered: 0,
     unresolved: 0,

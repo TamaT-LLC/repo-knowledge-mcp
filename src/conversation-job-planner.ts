@@ -4,7 +4,11 @@ import { compareCodeUnits, sha256Jcs } from "./canonical.js";
 import type { ConversationDistillationConfig } from "./conversation-config.js";
 import type { ConversationDistillJob } from "./conversation-job-state.js";
 import type { ConversationKey } from "./conversation-key.js";
-import type { UtteranceRecord } from "./conversation-records.js";
+import {
+  matchesExcludedProject,
+  storedMatchTarget,
+  type UtteranceRecord,
+} from "./conversation-records.js";
 import { GLOBAL_STORE_ID } from "./global-always-return.js";
 
 /** A pseudo-session utterance this close (inclusive) to a real one is not counted. */
@@ -31,6 +35,8 @@ const ABANDON_REASONS: ReadonlySet<string> = new Set([
 ]);
 
 export type ExclusionReason =
+  /** `excludeProjects` names it (added after the utterance was stored). */
+  | "excluded_project"
   | "repository_policy_denied"
   | "unregistered"
   | "unresolved";
@@ -109,11 +115,23 @@ export function projectKeyOf(record: UtteranceRecord): string {
 /** Why an utterance may not go into a job yet, or `null` when it may. */
 export function exclusionReason(
   record: UtteranceRecord,
-  context: Pick<PlanContext, "isDenied" | "isRegistered">,
+  context: Pick<PlanContext, "config" | "isDenied" | "isRegistered" | "key">,
 ): ExclusionReason | null {
   const { project } = record;
   if (project.kind === "unresolved") return "unresolved";
   if (project.kind === "unregistered") return "unregistered";
+  // Ingest drops what the list names; this catches entries added later
+  // (design: 保存済みの発言への照合), paths through the current key's HMACs.
+  const target = storedMatchTarget(record, (prefix) =>
+    context.key.pathPrefixHmac(prefix),
+  );
+  if (
+    context.config.excludeProjects.some((entry) =>
+      matchesExcludedProject(entry, target),
+    )
+  ) {
+    return "excluded_project";
+  }
   if (project.kind === "repository") {
     // A repository removed from the registry has no store to put a job in.
     if (!context.isRegistered(project.repo_id!)) return "unregistered";

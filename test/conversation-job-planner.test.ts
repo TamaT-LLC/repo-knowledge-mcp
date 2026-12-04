@@ -284,6 +284,39 @@ describe("exclusion and store (design: ストアの決定)", () => {
     expect(job.member_utterance_ids).not.toContain(unresolved.utterance_id);
   });
 
+  it("leaves out projects excludeProjects names after they were stored", () => {
+    const lib = sessions(2, { project: PROJECTS.libRepository });
+    const app = sessions(2);
+    const byName = plan([...app, ...lib], {
+      config: config({ excludeProjects: ["OCTO/LIB"] }),
+    });
+    expect(byName.excluded).toEqual({ excluded_project: 2 });
+    expect(created(byName).store_id).toBe("R_app");
+
+    // A path entry matches through the current key's prefix HMACs.
+    const scratchPath = {
+      ...PROJECTS.scratch,
+      path_prefix_hmacs: ["/", "/home", "/home/tester", "/home/tester/tmp"]
+        .map((prefix) => KEY.pathPrefixHmac(prefix))
+        .sort(),
+    };
+    const scratch = sessions(3, { project: scratchPath });
+    expect(
+      plan(scratch, {
+        config: config({ excludeProjects: ["/home/tester/tmp"] }),
+      }),
+    ).toMatchObject({
+      action: "hold",
+      excluded: { excluded_project: 3 },
+      reason: "no_members",
+    });
+    expect(
+      plan(scratch, {
+        config: config({ excludeProjects: ["/home/tester/tm"] }),
+      }).excluded,
+    ).toEqual({});
+  });
+
   it("leaves out repositories repoPolicies refuses and ones not registered", () => {
     const lib = sessions(2, { project: PROJECTS.libRepository });
     const app = sessions(2);
