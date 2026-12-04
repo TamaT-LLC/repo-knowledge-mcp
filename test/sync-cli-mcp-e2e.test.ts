@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { execa } from "execa";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { runJsonRpcOverStdio } from "./helpers/stdio-jsonrpc-client.js";
+import { withMcpServer } from "../scripts/mcp-stdio-client.mjs";
 import {
   CanonicalTransactionStore,
   SyncCheckpointStore,
@@ -26,12 +26,6 @@ const BASE_MS = Date.parse("2026-08-01T00:00:00.000Z");
 const ONE_MINUTE_MS = 60_000;
 const PULL_REQUEST_NUMBERS = [1, 2] as const;
 const E2E_TIMEOUT_MS = 120_000;
-
-interface JsonRpcReply {
-  readonly error?: unknown;
-  readonly id?: number | string;
-  readonly result?: unknown;
-}
 
 interface SyncEnvironment {
   readonly env: NodeJS.ProcessEnv;
@@ -95,17 +89,10 @@ describe("sync CLI and MCP E2E over a real CLI process and stdio client", () => 
     });
 
     // 3. The MCP stdio server replays the same window through sync_repo.
-    const replies = await runMcpSyncRepo(environment, {
+    const result = await runMcpSyncRepo(environment, {
       repo: REPOSITORY,
       since: isoAt(0),
     });
-    const syncReply = replies.find((reply) => reply.id === 2);
-    expect(syncReply).toBeDefined();
-    expect(syncReply).not.toHaveProperty("error");
-    const result = syncReply!.result as {
-      readonly isError?: boolean;
-      readonly structuredContent?: unknown;
-    };
     expect(result.isError).not.toBe(true);
     const structured = SyncRepoOutputSchema.parse(result.structuredContent);
     expect(structured.ok).toBe(true);
@@ -187,43 +174,23 @@ async function runCliSync(
   };
 }
 
-/** Drives the packaged stdio server with a newline-delimited JSON-RPC client. */
+/** Calls `sync_repo` through the packaged stdio server. */
 async function runMcpSyncRepo(
   environment: SyncEnvironment,
   toolArguments: Record<string, unknown>,
-): Promise<JsonRpcReply[]> {
-  const messages = [
+) {
+  const { stderr, value } = await withMcpServer(
     {
-      id: 1,
-      jsonrpc: "2.0",
-      method: "initialize",
-      params: {
-        capabilities: {},
-        clientInfo: { name: "sync-e2e", version: "1.0.0" },
-        protocolVersion: "2025-11-25",
-      },
+      args: ["dist/bin.js", "serve"],
+      command: process.execPath,
+      cwd: process.cwd(),
+      env: environment.env,
     },
-    { jsonrpc: "2.0", method: "notifications/initialized", params: {} },
-    {
-      id: 2,
-      jsonrpc: "2.0",
-      method: "tools/call",
-      params: { arguments: toolArguments, name: "sync_repo" },
-    },
-  ];
-  const { replies, stderr } = await runJsonRpcOverStdio({
-    args: ["dist/bin.js", "serve"],
-    command: process.execPath,
-    cwd: process.cwd(),
-    env: environment.env,
-    messages,
-  });
-  expect(stderr).toBe("");
-  // Every stdout frame must remain valid JSON-RPC even while sync runs.
-  expect(replies.every((reply) => "id" in reply || "method" in reply)).toBe(
-    true,
+    (client) =>
+      client.callTool({ arguments: toolArguments, name: "sync_repo" }),
   );
-  return replies;
+  expect(stderr).toBe("");
+  return value;
 }
 
 async function readCanonicalDigest(
