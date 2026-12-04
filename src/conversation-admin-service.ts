@@ -15,6 +15,7 @@ import {
   type ConversationJobStores,
   type ConversationStoreScope,
   type DistillConversationsReport,
+  readConversationJobs,
   storageRootJobStores,
 } from "./conversation-job-coordinator.js";
 import type { ConversationDistillJob } from "./conversation-job-state.js";
@@ -27,9 +28,7 @@ import {
   type ResetKeyResult,
 } from "./conversation-store.js";
 import type { PurgeCriteria } from "./conversation-records.js";
-import { reduceDomainRecords } from "./domain-projection.js";
 import type { ResolvedRepository } from "./repository-registry.js";
-import { captureCanonicalStateReadOnly } from "./sqlite-projection.js";
 
 /** `conversations status`: settings summary plus data-area counts. */
 export type ConversationStatusReport = ConversationStatusConfig & {
@@ -343,10 +342,7 @@ export class ConversationAdminService implements ConversationAdminOperations {
       skipped: 0,
     };
     for (const store of await this.#jobStores.existing()) {
-      const capture = await captureCanonicalStateReadOnly(store.absolutePath);
-      for (const job of reduceDomainRecords(
-        capture.records.map((entry) => entry.record),
-      ).conversationJobs) {
+      for (const job of await readConversationJobs(store)) {
         counts[job.state] += 1;
       }
     }
