@@ -32,6 +32,7 @@ repository を位置引数と `--repo` の両方で指定しないでくださ�
 | `redistill [repo] <selector>` | `--all`、`--author <login>`、`--prompt-version <version>`、`--failed`、`--outdated` の一つで再処理対象を選択 |
 | `reconcile [repo] --write-derived-metadata` | 導出した metadata を明示的に保存 |
 | `ingest-conversations` | 会話ログを会話データ領域へ取り込む。`--source claude-code\|codex\|all`、`--since <iso>`、`--dry-run`。詳細は[会話ログの取り込み](#conversation-ingest) |
+| `distill-conversations` | 取り込んだ発言をクラスタにまとめ、閾値を満たすクラスタの蒸留 job を作る。`--store repository\|global\|all`、`--repo <owner/name>`、`--plan`、`--limit <n>`（既定 20、上限 1000）。詳細は[会話ログの蒸留 job](#conversation-distill) |
 | `conversations <status\|purge\|reset-key>` | 会話データ領域の確認と削除。詳細は[会話データの管理](#conversation-data) |
 
 `redistill --outdated` は現在の prompt、schema、trust policy に対応する job がない thread だけを対象にします。
@@ -653,7 +654,7 @@ symlink は拒否します。group や others に何らかの権限（読み・�
 
 | command | 用途 |
 | --- | --- |
-| `conversations status [--json]` | 設定の要約、保存件数、取り込み統計、プロジェクトの解決状況、鍵の状態、警告を JSON で出力する。発言本文は出力しない |
+| `conversations status [--json]` | 設定の要約、保存件数、クラスタ数（`clusters`）、状態ごとの会話 job 数（`jobs`）、取り込み統計、プロジェクトの解決状況、鍵の状態、警告を JSON で出力する。発言本文は出力しない |
 | `conversations purge --session <id>` | 指定 session の発言を削除する |
 | `conversations purge --before <iso>` | 指定時刻より前の発言を削除する |
 | `conversations purge --source <claude-code\|codex>` | 指定 source の発言を削除する |
@@ -680,6 +681,8 @@ symlink は拒否します。group や others に何らかの権限（読み・�
 確認を断ると `{"confirmed":false}` を出力し、何も変更しません。
 処理が中断した場合、次回の実行が進捗ファイル（`purge-progress.json`、`reset-pending.json`）から続きを再開します。
 `reset-key` の中断後に新しい鍵が失われた場合だけ、`--restart` で最初からやり直します。
+purge は最後の段（`jobs_failed`）で、削除した発言を入力に持つ未完了の会話 job を失敗にします。`reset-key` も、古い鍵で作った未完了の会話 job を失敗にします。
+purge や `reset-key` が中断している間、`distill-conversations` は `CONVERSATION_PURGE_PENDING` または `CONVERSATION_RESET_PENDING` で止まります。先に `conversations purge --resume` か `reset-key` を最後まで実行してください。
 パスを条件にした purge が条件の保存の段（`filter_saved`）で中断し、保存済みの発言が残ったまま古い `local.key` を失った場合、`reset-key` は止まります（それより後の段で中断した purge は、控えた ID で片付けて先へ進みます）。リンクでつながったコピーを古い鍵なしでは探せないためです。`local.key` を戻して再実行するか、そのコピーの追跡を諦めて `purge-progress.json` を削除してから再実行します。削除条件そのものは保存済みで、以後の取り込みにも適用されます。
 
 鍵ファイル `local.key` が symlink の場合、group や others に何らかの権限がある場合、他のユーザーが所有している場合は使いません。
@@ -735,6 +738,27 @@ MCP client から取り込む場合は `serve --allow-conversation-ingest` で�
 `ingest_conversations` tool は `dry_run` だけを受け取り（source、パス、期間は指定できない）、件数だけを返します。
 実行間隔の下限は 15 分で、`dry_run` や同時の呼び出しも数えます。下限より早い呼び出しは `rate_limited` と再試行の時刻を返します。
 フラグなしで起動した server は、この tool を一覧に出しません。
+
+<a id="conversation-distill"></a>
+
+### 会話ログの蒸留 job
+
+`repo-knowledge distill-conversations` は、取り込んだ発言から蒸留 job を作ります。この段階ではモデルを呼ばず、外部にも送信しません（job の処理は今後の版で追加します）。
+
+1. 同じセッションで 10 分以内（ちょうど 10 分を含む）に続いた発言を一つのエピソードにまとめます。
+2. エピソードの文字 3-gram の Jaccard 係数が 0.35 以上なら同じクラスタに入れます（コード、URL、パス、`[REDACTED]` は比較から除きます）。割り当ては `conversations/episodes.jsonl` に追記し、既存のクラスタは作り直しません。
+3. 次の閾値を満たすクラスタに job を作ります。
+
+| 保存先 | 条件 |
+| --- | --- |
+| リポジトリのストア | メンバーがすべて同じ登録済みリポジトリで、`thresholds.repository.minSessions`（既定 2）以上のセッション。1 セッションでも「今後は」などの将来への指示と、拒否の直後か繰り返しの指示がそろえば作る |
+| global ストア | `thresholds.global.minProjects`（既定 2）以上のプロジェクトにまたがり `thresholds.global.minSessions`（既定 3）以上のセッション、または全員がリポジトリのないディレクトリで `thresholds.noRepository.minSessions`（既定 3）以上のセッション |
+
+- `unresolved`、`unregistered`、後から `excludeProjects` に加えたプロジェクトの発言、`config.json` の `repoPolicies` で `allowCloudTransmission: false` にしたリポジトリの発言は、job の入力に入れません。
+- 擬似セッション（セッション ID のない history）の発言は、同じプロジェクトの実セッションの発言と 10 分以内なら数えません。
+- 入力、マスクと検出器の版、設定から distillation key を求め、同じ key の job は作り直しません。前回の job が失敗していて再試行の上限に達していなければ、その job を再試行に戻します。
+- `--plan` は何も書き込まずに計画だけを出力します。`--limit` を超えた分は `deferred` に数え、次回に回します。
+- 出力はクラスタ ID、job ID、件数だけの JSON で、発言本文、セッション ID、パスは出力しません。job のレコードはストアの `events/conversation_distillation.jsonl` に保存し、セッションとプロジェクトはローカルの鍵による HMAC だけを持ちます。
 
 ### 多めにマスクされるもの
 
