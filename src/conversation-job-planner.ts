@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { compareCodeUnits, sha256Jcs } from "./canonical.js";
 import type { ConversationDistillationConfig } from "./conversation-config.js";
 import {
-  type ConversationDistillJob,
   isUnfinished,
+  type ConversationDistillJob,
 } from "./conversation-job-state.js";
 import type { ConversationKey } from "./conversation-key.js";
 import {
@@ -94,8 +94,13 @@ export type ClusterPlan =
 
 export interface PlanContext {
   readonly config: ConversationDistillationConfig;
-  /** True when `repoPolicies` explicitly refuses transmission for the name. */
-  readonly isDenied: (nameWithOwner: string) => boolean;
+  /**
+   * True when `repoPolicies` refuses transmission for a current name or an
+   * alias of the repository: a stored name may be from before a rename.
+   */
+  readonly isDenied: (repoId: string) => boolean;
+  /** True when an `excludeProjects` name entry is a current name or an alias. */
+  readonly isExcluded: (repoId: string) => boolean;
   /** True when the `repo_id` is in the registry and has a store. */
   readonly isRegistered: (repoId: string) => boolean;
   /** Every conversation job in every store. */
@@ -135,7 +140,10 @@ function cachedPrefixHmac(key: ConversationKey, prefix: string): string {
 /** Why an utterance may not go into a job yet, or `null` when it may. */
 function exclusionReason(
   record: UtteranceRecord,
-  context: Pick<PlanContext, "config" | "isDenied" | "isRegistered" | "key">,
+  context: Pick<
+    PlanContext,
+    "config" | "isDenied" | "isExcluded" | "isRegistered" | "key"
+  >,
 ): ExclusionReason | null {
   const { project } = record;
   if (project.kind === "unresolved") return "unresolved";
@@ -148,15 +156,15 @@ function exclusionReason(
   if (
     context.config.excludeProjects.some((entry) =>
       matchesExcludedProject(entry, target),
-    )
+    ) ||
+    (project.kind === "repository" && context.isExcluded(project.repo_id!))
   ) {
     return "excluded_project";
   }
   if (project.kind === "repository") {
     // A repository removed from the registry has no store to put a job in.
     if (!context.isRegistered(project.repo_id!)) return "unregistered";
-    if (context.isDenied(project.name_with_owner!))
-      return "repository_policy_denied";
+    if (context.isDenied(project.repo_id!)) return "repository_policy_denied";
   }
   return null;
 }

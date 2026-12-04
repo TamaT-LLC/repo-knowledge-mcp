@@ -131,6 +131,7 @@ function setup(options: { readonly now?: () => Date } = {}) {
     coordinator.distill(conversations, {
       config: config(),
       isDenied: () => false,
+      isExcluded: () => false,
       limit: 20,
       plan: false,
       scope: "all",
@@ -284,7 +285,7 @@ describe("conversation job creation", () => {
     await register(APP);
     await save([draft(), draft()]);
     const report = await setup().distill({
-      isDenied: (name) => name === "octo/app",
+      isDenied: (repoId) => repoId === "R_app",
     });
     expect(report).toMatchObject({
       excluded: { repository_policy_denied: 2 },
@@ -561,6 +562,94 @@ describe("ConversationAdminService distill and job counts", () => {
         scope: "repository",
       }),
     ).rejects.toThrow(/more than one registered repository/u);
+  });
+
+  describe("resolves policy and exclusion names through the registry", () => {
+    async function renamedApp() {
+      await register(APP);
+      // Stored as octo/app; the repository is now octo/app-v2.
+      await save([draft(), draft()]);
+      await new RepositoryRegistry(root).register({
+        aliases: ["octo/app"],
+        currentName: "octo/app-v2",
+        repoId: "R_app",
+      });
+    }
+
+    async function planWith(settings: {
+      readonly denied?: readonly string[];
+      readonly excludeProjects?: readonly string[];
+    }) {
+      await writeFile(
+        join(root, "config.json"),
+        JSON.stringify({
+          repoPolicies: Object.fromEntries(
+            (settings.denied ?? []).map((name) => [
+              name,
+              { allowCloudTransmission: false },
+            ]),
+          ),
+        }),
+      );
+      const admin = await service({
+        enabled: true,
+        excludeProjects: settings.excludeProjects ?? [],
+        schemaVersion: 1,
+      });
+      return admin.distill({ limit: 20, plan: true, scope: "all" });
+    }
+
+    it.each([["octo/app-v2"], ["OCTO/APP"]])(
+      "denies a renamed repository by %s",
+      async (name) => {
+        await renamedApp();
+        await expect(planWith({ denied: [name] })).resolves.toMatchObject({
+          excluded: { repository_policy_denied: 2 },
+          jobs: [],
+        });
+      },
+    );
+
+    it("excludes a renamed repository by its new name", async () => {
+      await renamedApp();
+      await expect(
+        planWith({ excludeProjects: ["octo/app-v2"] }),
+      ).resolves.toMatchObject({ excluded: { excluded_project: 2 }, jobs: [] });
+    });
+
+    it("denies every repository an ambiguous name answers to", async () => {
+      await register(APP, LIB);
+      await save([
+        draft(),
+        draft(),
+        draft({ project: LIB, text: "コミット前に必ず lint を通してください" }),
+        draft({ project: LIB, text: "コミット前に必ず lint を通してください" }),
+      ]);
+      await new RepositoryRegistry(root).register({
+        aliases: ["octo/shared"],
+        currentName: "octo/lib",
+        repoId: "R_lib",
+      });
+      await new RepositoryRegistry(root).register({
+        aliases: ["octo/shared"],
+        currentName: "octo/app",
+        repoId: "R_app",
+      });
+      await expect(
+        planWith({ denied: ["octo/shared"] }),
+      ).resolves.toMatchObject({
+        excluded: { repository_policy_denied: 4 },
+        jobs: [],
+      });
+    });
+
+    it("plans the renamed repository when nothing names it", async () => {
+      await renamedApp();
+      const report = await planWith({ denied: ["octo/other"] });
+      expect(
+        report.state === "completed" && report.jobs.map((job) => job.store_id),
+      ).toEqual(["R_app"]);
+    });
   });
 
   it("takes refused repositories from config.json repoPolicies", async () => {

@@ -1,6 +1,7 @@
 import { lstat } from "node:fs/promises";
-import { compareCodeUnits } from "./canonical.js";
+
 import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
+import { compareCodeUnits } from "./canonical.js";
 import {
   assignEpisodes,
   clusteringCandidates,
@@ -8,30 +9,30 @@ import {
 } from "./conversation-clustering.js";
 import type { ConversationDistillationConfig } from "./conversation-config.js";
 import {
+  CONVERSATION_DISTILL_JOB_TYPES,
+  CONVERSATION_DISTILLATION_EVENTS_FILE,
+  conversationJobUniqueKey,
+  createConversationDistillJobEventRecord,
+  isUnfinished,
+  type ConversationDistillJob,
+} from "./conversation-job-state.js";
+import {
+  planCluster,
   type ClusterPlan,
   type ExclusionReason,
   type HoldReason,
   type PlanReason,
-  planCluster,
 } from "./conversation-job-planner.js";
-import {
-  CONVERSATION_DISTILL_JOB_TYPES,
-  CONVERSATION_DISTILLATION_EVENTS_FILE,
-  type ConversationDistillJob,
-  conversationJobUniqueKey,
-  createConversationDistillJobEventRecord,
-  isUnfinished,
-} from "./conversation-job-state.js";
 import type { ConversationKey } from "./conversation-key.js";
 import type {
   ConversationCanonicalFollowUp,
   ConversationPlanningArea,
   ConversationStore,
 } from "./conversation-store.js";
-import { reduceDomainRecords } from "./domain-projection.js";
 import { GLOBAL_STORE_ID } from "./global-always-return.js";
 import { GlobalStore, openStore, type StoreReference } from "./global-store.js";
 import { createDomainId } from "./ids.js";
+import { reduceDomainRecords } from "./domain-projection.js";
 import { captureCanonicalStateReadOnly } from "./sqlite-projection.js";
 
 /** Jobs created or retried per run unless `--limit` says otherwise. */
@@ -52,8 +53,10 @@ export interface ConversationJobStores {
 
 export interface DistillConversationsRequest {
   readonly config: ConversationDistillationConfig;
-  /** True when `repoPolicies` explicitly refuses transmission for the name. */
-  readonly isDenied: (nameWithOwner: string) => boolean;
+  /** True when `repoPolicies` refuses transmission for a name of the repository. */
+  readonly isDenied: (repoId: string) => boolean;
+  /** True when an `excludeProjects` name entry is a name of the repository. */
+  readonly isExcluded: (repoId: string) => boolean;
   /** Jobs created and retried together; the rest wait for the next run. */
   readonly limit: number;
   /** Reports what would happen and writes nothing. */
@@ -268,6 +271,7 @@ export class ConversationJobCoordinator
     const context = {
       config: request.config,
       isDenied: request.isDenied,
+      isExcluded: request.isExcluded,
       isRegistered: (repoId: string) => registered.has(repoId),
       jobs,
       key,

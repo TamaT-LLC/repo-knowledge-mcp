@@ -227,15 +227,7 @@ export class ConversationAdminService implements ConversationAdminOperations {
     } catch {
       return status;
     }
-    const ids = new Map<string, Set<string>>();
-    for (const repository of repositories) {
-      for (const name of [repository.currentName, ...repository.aliases]) {
-        const key = name.toLowerCase();
-        const set = ids.get(key) ?? new Set<string>();
-        set.add(repository.repoId);
-        ids.set(key, set);
-      }
-    }
+    const ids = repoIdsByName(repositories);
     let any = false;
     const unregistered = held.map((entry) => {
       if ((ids.get(entry.name_with_owner.toLowerCase())?.size ?? 0) < 2) {
@@ -275,16 +267,20 @@ export class ConversationAdminService implements ConversationAdminOperations {
     if (missing.length > 0) {
       return { missing_settings: missing, state: "disabled" };
     }
+    const repositories = await this.#repositories();
+    const ids = repoIdsByName(repositories);
+    // A name resolves through the registry's current names and aliases, so a
+    // rename keeps it on the repository; a name two repositories answer to
+    // names both. Stored utterances keep the name from ingest time.
+    const resolve = (names: readonly string[]) =>
+      new Set(
+        names.flatMap((name) => [...(ids.get(name.toLowerCase()) ?? [])]),
+      );
     let repoId: string | undefined;
     if (command.repo !== undefined) {
-      const name = command.repo.toLowerCase();
-      // Like the registry's own lookup: a current name or an alias, and a
-      // name two repositories answer to is refused, not guessed.
-      const matches = (await this.#repositories()).filter((repository) =>
-        [repository.currentName, ...repository.aliases].some(
-          (candidate) => candidate.toLowerCase() === name,
-        ),
-      );
+      // Like the registry's own lookup: a name two repositories answer to
+      // is refused, not guessed.
+      const matches = [...resolve([command.repo])];
       const [match] = matches;
       if (match === undefined || matches.length > 1) {
         throw new RepoKnowledgeCliError(
@@ -294,12 +290,16 @@ export class ConversationAdminService implements ConversationAdminOperations {
             : `${command.repo} names more than one registered repository; remove the stale registration or alias`,
         );
       }
-      repoId = match.repoId;
+      repoId = match;
     }
-    const denied = await this.#deniedRepositories();
+    const denied = resolve(await this.#deniedRepositories());
+    const excluded = resolve(
+      config.excludeProjects.filter((entry) => !entry.startsWith("/")),
+    );
     const report = await this.#coordinator.distill(this.#store, {
       config,
-      isDenied: (nameWithOwner) => denied.has(nameWithOwner.toLowerCase()),
+      isDenied: (id) => denied.has(id),
+      isExcluded: (id) => excluded.has(id),
       limit: command.limit,
       plan: command.plan,
       ...(repoId === undefined ? {} : { repoId }),
@@ -309,7 +309,7 @@ export class ConversationAdminService implements ConversationAdminOperations {
   }
 
   /** Names `repoPolicies` refuses transmission for; none without config.json. */
-  async #deniedRepositories(): Promise<ReadonlySet<string>> {
+  async #deniedRepositories(): Promise<string[]> {
     let policies: Record<
       string,
       { readonly allowCloudTransmission?: boolean | undefined }
@@ -320,14 +320,12 @@ export class ConversationAdminService implements ConversationAdminOperations {
       ).repoPolicies;
     } catch (error) {
       const cause = (error as { cause?: { code?: unknown } }).cause;
-      if (cause?.code === "ENOENT") return new Set();
+      if (cause?.code === "ENOENT") return [];
       throw error;
     }
-    return new Set(
-      Object.entries(policies)
-        .filter(([, policy]) => policy.allowCloudTransmission === false)
-        .map(([name]) => name.toLowerCase()),
-    );
+    return Object.entries(policies)
+      .filter(([, policy]) => policy.allowCloudTransmission === false)
+      .map(([name]) => name);
   }
 
   /** Job counts by state, read without writing to any store. */
@@ -360,3 +358,19 @@ export class ConversationAdminService implements ConversationAdminOperations {
 
 export const AMBIGUOUS_NAME_GUIDANCE =
   "Some held names (marked ambiguous) are the current name or an alias of more than one registered repository: remove the stale registration or alias so each name maps to one repository.";
+
+/** Lower-cased current names and aliases, each with the repositories it names. */
+function repoIdsByName(
+  repositories: readonly ResolvedRepository[],
+): Map<string, Set<string>> {
+  const ids = new Map<string, Set<string>>();
+  for (const repository of repositories) {
+    for (const name of [repository.currentName, ...repository.aliases]) {
+      const key = name.toLowerCase();
+      const set = ids.get(key) ?? new Set<string>();
+      set.add(repository.repoId);
+      ids.set(key, set);
+    }
+  }
+  return ids;
+}

@@ -131,6 +131,7 @@ async function seed(home) {
   ).distill(conversations, {
     config,
     isDenied: () => false,
+    isExcluded: () => false,
     limit: 20,
     plan: false,
     scope: "all",
