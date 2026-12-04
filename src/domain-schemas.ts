@@ -1,9 +1,7 @@
 import { z } from "zod";
-
-import { LLM_PROVIDER_MODES } from "./llm-provider-config.js";
 import { compileWhenHot } from "./zod-compile-when-hot.js";
-
 import { sortAndDedupeStrings } from "./canonical.js";
+import { LLM_PROVIDER_MODES } from "./llm-provider-config.js";
 import { addCustomIssue } from "./zod-issues.js";
 
 const NON_EMPTY_MESSAGE = "must be a non-empty string";
@@ -452,7 +450,7 @@ export const DistillJobStateSchema = z.enum([
  * Lifecycle fields shared by every distillation job, whatever its subject
  * (a review thread, a conversation cluster).
  */
-export const DistillJobLifecycleShape = {
+const DistillJobLifecycleShape = {
   attempts: z.number().int().nonnegative(),
   distillation_key: Sha256DigestSchema,
   job_id: JobIdSchema,

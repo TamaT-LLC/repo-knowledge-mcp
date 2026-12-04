@@ -34,22 +34,19 @@ export const CONVERSATION_DISTILL_JOB_TYPES = {
 } as const;
 
 /** Reasons a model may give for not distilling a conversation cluster. */
-export const ConversationSkipReasonSchema = z.enum([
+const ConversationSkipReasonSchema = z.enum([
   "one_off_request",
   "insufficient_context",
   "not_about_agent_behavior",
   "duplicate_noise",
   "unsafe_instruction",
 ]);
-export type ConversationSkipReason = z.infer<
-  typeof ConversationSkipReasonSchema
->;
 
 /**
  * A job may also end as `superseded_context` when a later plan replaces it;
  * like the review job reasons, a model can never claim this one.
  */
-export const ConversationDistillJobSkipReasonSchema = z.union([
+const ConversationDistillJobSkipReasonSchema = z.union([
   ConversationSkipReasonSchema,
   z.literal("superseded_context"),
 ]);
@@ -109,14 +106,11 @@ export type ConversationDistillJob = z.infer<
   typeof ConversationDistillJobSchema
 >;
 
-export const ConversationDistillJobCreatedPayloadSchema = z.strictObject({
+const ConversationDistillJobCreatedPayloadSchema = z.strictObject({
   ...ConversationJobIdentityShape,
   distillation_key: Sha256DigestSchema,
   job_id: JobIdSchema,
 });
-export type ConversationDistillJobCreatedPayload = z.infer<
-  typeof ConversationDistillJobCreatedPayloadSchema
->;
 
 /** A later plan replaced the job's context; no superseding key is named. */
 const ObsoletedPayloadSchema = z.strictObject({
@@ -129,7 +123,7 @@ const ObsoletedPayloadSchema = z.strictObject({
  * that named its members was reset. It fails without a lease, so a worker
  * holding one can no longer finish it.
  */
-export const ConversationDistillJobAbandonedPayloadSchema = z.strictObject({
+const ConversationDistillJobAbandonedPayloadSchema = z.strictObject({
   job_id: JobIdSchema,
   /**
    * The job's current generation (0 if never leased). Job events are folded
@@ -140,17 +134,26 @@ export const ConversationDistillJobAbandonedPayloadSchema = z.strictObject({
   reason: z.enum(["utterances_purged", "key_reset"]),
 });
 
-function identity(job: ConversationDistillJob) {
-  return {
-    cluster_id: job.cluster_id,
-    distillation_key: job.distillation_key,
-    job_id: job.job_id,
-    key_id: job.key_id,
-    member_utterance_ids: job.member_utterance_ids,
-    project_keys: job.project_keys,
-    session_keys: job.session_keys,
-    store_id: job.store_id,
-  };
+/** The fields a job keeps from its creation through every transition. */
+const IDENTITY_FIELDS = Object.keys(
+  ConversationDistillJobCreatedPayloadSchema.shape,
+) as (keyof ConversationDistillJob)[];
+
+function identity(job: ConversationDistillJob): Record<string, unknown> {
+  return Object.fromEntries(
+    IDENTITY_FIELDS.map((field) => [field, job[field]]),
+  );
+}
+
+/** Pending, leased, or awaiting finalize: the job may still run. */
+export function isUnfinished(
+  job: Pick<ConversationDistillJob, "state">,
+): boolean {
+  return (
+    job.state === "pending" ||
+    job.state === "processing" ||
+    job.state === "awaiting_finalize"
+  );
 }
 
 export function conversationJobUniqueKey(
@@ -170,16 +173,13 @@ const CONVERSATION_JOBS: JobStateMachine<ConversationDistillJob> =
     extraEvents: {
       [CONVERSATION_DISTILL_JOB_TYPES.abandoned]: {
         apply(current, payload, recordedAt, fail) {
-          const { lease_generation, reason } =
-            ConversationDistillJobAbandonedPayloadSchema.parse(payload);
+          const { lease_generation, reason } = payload as z.infer<
+            typeof ConversationDistillJobAbandonedPayloadSchema
+          >;
           if (lease_generation !== current.lease_generation) {
             throw fail("abandon lease_generation is stale");
           }
-          if (
-            current.state === "done" ||
-            current.state === "skipped" ||
-            current.state === "failed"
-          ) {
+          if (!isUnfinished(current)) {
             throw fail("only unfinished jobs can be abandoned");
           }
           return ConversationDistillJobSchema.parse({
@@ -198,19 +198,8 @@ const CONVERSATION_JOBS: JobStateMachine<ConversationDistillJob> =
       },
     },
     identity,
-    identityFromCreated: (payload) => {
-      const created = payload as ConversationDistillJobCreatedPayload;
-      return {
-        cluster_id: created.cluster_id,
-        distillation_key: created.distillation_key,
-        job_id: created.job_id,
-        key_id: created.key_id,
-        member_utterance_ids: created.member_utterance_ids,
-        project_keys: created.project_keys,
-        session_keys: created.session_keys,
-        store_id: created.store_id,
-      };
-    },
+    // The created payload is exactly the identity, already parsed.
+    identityFromCreated: (payload) => payload as Record<string, unknown>,
     obsoletedPayload: ObsoletedPayloadSchema,
     parse: (value) => ConversationDistillJobSchema.parse(value),
     skipReason: ConversationSkipReasonSchema,

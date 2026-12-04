@@ -3,6 +3,7 @@ import { z } from "zod";
 import { compareCodeUnits } from "./canonical.js";
 import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import {
+  type DistillJob,
   DistillJobSchema,
   DistillJobStateSchema,
   EventIdSchema,
@@ -13,7 +14,6 @@ import {
   Sha256DigestSchema,
   SkipReasonSchema,
   TransactionIdSchema,
-  type DistillJob,
 } from "./domain-schemas.js";
 import { compileWhenHot } from "./zod-compile-when-hot.js";
 
@@ -55,7 +55,7 @@ const CreatedPayloadSchema = compileWhenHot(
   }),
 );
 
-export const LeasedPayloadSchema = compileWhenHot(
+const LeasedPayloadSchema = compileWhenHot(
   z.strictObject({
     job_id: JobIdSchema,
     lease_expires_at: IsoDateTimeSchema,
@@ -64,7 +64,7 @@ export const LeasedPayloadSchema = compileWhenHot(
   }),
 );
 
-export const LeaseRenewedPayloadSchema = compileWhenHot(
+const LeaseRenewedPayloadSchema = compileWhenHot(
   z.strictObject({
     job_id: JobIdSchema,
     lease_expires_at: IsoDateTimeSchema,
@@ -72,7 +72,7 @@ export const LeaseRenewedPayloadSchema = compileWhenHot(
   }),
 );
 
-export const GenerationPayloadSchema = compileWhenHot(
+const GenerationPayloadSchema = compileWhenHot(
   z.strictObject({
     job_id: JobIdSchema,
     lease_generation: z.number().int().positive(),
@@ -87,9 +87,7 @@ const SkippedPayloadSchema = compileWhenHot(
 );
 
 /** Payload shape of a subject's skipped event, given its skip reasons. */
-export function skippedPayloadSchema<T extends z.ZodType<string>>(
-  skipReason: T,
-) {
+function skippedPayloadSchema<T extends z.ZodType<string>>(skipReason: T) {
   return z.strictObject({
     ...GenerationPayloadSchema.shape,
     skip_reason: skipReason,
@@ -102,7 +100,7 @@ export const DistillationFailureKindSchema = z.enum([
   "system",
 ]);
 
-export const FailedPayloadSchema = compileWhenHot(
+const FailedPayloadSchema = compileWhenHot(
   z.strictObject({
     ...GenerationPayloadSchema.shape,
     failure_kind: DistillationFailureKindSchema,
@@ -125,7 +123,7 @@ const ObsoletedPayloadSchema = compileWhenHot(
   ]),
 );
 
-export const RedistillRequestedPayloadSchema = compileWhenHot(
+const RedistillRequestedPayloadSchema = compileWhenHot(
   z.strictObject({
     ...GenerationPayloadSchema.shape,
     distillation_key: Sha256DigestSchema,
