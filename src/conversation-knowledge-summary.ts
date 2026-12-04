@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { IsoDateTimeSchema } from "./domain-schemas.js";
-import type { KnowledgeFrontmatter } from "./knowledge-document.js";
 import type { CanonicalProjectionSnapshot } from "./sqlite-projection.js";
+import type { KnowledgeFrontmatter } from "./knowledge-document.js";
 
 const hint = z.object({
   kind: z.enum(["hook", "skill", "permission", "prose"]),

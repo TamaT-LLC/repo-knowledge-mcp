@@ -1,20 +1,21 @@
+import { openStore, type GlobalStore } from "./global-store.js";
+import {
+  GLOBAL_STORE_ID,
+  type AlwaysReturnResult,
+} from "./global-always-return.js";
 import { type z } from "zod";
+
 import type { CanonicalTransactionStore } from "./canonical-transaction-store.js";
 import type { IngestPullRequestResult } from "./github-ingest-service.js";
-import {
-  type AlwaysReturnResult,
-  GLOBAL_STORE_ID,
-} from "./global-always-return.js";
-import { type GlobalStore, openStore } from "./global-store.js";
 import type {
   PrepareDistillationRequest,
   PrepareDistillationResult,
 } from "./host-assisted-distillation-service.js";
 import type { SubmitFinalizedResultMcpSchema } from "./mcp-mutation-schemas.js";
 import {
+  ModelPlaneKnowledgeService,
   type ModelPlaneAddKnowledgeRequest,
   type ModelPlaneAddKnowledgeResult,
-  ModelPlaneKnowledgeService,
   type ModelPlaneUpdateKnowledgeRequest,
   type ModelPlaneUpdateKnowledgeResult,
 } from "./model-plane-knowledge-service.js";
@@ -25,9 +26,9 @@ import {
   type RecordOutcomeResult,
 } from "./record-outcome-mutation-service.js";
 import {
+  RepositoryResolver,
   type RepositoryResolution,
   type RepositoryResolutionInput,
-  RepositoryResolver,
   type RepositoryResolverOptions,
 } from "./repository-resolver.js";
 import type {

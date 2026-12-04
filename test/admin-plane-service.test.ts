@@ -7,16 +7,16 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   AdminPlaneService,
-  type CanonicalJsonlRecord,
   CanonicalTransactionStore,
-  createDomainId,
-  type KnowledgeEvidence,
   KnowledgeReadService,
-  type KnowledgeRevisionProposal,
-  type KnowledgeStatus,
+  createDomainId,
   parseKnowledgeDocument,
   serializeKnowledgeDocument,
   sha256Jcs,
+  type CanonicalJsonlRecord,
+  type KnowledgeEvidence,
+  type KnowledgeRevisionProposal,
+  type KnowledgeStatus,
 } from "../src/experimental.js";
 
 const NOW = "2026-08-06T01:00:00.000Z";

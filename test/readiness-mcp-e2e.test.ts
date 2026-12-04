@@ -3,18 +3,19 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
+
+import { runJsonRpcOverStdio } from "./helpers/stdio-jsonrpc-client.js";
 import {
-  type CanonicalJsonlRecord,
-  createDomainId,
-  type DistillJob,
   GetRulesOutputSchema,
-  type KnowledgeStatus,
   RepositoryRegistry,
   SyncCheckpointStore,
+  createDomainId,
   serializeCanonicalJsonlRecord,
   serializeKnowledgeDocument,
+  type CanonicalJsonlRecord,
+  type DistillJob,
+  type KnowledgeStatus,
 } from "../src/experimental.js";
-import { runJsonRpcOverStdio } from "./helpers/stdio-jsonrpc-client.js";
 
 const REPOSITORY = "owner/repository";
 const REPO_ID = "R_readiness_e2e_repository";

@@ -1,10 +1,10 @@
-import { type DistillJobCoordinatorOptions } from "./distill-job-coordinator.js";
 import {
   type DistillJob,
   type ExtractCandidate,
   type RepoKnowledgeConfig,
   type ReviewerIdentity,
 } from "./domain-schemas.js";
+import { type DistillJobCoordinatorOptions } from "./distill-job-coordinator.js";
 import {
   type NormalizedDistillationActor,
   type NormalizedDistillationComment,

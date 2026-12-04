@@ -1,5 +1,5 @@
 import { constants, type Stats } from "node:fs";
-import { type FileHandle, lstat, open } from "node:fs/promises";
+import { lstat, open, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 
 import Database from "better-sqlite3";
@@ -11,7 +11,7 @@ import {
   type ReadOnlyCanonicalStateCapture,
 } from "../sqlite-projection.js";
 import type { CanonicalInspection } from "./checks-canonical.js";
-import { type DoctorCheck, DoctorReportBuilder } from "./report-builder.js";
+import { DoctorReportBuilder, type DoctorCheck } from "./report-builder.js";
 import { errorCode, errorMessage, octal } from "./util.js";
 
 interface ProjectionDiagnosticContext {

@@ -6,20 +6,20 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   AdminPlaneService,
-  type CanonicalJsonlRecord,
   CanonicalTransactionStore,
+  KnowledgeReadService,
+  ReviewInboxService,
   canonicalizeJson,
   captureCanonicalStateReadOnly,
   createDomainId,
+  serializeCanonicalJsonlRecord,
+  serializeKnowledgeDocument,
+  type CanonicalJsonlRecord,
   type KnowledgeEvidence,
-  KnowledgeReadService,
   type KnowledgeRevisionProposal,
   type KnowledgeStatus,
   type ReviewInboxDetailReader,
-  ReviewInboxService,
   type Severity,
-  serializeCanonicalJsonlRecord,
-  serializeKnowledgeDocument,
 } from "../src/experimental.js";
 
 const REPO = "owner/repository";

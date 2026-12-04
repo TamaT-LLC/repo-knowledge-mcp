@@ -5,9 +5,14 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
-  type CanonicalJsonlRecord,
   CanonicalTransactionStore,
   CommentObservationSchema,
+  DISTILLATION_OUTPUT_SCHEMA_DIGEST,
+  HostAssistedDistillationService,
+  PullRequestSnapshotSchema,
+  RuntimeFinalizeContextStore,
+  SubmitDistillationService,
+  ThreadObservationSchema,
   computeDistillationInputDigest,
   computePromptDigest,
   computeRequestSha256,
@@ -16,19 +21,14 @@ import {
   computeTrustPolicyDigest,
   createDistillationJobEventRecord,
   createDomainId,
-  DISTILLATION_OUTPUT_SCHEMA_DIGEST,
-  type DistilledCandidate,
-  HostAssistedDistillationService,
   hashLeaseToken,
-  type KnowledgeEvidence,
-  PullRequestSnapshotSchema,
   parseRepoKnowledgeConfig,
-  type RepoKnowledgeConfig,
-  RuntimeFinalizeContextStore,
-  SubmitDistillationService,
-  type SubmitExtractRequest,
   serializeKnowledgeDocument,
-  ThreadObservationSchema,
+  type CanonicalJsonlRecord,
+  type DistilledCandidate,
+  type KnowledgeEvidence,
+  type RepoKnowledgeConfig,
+  type SubmitExtractRequest,
 } from "../src/experimental.js";
 
 const REPO_ID = "repo-submit-extract";

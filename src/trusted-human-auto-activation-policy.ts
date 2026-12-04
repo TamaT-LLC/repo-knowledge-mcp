@@ -1,10 +1,10 @@
 import { computeTrustPolicyDigest } from "./config.js";
 import {
+  RepoKnowledgeConfigSchema,
+  Sha256DigestSchema,
   type CommentObservation,
   type DistilledCandidate,
   type RepoKnowledgeConfig,
-  RepoKnowledgeConfigSchema,
-  Sha256DigestSchema,
 } from "./domain-schemas.js";
 
 export type TrustedHumanAutoActivationBlockReason =

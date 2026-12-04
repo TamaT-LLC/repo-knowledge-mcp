@@ -1,27 +1,28 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { mkdtemp } from "node:fs/promises";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   CanonicalCliRepositoryService,
   CanonicalTransactionStore,
-  type CompleteGitHubPullRequestSnapshot,
-  type CompleteSnapshotFetcher,
-  computeOutputSchemaDigest,
-  computePromptDigest,
   DistillJobCoordinator,
   GitHubIngestService,
+  ModelPlaneKnowledgeService,
+  RepoKnowledgeConfigSchema,
+  computeOutputSchemaDigest,
+  computePromptDigest,
+  parseKnowledgeBodyCodeExample,
+  renderKnowledgeBodyWithCodeExample,
+  type CompleteGitHubPullRequestSnapshot,
+  type CompleteSnapshotFetcher,
   type GitHubReviewActor,
   type GitHubReviewComment,
   type IngestRepositoryResolver,
-  ModelPlaneKnowledgeService,
   type ProviderPostIngestRunner,
-  parseKnowledgeBodyCodeExample,
-  RepoKnowledgeConfigSchema,
   type RepositoryResolution,
-  renderKnowledgeBodyWithCodeExample,
 } from "../src/experimental.js";
 
 const REPOSITORY = "owner/repository";

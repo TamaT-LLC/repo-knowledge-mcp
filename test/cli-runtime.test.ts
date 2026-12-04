@@ -2,8 +2,8 @@ import {
   access,
   mkdir,
   mkdtemp,
-  readdir,
   readFile,
+  readdir,
   realpath,
   rm,
   writeFile,
@@ -16,17 +16,17 @@ import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-  captureCanonicalStateReadOnly,
-  type GhCommandResult,
-  type GhRunnerLike,
-  loadRepoKnowledgeConfig,
   REPO_KNOWLEDGE_CLI_HELP,
-  type RepoKnowledgeCliIo,
+  SetupStateStore,
+  captureCanonicalStateReadOnly,
+  loadRepoKnowledgeConfig,
   reduceDomainRecords,
   runDefaultRepoKnowledgeCli,
-  SetupStateStore,
+  type GhCommandResult,
+  type GhRunnerLike,
+  type RepoKnowledgeCliIo,
 } from "../src/experimental.js";
-import { readTools, WireClient } from "./support/mcp-test-client.js";
+import { WireClient, readTools } from "./support/mcp-test-client.js";
 
 const temporaryDirectories: string[] = [];
 

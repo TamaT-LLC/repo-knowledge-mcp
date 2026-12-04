@@ -1,34 +1,35 @@
-import { AnthropicProviderAdapter } from "./anthropic-provider.js";
 import { canonicalizeJson } from "./canonical.js";
+import { AnthropicProviderAdapter } from "./anthropic-provider.js";
 import { CanonicalFinalizeService } from "./canonical-finalize-service.js";
 import type { CanonicalTransactionStore } from "./canonical-transaction-store.js";
-import type { CliRepositoryOperations } from "./cli.js";
 import {
   CanonicalCliRepositoryService,
   type CliRepositoryOperationsFactory,
   type CliRepositoryOperationsFactoryContext,
 } from "./cli-maintenance-service.js";
+import type { CliRepositoryOperations } from "./cli.js";
 import {
   DISTILLATION_OUTPUT_SCHEMA_DIGEST,
   DISTILLATION_OUTPUT_SCHEMA_VERSION,
   type DistillationPromptTemplate,
 } from "./distillation-prompt.js";
 import {
-  type RepoKnowledgeConfig,
   RepoKnowledgeConfigSchema,
+  type RepoKnowledgeConfig,
 } from "./domain-schemas.js";
-import type { GhRunnerLike } from "./gh-runner.js";
 import {
-  type CompleteSnapshotFetcher,
   GitHubIngestService,
+  type CompleteSnapshotFetcher,
 } from "./github-ingest-service.js";
 import { GitHubPullRequestSnapshotClient } from "./github-pull-request-client.js";
 import { GitHubPullRequestEnumerator } from "./github-pull-request-enumerator.js";
+import type { GhRunnerLike } from "./gh-runner.js";
 import { HostAssistedDistillationService } from "./host-assisted-distillation-service.js";
 import { IngestPrMutationService } from "./ingest-pr-mutation-service.js";
 import { type JevClient, resolveTypeSafeCredential } from "./jev-client.js";
 import { JevMergeRelationClassifier } from "./jev-merge-classifier.js";
 import type { LlmProviderAdapter } from "./llm-provider.js";
+import { OpenAiProviderAdapter } from "./openai-provider.js";
 import {
   type RepositoryMutationPipelineFactory,
   type RepositoryMutationPipelineFactoryContext,
@@ -37,10 +38,9 @@ import {
 import { MergeCandidateSearchService } from "./merge-candidate-service.js";
 import {
   FallbackMergeRelationClassifier,
-  type MergeRelationClassifier,
   ProviderMergeRelationClassifier,
+  type MergeRelationClassifier,
 } from "./merge-classifier.js";
-import { OpenAiProviderAdapter } from "./openai-provider.js";
 import { ProviderDistillationPipeline } from "./provider-distillation-pipeline.js";
 import { ProviderDistillationService } from "./provider-distillation-service.js";
 import { CanonicalProviderPostIngestRunner } from "./provider-post-ingest-runner.js";
@@ -49,12 +49,12 @@ import { RuntimeFinalizeContextStore } from "./runtime-finalize-context-store.js
 import { StatsReadService } from "./stats-read-service.js";
 import { SubmitDistillationService } from "./submit-distillation-service.js";
 import { SyncCheckpointStore } from "./sync-checkpoint-store.js";
-import {
-  type SyncPullRequestEnumerator,
-  SyncRepoService,
-} from "./sync-repo-service.js";
 import { SyncStatusStore } from "./sync-status-store.js";
 import { TrustedHumanAutoActivationPolicy } from "./trusted-human-auto-activation-policy.js";
+import {
+  SyncRepoService,
+  type SyncPullRequestEnumerator,
+} from "./sync-repo-service.js";
 import { XaiProviderAdapter } from "./xai-provider.js";
 
 export interface RepositoryApplicationOperations

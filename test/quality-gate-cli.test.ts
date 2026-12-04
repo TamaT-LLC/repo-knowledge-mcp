@@ -1,10 +1,12 @@
+import { createCommandTestRunner } from "./support/command-runner.js";
+import { runQualityGateCli } from "../src/quality-gate-command.js";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
 import type { QualityGateRunReport } from "../src/experimental.js";
-import { runQualityGateCli } from "../src/quality-gate-command.js";
-import { createCommandTestRunner } from "./support/command-runner.js";
 import {
   buildDegradedQualityGateScenario,
   loadQualityGateFixtures,

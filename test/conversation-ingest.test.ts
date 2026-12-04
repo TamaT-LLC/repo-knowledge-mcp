@@ -1,13 +1,13 @@
 import {
   appendFile,
-  chmod,
   mkdir,
-  readdir,
   readFile,
+  readdir,
   rename,
   rm,
   stat,
   symlink,
+  chmod,
   truncate,
   unlink,
   writeFile,
@@ -35,17 +35,17 @@ import {
   AMBIGUOUS_NAME_GUIDANCE,
   ConversationAdminService,
 } from "../src/conversation-admin-service.js";
-import type { ConversationSourceAdapter } from "../src/conversation-source.js";
 import { claudeCodeSourceAdapter } from "../src/conversation-source-claude-code.js";
 import { codexSourceAdapter } from "../src/conversation-source-codex.js";
+import type { ConversationSourceAdapter } from "../src/conversation-source.js";
 import { ConversationStore } from "../src/conversation-store.js";
 import { inspectConversationStore } from "../src/doctor/checks-conversations.js";
 import { DoctorReportBuilder } from "../src/doctor/report-builder.js";
 import {
   createIngestFixture,
-  type IngestFixture,
   repository,
   tableGit,
+  type IngestFixture,
 } from "./support/conversation-ingest-fixture.js";
 
 const fixtures: IngestFixture[] = [];

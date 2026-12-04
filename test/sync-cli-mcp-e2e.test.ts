@@ -6,18 +6,19 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { tmpdir } from "node:os";
 
 import { execa } from "execa";
 import { afterEach, describe, expect, it } from "vitest";
+
+import { runJsonRpcOverStdio } from "./helpers/stdio-jsonrpc-client.js";
 import {
   CanonicalTransactionStore,
   SyncCheckpointStore,
   SyncRepoOutputSchema,
   SyncRepoResultSchema,
 } from "../src/experimental.js";
-import { runJsonRpcOverStdio } from "./helpers/stdio-jsonrpc-client.js";
 
 const REPOSITORY = "owner/repository";
 const REPO_ID = "R_sync_e2e_repository";

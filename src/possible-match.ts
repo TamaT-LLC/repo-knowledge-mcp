@@ -1,8 +1,8 @@
 import { compareCodeUnits, sha256Jcs } from "./canonical.js";
 import {
   CandidateIdSchema,
-  type KnowledgeCategory,
   KnowledgeIdSchema,
+  type KnowledgeCategory,
   type KnowledgeStatus,
   type Severity,
 } from "./domain-schemas.js";

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -7,14 +7,14 @@ import { execa } from "execa";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
-  type CanonicalJsonlRecord,
   CanonicalTransactionStore,
   createDomainId,
-  type KnowledgeRevisionProposal,
-  type KnowledgeStatus,
   parseKnowledgeDocument,
   serializeCanonicalJsonlRecord,
   serializeKnowledgeDocument,
+  type CanonicalJsonlRecord,
+  type KnowledgeRevisionProposal,
+  type KnowledgeStatus,
 } from "../src/experimental.js";
 
 const REPO = "owner/repository";

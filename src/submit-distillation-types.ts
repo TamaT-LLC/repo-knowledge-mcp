@@ -1,13 +1,12 @@
-import { CanonicalFinalizeError } from "./canonical-finalize-service.js";
 import {
+  CanonicalTransactionStore,
   type CanonicalAppendRecordRequest,
   type CanonicalFileWriteRequest,
-  CanonicalTransactionStore,
 } from "./canonical-transaction-store.js";
 import {
   type CommentObservation,
-  type DistilledCandidate,
   type DistillJob,
+  type DistilledCandidate,
   type ExtractCandidate,
   type ExtractStableResponse,
   type FinalizeStableResponse,
@@ -16,6 +15,7 @@ import {
   type SubmissionReceipt,
   type ThreadObservation,
 } from "./domain-schemas.js";
+import { CanonicalFinalizeError } from "./canonical-finalize-service.js";
 import type {
   PossibleKnowledgeMatch,
   PossibleMatchSet,

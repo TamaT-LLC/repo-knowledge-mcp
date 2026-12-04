@@ -1,36 +1,36 @@
 import { sortAndDedupeStrings } from "./canonical.js";
-import {
-  CanonicalFinalizeError,
-  CanonicalFinalizeService,
-  EVIDENCE_EVENT_PATH,
-} from "./canonical-finalize-service.js";
 import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import { CanonicalTransactionStore } from "./canonical-transaction-store.js";
 import {
-  assertCurrentDistillJobLease,
-  DISTILL_JOB_EVENT_PATH,
-  DistillJobCoordinatorError,
-} from "./distill-job-coordinator.js";
-import {
-  applyDistillationJobRecord,
-  createDistillationJobEventRecord,
-  DISTILLATION_JOB_AWAITING_FINALIZE,
-  DISTILLATION_JOB_SKIPPED,
-} from "./distill-job-state.js";
-import {
-  type ExtractStableResponse,
   ExtractStableResponseSchema,
   ExtractSubmissionReceiptSchema,
-  type FinalizeStableResponse,
   FinalizeSubmissionReceiptSchema,
   JobIdSchema,
   KnowledgeEvidenceSchema,
   NonEmptyStringSchema,
   RepositoryIdSchema,
   Sha256DigestSchema,
+  type ExtractStableResponse,
+  type FinalizeStableResponse,
   type SkipReason,
   type SubmissionReceipt,
 } from "./domain-schemas.js";
+import {
+  DISTILLATION_JOB_AWAITING_FINALIZE,
+  DISTILLATION_JOB_SKIPPED,
+  applyDistillationJobRecord,
+  createDistillationJobEventRecord,
+} from "./distill-job-state.js";
+import {
+  DISTILL_JOB_EVENT_PATH,
+  DistillJobCoordinatorError,
+  assertCurrentDistillJobLease,
+} from "./distill-job-coordinator.js";
+import {
+  CanonicalFinalizeError,
+  CanonicalFinalizeService,
+  EVIDENCE_EVENT_PATH,
+} from "./canonical-finalize-service.js";
 import { isDefinitiveNonKnowledge } from "./evidence-policy.js";
 import {
   computeCandidateSetSha256,
@@ -47,58 +47,58 @@ import {
   RuntimeFinalizeContextStoreError,
 } from "./runtime-finalize-context-store.js";
 import type { CanonicalProjectionSnapshot } from "./sqlite-projection.js";
-import {
-  canonicalEventPath,
-  canonicalRequestDigest,
-  compareComments,
-  currentActiveEvidence,
-  currentPullRequestSnapshotId,
-  emptySkipLifecycle,
-  finalizeProvenance,
-  findFinalizeReceiptReplay,
-  isAutomaticStaleCandidate,
-  operationTime,
-  parseExtractOutput,
-  parseFinalizeRequest,
-  requiredExtractCandidateReceipt,
-  snapshotContainsThread,
-  sortCandidates,
-  staleKnowledgeFileWrites,
-  submitError,
-  translateFinalizeError,
-  validateCandidateEvidenceComments,
-  validateDistillationContext,
-  validateFinalizeRuntimeBinding,
-} from "./submit-distillation-state.js";
+import { TrustedHumanAutoActivationPolicy } from "./trusted-human-auto-activation-policy.js";
 
 import {
-  type ExtractCommitResult,
-  type ExtractContext,
-  type FinalizeLockedResult,
-  type FinalizeReceiptLookup,
-  type SkipLifecyclePlan,
   SUBMISSION_EVENT_PATH,
-  SubmitDistillationError,
-  type SubmitDistillationServiceOptions,
-  type SubmitExtractMergeResponse,
   type SubmitExtractRequest,
+  type SubmitExtractMergeResponse,
   type SubmitExtractResponse,
   type SubmitFinalizeRequest,
+  type SubmitDistillationServiceOptions,
+  SubmitDistillationError,
+  type ExtractContext,
+  type ExtractCommitResult,
+  type FinalizeReceiptLookup,
+  type FinalizeLockedResult,
   type ValidatedSubmitDistillationContext,
+  type SkipLifecyclePlan,
 } from "./submit-distillation-types.js";
-import { TrustedHumanAutoActivationPolicy } from "./trusted-human-auto-activation-policy.js";
+import {
+  parseFinalizeRequest,
+  findFinalizeReceiptReplay,
+  requiredExtractCandidateReceipt,
+  validateFinalizeRuntimeBinding,
+  validateDistillationContext,
+  finalizeProvenance,
+  translateFinalizeError,
+  parseExtractOutput,
+  canonicalRequestDigest,
+  sortCandidates,
+  validateCandidateEvidenceComments,
+  currentActiveEvidence,
+  staleKnowledgeFileWrites,
+  isAutomaticStaleCandidate,
+  emptySkipLifecycle,
+  currentPullRequestSnapshotId,
+  snapshotContainsThread,
+  operationTime,
+  compareComments,
+  canonicalEventPath,
+  submitError,
+} from "./submit-distillation-state.js";
 
 export {
   SUBMISSION_EVENT_PATH,
-  type SubmitDistillationContextOptions,
-  SubmitDistillationError,
-  type SubmitDistillationErrorCode,
-  type SubmitDistillationServiceOptions,
-  type SubmitExtractMergeResponse,
   type SubmitExtractRequest,
+  type SubmitExtractMergeResponse,
   type SubmitExtractResponse,
   type SubmitFinalizeRequest,
   type SubmitFinalizeRetryResponse,
+  type SubmitDistillationContextOptions,
+  type SubmitDistillationServiceOptions,
+  type SubmitDistillationErrorCode,
+  SubmitDistillationError,
 } from "./submit-distillation-types.js";
 
 /**

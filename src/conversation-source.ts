@@ -1,11 +1,11 @@
 import { constants } from "node:fs";
 import {
-  type FileHandle,
   lstat,
   open,
   readdir,
   readlink,
   realpath,
+  type FileHandle,
 } from "node:fs/promises";
 import { join, sep } from "node:path";
 

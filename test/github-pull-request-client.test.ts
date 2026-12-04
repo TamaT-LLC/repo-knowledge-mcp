@@ -6,9 +6,9 @@ import {
   FETCH_REVIEW_THREAD_COMMENTS_PAGE_QUERY,
   FETCH_REVIEW_THREADS_PAGE_QUERY,
   GhCommandError,
-  type GhRunnerLike,
   GitHubPullRequestSnapshotClient,
   VALIDATE_PULL_REQUEST_SNAPSHOT_QUERY,
+  type GhRunnerLike,
 } from "../src/experimental.js";
 
 const NOW = "2026-08-06T00:00:00.000Z";

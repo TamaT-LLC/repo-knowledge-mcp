@@ -1,4 +1,3 @@
-import { AdminPlaneService } from "./admin-plane-service.js";
 import {
   canonicalizeJson,
   compareCodeUnits,
@@ -6,6 +5,58 @@ import {
 } from "./canonical.js";
 import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import { CanonicalTransactionStore } from "./canonical-transaction-store.js";
+import { computeTrustPolicyDigest } from "./config.js";
+import {
+  CommentObservationSchema,
+  EventIdSchema,
+  JobIdSchema,
+  KnowledgeStatusSchema,
+  ObservationIdSchema,
+  RepoKnowledgeConfigSchema,
+  RepositoryIdSchema,
+  RepositoryNameSchema,
+  Sha256DigestSchema,
+  TransactionIdSchema,
+  type CommentObservation,
+  type DistillJob,
+  type KnowledgeEvidence,
+  type RepoKnowledgeConfig,
+  type ThreadObservation,
+} from "./domain-schemas.js";
+import {
+  DISTILLATION_JOB_CREATED,
+  DISTILLATION_JOB_REDISTILL_REQUESTED,
+  createDistillationJobEventRecord,
+} from "./distill-job-state.js";
+import { DISTILL_JOB_EVENT_PATH } from "./distill-job-coordinator.js";
+import {
+  RAW_COMMENT_PATH,
+  type IngestPullRequestResult,
+} from "./github-ingest-service.js";
+import {
+  RAW_COMMENT_RECORD_TYPE,
+  classifyCommentExclusion,
+  computeDistillationInputDigest,
+  computeThreadContentFingerprint,
+  computeThreadDistillationKey,
+  reclassifyReviewerIdentity,
+  type NormalizedDistillationActor,
+  type NormalizedDistillationComment,
+} from "./github-snapshot-normalizer.js";
+import { createDomainId } from "./ids.js";
+import type { ProviderPostIngestRunner } from "./ingest-pr-mutation-service.js";
+import {
+  applyKnowledgeDocumentPatch,
+  type KnowledgeDocument,
+} from "./knowledge-document.js";
+import { evaluateProviderTransmission } from "./provider-transmission.js";
+import {
+  RepositoryResolver,
+  type RepositoryResolution,
+  type RepositoryResolverOptions,
+} from "./repository-resolver.js";
+import type { CanonicalProjectionSnapshot } from "./sqlite-projection.js";
+import { AdminPlaneService } from "./admin-plane-service.js";
 import type {
   CliDistillResult,
   CliListKnowledgeRequest,
@@ -17,63 +68,12 @@ import type {
   CliRepositoryOperations,
   CliRepositoryOperationsResolver,
 } from "./cli.js";
-import { computeTrustPolicyDigest } from "./config.js";
-import { DISTILL_JOB_EVENT_PATH } from "./distill-job-coordinator.js";
-import {
-  createDistillationJobEventRecord,
-  DISTILLATION_JOB_CREATED,
-  DISTILLATION_JOB_REDISTILL_REQUESTED,
-} from "./distill-job-state.js";
-import {
-  type CommentObservation,
-  CommentObservationSchema,
-  type DistillJob,
-  EventIdSchema,
-  JobIdSchema,
-  type KnowledgeEvidence,
-  KnowledgeStatusSchema,
-  ObservationIdSchema,
-  type RepoKnowledgeConfig,
-  RepoKnowledgeConfigSchema,
-  RepositoryIdSchema,
-  RepositoryNameSchema,
-  Sha256DigestSchema,
-  type ThreadObservation,
-  TransactionIdSchema,
-} from "./domain-schemas.js";
-import {
-  type IngestPullRequestResult,
-  RAW_COMMENT_PATH,
-} from "./github-ingest-service.js";
-import {
-  classifyCommentExclusion,
-  computeDistillationInputDigest,
-  computeThreadContentFingerprint,
-  computeThreadDistillationKey,
-  type NormalizedDistillationActor,
-  type NormalizedDistillationComment,
-  RAW_COMMENT_RECORD_TYPE,
-  reclassifyReviewerIdentity,
-} from "./github-snapshot-normalizer.js";
-import { createDomainId } from "./ids.js";
-import type { ProviderPostIngestRunner } from "./ingest-pr-mutation-service.js";
-import {
-  applyKnowledgeDocumentPatch,
-  type KnowledgeDocument,
-} from "./knowledge-document.js";
 import type { KnowledgeMutationServiceResolutionInput } from "./mcp-mutation-tools.js";
-import { evaluateProviderTransmission } from "./provider-transmission.js";
 import {
-  type RepositoryResolution,
-  RepositoryResolver,
-  type RepositoryResolverOptions,
-} from "./repository-resolver.js";
-import {
+  ReviewInboxService,
   type ReviewInboxRequest,
   type ReviewInboxResult,
-  ReviewInboxService,
 } from "./review-inbox-service.js";
-import type { CanonicalProjectionSnapshot } from "./sqlite-projection.js";
 
 export type CliMaintenanceErrorCode =
   | "CLI_PROVIDER_PIPELINE_MISSING"

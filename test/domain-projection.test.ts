@@ -6,21 +6,21 @@ import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  DomainProjectionError,
+  PROJECTION_SCHEMA_VERSION,
+  SqliteCanonicalProjection,
+  createDomainId,
+  serializeCanonicalJsonlRecord,
+  serializeKnowledgeDocument,
   type CanonicalJsonlRecord,
   type CommentObservation,
-  createDomainId,
   type DistillJob,
-  DomainProjectionError,
   type KnowledgeEvidence,
   type KnowledgeOutcome,
   type KnowledgeRevisionProposal,
-  PROJECTION_SCHEMA_VERSION,
   type PullRequestObservation,
   type PullRequestSnapshot,
-  SqliteCanonicalProjection,
   type SubmissionReceipt,
-  serializeCanonicalJsonlRecord,
-  serializeKnowledgeDocument,
   type ThreadObservation,
 } from "../src/experimental.js";
 

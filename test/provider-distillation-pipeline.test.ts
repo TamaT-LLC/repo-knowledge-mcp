@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  ProviderDistillationPipeline,
   type CanonicalSkipFinalizeResult,
   type DistillationProvenance,
   type MergeCandidateSearchRequest,
   type MergeClassificationRequest,
   type ProviderDistillationExtractedResult,
-  ProviderDistillationPipeline,
   type ProviderDistillationRunRequest,
 } from "../src/experimental.js";
 

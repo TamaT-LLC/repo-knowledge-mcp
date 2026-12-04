@@ -1,9 +1,29 @@
-import { CanonicalTransactionStore } from "./canonical-transaction-store.js";
-import { evaluateCodeExampleGrounding } from "./code-example-grounding.js";
 import {
   computeOutputSchemaDigest,
   computeTrustPolicyDigest,
 } from "./config.js";
+import {
+  DistillationOutputSchema,
+  JobIdSchema,
+  NonEmptyStringSchema,
+  RepoKnowledgeConfigSchema,
+  RepositoryIdSchema,
+  RepositoryNameSchema,
+  Sha256DigestSchema,
+  type DistillJob,
+  type DistillationOutput,
+  type RepoKnowledgeConfig,
+} from "./domain-schemas.js";
+import { CanonicalTransactionStore } from "./canonical-transaction-store.js";
+import { evaluateCodeExampleGrounding } from "./code-example-grounding.js";
+import {
+  DISTILLATION_OUTPUT_JSON_SCHEMA,
+  DISTILLATION_OUTPUT_SCHEMA_DIGEST,
+  DISTILLATION_OUTPUT_SCHEMA_VERSION,
+  buildDistillationUserInput,
+  type DistillationPromptTemplate,
+  type DistillationPromptThread,
+} from "./distillation-prompt.js";
 import {
   DEFAULT_DISTILL_JOB_LEASE_DURATION_MS,
   DistillJobCoordinator,
@@ -11,33 +31,13 @@ import {
   type DistillJobLeaseCredentials,
 } from "./distill-job-coordinator.js";
 import {
-  buildDistillationUserInput,
-  DISTILLATION_OUTPUT_JSON_SCHEMA,
-  DISTILLATION_OUTPUT_SCHEMA_DIGEST,
-  DISTILLATION_OUTPUT_SCHEMA_VERSION,
-  type DistillationPromptTemplate,
-  type DistillationPromptThread,
-} from "./distillation-prompt.js";
-import {
-  type DistillationOutput,
-  DistillationOutputSchema,
-  type DistillJob,
-  JobIdSchema,
-  NonEmptyStringSchema,
-  type RepoKnowledgeConfig,
-  RepoKnowledgeConfigSchema,
-  RepositoryIdSchema,
-  RepositoryNameSchema,
-  Sha256DigestSchema,
-} from "./domain-schemas.js";
-import {
   computeDistillationInputDigest,
   computeThreadContentFingerprint,
   computeThreadDistillationKey,
 } from "./github-snapshot-normalizer.js";
 import {
-  type LlmProviderAdapter,
   LlmProviderError,
+  type LlmProviderAdapter,
   type LlmProviderFailureKind,
   type StructuredCompletionResponse,
 } from "./llm-provider.js";
@@ -47,11 +47,11 @@ import {
 } from "./provider-transmission.js";
 import type { RepositoryResolution } from "./repository-resolver.js";
 
+export { evaluateProviderTransmission } from "./provider-transmission.js";
 export type {
   ProviderTransmissionDecision,
   ProviderTransmissionDeniedReason,
 } from "./provider-transmission.js";
-export { evaluateProviderTransmission } from "./provider-transmission.js";
 
 export const DEFAULT_PROVIDER_LEASE_HEARTBEAT_INTERVAL_MS = 60_000;
 

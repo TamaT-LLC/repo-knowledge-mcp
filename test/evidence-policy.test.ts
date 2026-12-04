@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  applySkipReasonPolicy,
   DEFINITIVE_NON_KNOWLEDGE_SKIP_REASONS,
-  type EvidenceRecord,
+  applySkipReasonPolicy,
   isDefinitiveNonKnowledge,
+  type EvidenceRecord,
 } from "../src/experimental.js";
 
 describe("definitive non-knowledge policy", () => {

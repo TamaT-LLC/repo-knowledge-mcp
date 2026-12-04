@@ -1,27 +1,27 @@
 import { join } from "node:path";
 
 import {
+  IGNORED_LINE,
+  SUBAGENT_DIRECTORY,
+  UNKNOWN_LINE,
   asRecord,
   blockText,
-  type ConversationSourceAdapter,
   hasField,
-  IGNORED_LINE,
   isoTimestamp,
   jsonlFilesIn,
   listingRoots,
   optionalBoolean,
   optionalField,
   optionalString,
-  type ParsedLine,
   parseJsonObject,
   parseSourceLines,
-  type RawConversationEvent,
-  type SourceFile,
-  SUBAGENT_DIRECTORY,
   safeEntry,
   sortedEntries,
   sourceFile,
-  UNKNOWN_LINE,
+  type ConversationSourceAdapter,
+  type RawConversationEvent,
+  type SourceFile,
+  type ParsedLine,
 } from "./conversation-source.js";
 
 /** Top-level record types that hold no user turn; the most common first. */

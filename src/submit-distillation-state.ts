@@ -3,34 +3,34 @@ import {
   compareCodeUnits,
   sortAndDedupeStrings,
 } from "./canonical.js";
-import { CanonicalFinalizeError } from "./canonical-finalize-service.js";
 import { type CanonicalFileWriteRequest } from "./canonical-transaction-store.js";
 import { evaluateCodeExampleGrounding } from "./code-example-grounding.js";
 import { computeTrustPolicyDigest } from "./config.js";
 import {
-  DISTILLATION_OUTPUT_SCHEMA_DIGEST,
-  DISTILLATION_OUTPUT_SCHEMA_VERSION,
-} from "./distillation-prompt.js";
-import {
-  type CommentObservation,
   DistillationOutputSchema,
-  type DistilledCandidate,
-  type DistillJob,
-  type ExtractCandidate,
-  type FinalizeStableResponse,
   JobIdSchema,
-  type KnowledgeEvidence,
   NonEmptyStringSchema,
   RepoKnowledgeConfigSchema,
   Sha256DigestSchema,
+  type CommentObservation,
+  type DistillJob,
+  type DistilledCandidate,
+  type ExtractCandidate,
+  type FinalizeStableResponse,
+  type KnowledgeEvidence,
   type SubmissionReceipt,
   type ThreadObservation,
 } from "./domain-schemas.js";
+import { CanonicalFinalizeError } from "./canonical-finalize-service.js";
+import {
+  DISTILLATION_OUTPUT_SCHEMA_DIGEST,
+  DISTILLATION_OUTPUT_SCHEMA_VERSION,
+} from "./distillation-prompt.js";
 import type { FinalizeContext } from "./finalize-guard.js";
 import { reviewSummaryThreadId } from "./github-pull-request-client.js";
 import {
-  computeCandidateSetSha256,
   HostAssistedDistillationError,
+  computeCandidateSetSha256,
 } from "./host-assisted-distillation-service.js";
 import {
   applyKnowledgeDocumentPatch,
@@ -39,23 +39,23 @@ import {
 import { MergeClassifierError } from "./merge-classifier.js";
 import type { DistillationProvenance } from "./provider-distillation-service.js";
 import {
+  RequestIntegrityError,
   computeRequestSha256,
   type PhaseRequest,
-  RequestIntegrityError,
 } from "./request-integrity.js";
 import { hashFinalizeToken } from "./runtime-finalize-context-store.js";
 import type { CanonicalProjectionSnapshot } from "./sqlite-projection.js";
 
 import {
-  type FinalizeReceiptMiss,
-  type OperationTime,
-  type SkipLifecyclePlan,
-  type SubmitDistillationContextOptions,
-  SubmitDistillationError,
-  type SubmitDistillationErrorCode,
   type SubmitExtractRequest,
   type SubmitFinalizeRequest,
+  type SubmitDistillationContextOptions,
+  type SubmitDistillationErrorCode,
+  SubmitDistillationError,
+  type OperationTime,
+  type FinalizeReceiptMiss,
   type ValidatedSubmitDistillationContext,
+  type SkipLifecyclePlan,
 } from "./submit-distillation-types.js";
 
 interface ParsedFinalizeRequest {

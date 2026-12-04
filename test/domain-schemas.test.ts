@@ -2,10 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   CandidateIdSchema,
-  createDomainId,
-  DistillationOutputSchema,
-  type DistilledCandidate,
   DistillJobSchema,
+  DistillationOutputSchema,
   EvidenceIdSchema,
   ExtractSubmissionReceiptSchema,
   FinalizeStableResponseSchema,
@@ -21,6 +19,8 @@ import {
   ReviewerIdentitySchema,
   SnapshotIdSchema,
   TransactionIdSchema,
+  createDomainId,
+  type DistilledCandidate,
 } from "../src/experimental.js";
 
 const NOW = "2026-08-06T12:00:00.000Z";

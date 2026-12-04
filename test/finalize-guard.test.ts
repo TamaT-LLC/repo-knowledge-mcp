@@ -1,16 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PossibleMatchBinding } from "../src/experimental.js";
+
 import {
+  FinalizeGuard,
   computeContentFingerprint,
   computeDistillationKey,
   computeMatchSetDigest,
   type DistillationKeyInput,
   type FinalizeContext,
-  FinalizeGuard,
   type FinalizeGuardDependencies,
   type FinalizeJob,
   type FingerprintComment,
 } from "../src/finalize-guard.js";
+import type { PossibleMatchBinding } from "../src/experimental.js";
 
 const CANDIDATE_ID = "cand_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const KNOWLEDGE_1 = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAV";

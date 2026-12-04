@@ -1,3 +1,8 @@
+import type { DistillConversationsCommand } from "./conversation-admin-service.js";
+import type { ConversationIngestRequest } from "./conversation-ingest-service.js";
+import type { PurgeCriteria } from "./conversation-records.js";
+import type { TerminalActivityUpdate } from "./terminal-progress.js";
+import type { GuidedSetupPrompt } from "./setup-service.js";
 import { parseRepoKnowledgeCliArguments } from "./cli-args.js";
 import {
   cliDiagnostic,
@@ -19,14 +24,9 @@ import type {
   RepoKnowledgeCliIo,
   RunRepoKnowledgeCliOptions,
 } from "./cli-types.js";
-import type { DistillConversationsCommand } from "./conversation-admin-service.js";
-import type { ConversationIngestRequest } from "./conversation-ingest-service.js";
-import type { PurgeCriteria } from "./conversation-records.js";
 import { REPO_KNOWLEDGE_BOOTSTRAP_INSTRUCTION } from "./mcp-server.js";
-import type { GuidedSetupPrompt } from "./setup-service.js";
 import { SyncRepoError } from "./sync-repo-service.js";
 import type { SyncScheduleSpec } from "./sync-schedule.js";
-import type { TerminalActivityUpdate } from "./terminal-progress.js";
 
 export { parseRepoKnowledgeCliArguments } from "./cli-args.js";
 export {

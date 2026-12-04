@@ -15,8 +15,8 @@ import { FileLockTimeoutError, withPosixFileLock } from "./posix-file-lock.js";
 import type { RepositoryResolution } from "./repository-resolver.js";
 import {
   SYNC_CHECKPOINT_SCHEMA_VERSION,
-  type SyncCheckpoint,
   SyncCheckpointStore,
+  type SyncCheckpoint,
 } from "./sync-checkpoint-store.js";
 import {
   compareSyncOrder,

@@ -10,12 +10,12 @@ import {
   EventIdSchema,
   IsoDateTimeSchema,
   KnowledgeIdSchema,
-  type KnowledgeOutcome,
   KnowledgeOutcomeSchema,
   NonEmptyStringSchema,
   RepositoryIdSchema,
   RepositoryNameSchema,
   TransactionIdSchema,
+  type KnowledgeOutcome,
 } from "./domain-schemas.js";
 import { createDomainId } from "./ids.js";
 import {

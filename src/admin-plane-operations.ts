@@ -1,16 +1,4 @@
 import {
-  type AdminAddActiveInput,
-  type AdminEvidenceReview,
-  type AdminKnowledgeReview,
-  type AdminKnowledgeReviewBinding,
-  AdminPlaneError,
-  type AdminPossibleMatch,
-  type AdminRevisionProposalReview,
-  type AdminRevisionProposalReviewBinding,
-  type AdminSearchSubject,
-  type CurrentKnowledge,
-} from "./admin-plane-types.js";
-import {
   canonicalizeJson,
   compareCodeUnits,
   sha256Jcs,
@@ -18,32 +6,45 @@ import {
 } from "./canonical.js";
 import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import {
-  type CanonicalTransactionRequest,
   KnowledgeConflictError,
+  type CanonicalTransactionRequest,
 } from "./canonical-transaction-store.js";
 import {
-  type KnowledgeEvidence,
   KnowledgeIdSchema,
-  type KnowledgeRevisionPatch,
   KnowledgeRevisionPatchSchema,
+  NonEmptyStringSchema,
+  type KnowledgeEvidence,
+  type KnowledgeRevisionPatch,
   type KnowledgeRevisionProposal,
   type KnowledgeStatus,
-  NonEmptyStringSchema,
 } from "./domain-schemas.js";
+import {
+  KnowledgeSearchError,
+  normalizeKnowledgeSearchQuery,
+  type ExhaustiveKnowledgeSearchRequest,
+} from "./knowledge-search.js";
 import {
   applyKnowledgeDocumentPatch,
   type KnowledgeDocument,
 } from "./knowledge-document.js";
-import {
-  type ExhaustiveKnowledgeSearchRequest,
-  KnowledgeSearchError,
-  normalizeKnowledgeSearchQuery,
-} from "./knowledge-search.js";
 import { scopesMayOverlap } from "./merge-candidate-service.js";
 import type {
   CanonicalKnowledgeSearchView,
   CanonicalProjectionSnapshot,
 } from "./sqlite-projection.js";
+
+import {
+  AdminPlaneError,
+  type AdminEvidenceReview,
+  type AdminPossibleMatch,
+  type AdminKnowledgeReview,
+  type AdminRevisionProposalReview,
+  type AdminKnowledgeReviewBinding,
+  type AdminRevisionProposalReviewBinding,
+  type AdminAddActiveInput,
+  type CurrentKnowledge,
+  type AdminSearchSubject,
+} from "./admin-plane-types.js";
 
 export function knowledgeReview(
   current: CurrentKnowledge,

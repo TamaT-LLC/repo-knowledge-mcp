@@ -1,12 +1,12 @@
 import { execFileSync } from "node:child_process";
 
 import {
+  TypeSafeClient,
+  choice,
   type ChoiceQuestion,
   type ChoiceResponse,
-  choice,
   type EntryType,
   type Fetch,
-  TypeSafeClient,
 } from "@typesafe-ai/sdk";
 
 export const TYPESAFE_API_KEY_ENVIRONMENT_VARIABLE = "TYPESAFE_API_KEY";

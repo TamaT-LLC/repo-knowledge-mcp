@@ -3,38 +3,39 @@ import {
   compareCodeUnits,
   sortAndDedupeStrings,
 } from "./canonical.js";
-import {
-  type AssignedCandidate,
-  CanonicalFinalizeError,
-  type CanonicalFinalizeSourceBinding,
-  type EvidenceGroup,
-  type NewAssignedCandidate,
-  type OperationTime,
-  type PlannedEvidenceLifecycle,
-} from "./canonical-finalize-types.js";
 import { type CanonicalFileWriteRequest } from "./canonical-transaction-store.js";
 import { evaluateCodeExampleGrounding } from "./code-example-grounding.js";
 import {
+  IsoDateTimeSchema,
+  KnowledgeEvidenceSchema,
+  NonEmptyStringSchema,
+  Sha256DigestSchema,
   type CommentObservation,
   type DistilledCandidate,
   type EvidenceActor,
   type ExtractCandidate,
-  IsoDateTimeSchema,
   type KnowledgeEvidence,
-  KnowledgeEvidenceSchema,
   type KnowledgeRevisionPatch,
-  NonEmptyStringSchema,
-  Sha256DigestSchema,
   type ThreadObservation,
 } from "./domain-schemas.js";
 import { renderKnowledgeBodyWithCodeExample } from "./knowledge-code-example.js";
 import {
   applyKnowledgeDocumentPatch,
-  type KnowledgeDocument,
   serializeKnowledgeDocument,
+  type KnowledgeDocument,
 } from "./knowledge-document.js";
 import type { DistillationProvenance } from "./provider-distillation-service.js";
 import type { CanonicalProjectionSnapshot } from "./sqlite-projection.js";
+
+import {
+  CanonicalFinalizeError,
+  type CanonicalFinalizeSourceBinding,
+  type OperationTime,
+  type NewAssignedCandidate,
+  type AssignedCandidate,
+  type EvidenceGroup,
+  type PlannedEvidenceLifecycle,
+} from "./canonical-finalize-types.js";
 
 export function evidenceGroups(
   assigned: readonly AssignedCandidate[],

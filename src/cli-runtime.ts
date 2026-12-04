@@ -1,44 +1,46 @@
+import { GlobalStore } from "./global-store.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import { fileURLToPath } from "node:url";
+
 import type { Transport } from "@modelcontextprotocol/server";
+
 import {
-  type CliRepositoryOperationsResolver,
   REPO_KNOWLEDGE_CLI_EXIT,
   RepoKnowledgeCliError,
+  runRepoKnowledgeCli,
+  type CliRepositoryOperationsResolver,
   type RepoKnowledgeCliIo,
   type RepoKnowledgeServeRequest,
-  runRepoKnowledgeCli,
 } from "./cli.js";
 import { CanonicalCliRepositoryOperationsResolver } from "./cli-maintenance-service.js";
 import { initializeStorage, updateRepoKnowledgeConfig } from "./config.js";
-import { ConversationAdminService } from "./conversation-admin-service.js";
 import {
   enableConversationSources,
   loadConversationDistillationConfig,
 } from "./conversation-config.js";
+import { ConversationAdminService } from "./conversation-admin-service.js";
 import { createDefaultConversationIngestService } from "./conversation-ingest-runtime.js";
 import { loadDistillationPrompt } from "./distillation-prompt.js";
-import { RepoKnowledgeDoctor } from "./doctor-service.js";
 import { reduceDomainRecords } from "./domain-projection.js";
 import type { RepoKnowledgeConfig } from "./domain-schemas.js";
+import { RepoKnowledgeDoctor } from "./doctor-service.js";
 import { GhRunner, type GhRunnerLike } from "./gh-runner.js";
 import {
   ExecaGitRemoteReader,
   GitRemoteError,
-  type GitRemoteReader,
   parseGitHubRemoteUrl,
+  type GitRemoteReader,
 } from "./git-remote.js";
-import { GlobalStore } from "./global-store.js";
 import {
   CanonicalKnowledgeMutationServiceResolver,
   type KnowledgeMutationServiceResolver,
 } from "./mcp-mutation-tools.js";
 import {
   CanonicalKnowledgeReadServiceResolver,
-  type KnowledgeReadServiceResolver,
   serveRepoKnowledgeStdio,
+  type KnowledgeReadServiceResolver,
 } from "./mcp-server.js";
 import { DefaultRepositoryApplicationFactory } from "./repository-application.js";
 import {
@@ -46,16 +48,16 @@ import {
   repositoryStorageId,
 } from "./repository-registry.js";
 import {
-  type RepositoryResolution,
   RepositoryResolver,
   resolveAllowedWorkspacePath,
+  type RepositoryResolution,
 } from "./repository-resolver.js";
 import {
   collectSetupTrustCandidates,
-  type GuidedSetupDependencies,
   GuidedSetupError,
-  type GuidedSetupRequest,
   GuidedSetupService,
+  type GuidedSetupDependencies,
+  type GuidedSetupRequest,
 } from "./setup-service.js";
 import { SetupStateStore } from "./setup-state-store.js";
 import { captureCanonicalStateReadOnly } from "./sqlite-projection.js";

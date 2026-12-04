@@ -12,7 +12,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { type SetupState, SetupStateStore } from "../src/experimental.js";
+import { SetupStateStore, type SetupState } from "../src/experimental.js";
 
 const temporaryDirectories: string[] = [];
 

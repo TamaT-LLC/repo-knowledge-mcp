@@ -3,11 +3,11 @@ import { createHmac } from "node:crypto";
 import { canonicalizeJson } from "./canonical.js";
 import type { ConversationDistillationConfig } from "./conversation-config.js";
 import type { ConversationSource } from "./conversation-records.js";
+import type { UtteranceFields } from "./conversation-source.js";
 import {
   redactConversationText,
   truncateMaskedText,
 } from "./conversation-redaction.js";
-import type { UtteranceFields } from "./conversation-source.js";
 import { computeByteSha256 } from "./knowledge-document.js";
 
 /**

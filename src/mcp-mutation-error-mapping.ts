@@ -1,17 +1,16 @@
 import {
+  CanonicalStoreError,
+  KnowledgeConflictError,
+  type CanonicalStoreErrorCode,
+} from "./canonical-transaction-store.js";
+import {
   CanonicalFinalizeError,
   type CanonicalFinalizeErrorCode,
 } from "./canonical-finalize-service.js";
 import {
-  CanonicalStoreError,
-  type CanonicalStoreErrorCode,
-  KnowledgeConflictError,
-} from "./canonical-transaction-store.js";
-import {
   DistillJobCoordinatorError,
   type DistillJobCoordinatorErrorCode,
 } from "./distill-job-coordinator.js";
-import { GitHubSnapshotError } from "./github-graphql.js";
 import {
   HostAssistedDistillationError,
   type HostAssistedDistillationErrorCode,
@@ -20,6 +19,7 @@ import {
   IngestPrMutationError,
   type IngestPrMutationErrorCode,
 } from "./ingest-pr-mutation-service.js";
+import { GitHubSnapshotError } from "./github-graphql.js";
 import {
   MergeClassifierError,
   type MergeClassifierErrorCode,
@@ -38,13 +38,13 @@ import {
   type RecordOutcomeErrorCode,
 } from "./record-outcome-mutation-service.js";
 import {
-  RepositoryResolutionError,
-  type RepositoryResolutionErrorCode,
-} from "./repository-resolver.js";
-import {
   RequestIntegrityError,
   type RequestIntegrityErrorCode,
 } from "./request-integrity.js";
+import {
+  RepositoryResolutionError,
+  type RepositoryResolutionErrorCode,
+} from "./repository-resolver.js";
 import {
   RuntimeFinalizeContextStoreError,
   type RuntimeFinalizeContextStoreErrorCode,

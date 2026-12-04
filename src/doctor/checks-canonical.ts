@@ -11,8 +11,8 @@ import {
 } from "../domain-projection.js";
 import type { KnowledgeEvidence } from "../domain-schemas.js";
 import {
-  type KnowledgeDocument,
   KnowledgeStoreInvalidError,
+  type KnowledgeDocument,
 } from "../knowledge-document.js";
 import {
   captureCanonicalStateReadOnly,

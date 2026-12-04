@@ -1,10 +1,7 @@
+import { GlobalStore } from "./global-store.js";
 import { statfs } from "node:fs/promises";
 import { resolve } from "node:path";
-import {
-  inspectCanonicalState,
-  inspectTransactions,
-} from "./doctor/checks-canonical.js";
-import { inspectConversationStore } from "./doctor/checks-conversations.js";
+
 import {
   addSkippedRepositoryChecks,
   bindLocalRepository,
@@ -14,7 +11,6 @@ import {
   inspectRepositoryPermissions,
   resolveDoctorTarget,
 } from "./doctor/checks-github.js";
-import { inspectSqliteProjection } from "./doctor/checks-projection.js";
 import {
   checkRuntime,
   checkTransmissionConfiguration,
@@ -23,18 +19,23 @@ import {
   inspectStorage,
 } from "./doctor/checks-runtime.js";
 import {
+  inspectCanonicalState,
+  inspectTransactions,
+} from "./doctor/checks-canonical.js";
+import { inspectConversationStore } from "./doctor/checks-conversations.js";
+import { inspectSqliteProjection } from "./doctor/checks-projection.js";
+import {
+  DoctorReportBuilder,
   type DoctorCheck,
   type DoctorCheckStatus,
   type DoctorReport,
-  DoctorReportBuilder,
 } from "./doctor/report-builder.js";
 import { errorMessage } from "./doctor/util.js";
-import type { GhRunnerLike } from "./gh-runner.js";
 import { ExecaGitRemoteReader, type GitRemoteReader } from "./git-remote.js";
-import { GlobalStore } from "./global-store.js";
+import type { GhRunnerLike } from "./gh-runner.js";
 import {
-  type ResolvedTypeSafeCredential,
   resolveTypeSafeCredential,
+  type ResolvedTypeSafeCredential,
 } from "./jev-client.js";
 import {
   CliLlmSubscriptionInspector,

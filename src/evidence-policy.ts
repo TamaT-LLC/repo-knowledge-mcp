@@ -1,8 +1,8 @@
 import { sortAndDedupeStrings } from "./canonical.js";
 import type {
   EvidenceStatus,
-  SkippedStableResponse,
   SkipReason,
+  SkippedStableResponse,
 } from "./domain-schemas.js";
 
 export const DEFINITIVE_NON_KNOWLEDGE_SKIP_REASONS = [

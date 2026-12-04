@@ -3,9 +3,9 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 import {
+  GoldenFixtureSchema,
   evaluateGoldenFixture,
   type GoldenFixture,
-  GoldenFixtureSchema,
 } from "../src/experimental.js";
 
 const FIXTURE_PATH = new URL(

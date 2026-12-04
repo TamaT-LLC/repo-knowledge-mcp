@@ -5,9 +5,13 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
-  type CanonicalJsonlRecord,
   CanonicalTransactionStore,
   CommentObservationSchema,
+  DISTILLATION_OUTPUT_SCHEMA_DIGEST,
+  PullRequestSnapshotSchema,
+  RuntimeFinalizeContextStore,
+  SubmitDistillationService,
+  ThreadObservationSchema,
   computeDistillationInputDigest,
   computePromptDigest,
   computeThreadContentFingerprint,
@@ -15,19 +19,15 @@ import {
   computeTrustPolicyDigest,
   createDistillationJobEventRecord,
   createDomainId,
-  DISTILLATION_OUTPUT_SCHEMA_DIGEST,
-  type DistilledCandidate,
   hashLeaseToken,
-  PullRequestSnapshotSchema,
   parseRepoKnowledgeConfig,
+  serializeKnowledgeDocument,
+  type CanonicalJsonlRecord,
+  type DistilledCandidate,
   type RepoKnowledgeConfig,
-  RuntimeFinalizeContextStore,
   type SubmitDistillationContextOptions,
-  SubmitDistillationService,
   type SubmitExtractMergeResponse,
   type SubmitFinalizeRequest,
-  serializeKnowledgeDocument,
-  ThreadObservationSchema,
 } from "../src/experimental.js";
 
 const REPO_ID = "repo-submit-finalize";

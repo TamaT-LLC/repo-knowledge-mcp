@@ -1,15 +1,21 @@
-import { chmodSync, type Dirent, lstatSync } from "node:fs";
+import { chmodSync, lstatSync, type Dirent } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import Database from "better-sqlite3";
-import { compareCodeUnits, sha256Jcs } from "./canonical.js";
-import { findCanonicalJsonlPaths } from "./canonical-files.js";
 import {
-  type CanonicalJsonlRecord,
+  GLOBAL_STORE_ID,
+  latestAlwaysReturn,
+  type AlwaysReturnChange,
+} from "./global-always-return.js";
+
+import {
   canonicalJsonlLineSha256,
   parseCanonicalJsonlLine,
+  type CanonicalJsonlRecord,
 } from "./canonical-jsonl.js";
+import { findCanonicalJsonlPaths } from "./canonical-files.js";
+import { compareCodeUnits, sha256Jcs } from "./canonical.js";
 import {
   buildDomainProjectionSnapshot,
   type DomainProjectionSnapshot,
@@ -22,26 +28,21 @@ import {
   SeveritySchema,
 } from "./domain-schemas.js";
 import {
-  type AlwaysReturnChange,
-  GLOBAL_STORE_ID,
-  latestAlwaysReturn,
-} from "./global-always-return.js";
-import {
-  computeByteSha256,
-  type KnowledgeDocument,
-  KnowledgeStoreInvalidError,
-  parseKnowledgeDocument,
-} from "./knowledge-document.js";
-import {
   computeKnowledgeSearchScore,
-  type ExhaustiveKnowledgeSearchRequest,
   KnowledgeSearchError,
+  normalizeKnowledgeSearchQuery,
+  validateKnowledgeSearchCandidateLimit,
+  type ExhaustiveKnowledgeSearchRequest,
   type KnowledgeSearchHit,
   type KnowledgeSearchRequest,
   type KnowledgeSearchResult,
-  normalizeKnowledgeSearchQuery,
-  validateKnowledgeSearchCandidateLimit,
 } from "./knowledge-search.js";
+import {
+  computeByteSha256,
+  KnowledgeStoreInvalidError,
+  parseKnowledgeDocument,
+  type KnowledgeDocument,
+} from "./knowledge-document.js";
 
 export interface ProjectedCanonicalRecord {
   readonly lineSha256: string;

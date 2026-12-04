@@ -2,10 +2,11 @@ import { link, rename, unlink } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 
 import { z } from "zod";
+
+import { RepositoryNameSchema } from "./domain-schemas.js";
 import { formatConfigIssues, resolveStorageRoot } from "./config.js";
 import { ProjectPathSchema } from "./conversation-paths.js";
 import { MAX_UTTERANCE_TEXT_CHARACTERS } from "./conversation-records.js";
-import { RepositoryNameSchema } from "./domain-schemas.js";
 import {
   fsyncDirectory,
   openRegularFileNoFollow,

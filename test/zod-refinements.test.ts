@@ -6,7 +6,6 @@ import { type z } from "zod";
 
 import {
   AnonymizedThreadCorpusSchema,
-  createDomainId,
   DistillJobSchema,
   GeneratedCodeExampleSchema,
   GoldenFixtureSchema,
@@ -20,6 +19,7 @@ import {
   SubmitDistillationInputSchema,
   UpdateKnowledgeInputSchema,
   UtcDaySchema,
+  createDomainId,
 } from "../src/experimental.js";
 import { repositoryRoot } from "./support/quality-gate-fixtures.js";
 

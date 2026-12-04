@@ -1,10 +1,10 @@
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
 import {
   mkdir,
   mkdtemp,
-  readdir,
   readFile,
+  readdir,
   rm,
   symlink,
   unlink,
@@ -17,12 +17,12 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  CanonicalTransactionStore,
+  serializeCanonicalJsonlRecord,
   type CanonicalCommitPoint,
   type CanonicalJsonlRecord,
   type CanonicalTransactionRequest,
-  CanonicalTransactionStore,
   type KnowledgeEvidence,
-  serializeCanonicalJsonlRecord,
 } from "../src/experimental.js";
 
 const temporaryRepositories: string[] = [];

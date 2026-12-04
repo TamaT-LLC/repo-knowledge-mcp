@@ -4,8 +4,8 @@ import { join, resolve } from "node:path";
 
 import { runDefaultRepoKnowledgeCli } from "./cli-runtime.js";
 import {
-  type M1SmokeCommandExecutor,
   runM1SmokeGate,
+  type M1SmokeCommandExecutor,
 } from "./m1-smoke-gate.js";
 
 const arguments_ = parseArguments(process.argv.slice(2));

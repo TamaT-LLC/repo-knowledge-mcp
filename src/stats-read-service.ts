@@ -4,17 +4,17 @@ import {
   DistillJobStateSchema,
   EvidenceStatusSchema,
   IsoDateTimeSchema,
-  type KnowledgeCategory,
   KnowledgeCategorySchema,
-  type KnowledgeOutcome,
   KnowledgeOutcomeSchema,
-  type KnowledgeStatus,
   KnowledgeStatusSchema,
   RepositoryIdSchema,
   RepositoryNameSchema,
-  type Severity,
   SeveritySchema,
   SourceProviderSchema,
+  type KnowledgeCategory,
+  type KnowledgeOutcome,
+  type KnowledgeStatus,
+  type Severity,
 } from "./domain-schemas.js";
 import type { CanonicalKnowledgeReadView } from "./sqlite-projection.js";
 import type { SyncCheckpoint } from "./sync-checkpoint-store.js";
