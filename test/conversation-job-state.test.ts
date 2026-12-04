@@ -1,0 +1,259 @@
+import { describe, expect, it } from "vitest";
+
+import type { CanonicalJsonlRecord } from "../src/canonical-jsonl.js";
+import {
+  CONVERSATION_DISTILL_JOB_RECORD_TYPES,
+  ConversationDistillJobSchema,
+  conversationJobUniqueKey,
+  createConversationDistillJobEventRecord,
+  reduceConversationDistillJobRecords,
+} from "../src/conversation-job-state.js";
+import { DISTILLATION_JOB_RECORD_TYPES } from "../src/distill-job-state.js";
+import { reduceDomainRecords } from "../src/domain-projection.js";
+
+const JOB_ID = "job_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+const OTHER_JOB_ID = "job_01ARZ3NDEKTSV4RRFFQ69G5FAW";
+const KEY = `sha256:${"a".repeat(64)}`;
+const TOKEN = `sha256:${"b".repeat(64)}`;
+const START = "2026-08-06T00:00:00.000Z";
+const LATER = "2026-08-06T00:01:00.000Z";
+const EXPIRY = "2026-08-06T01:00:00.000Z";
+const generation = { job_id: JOB_ID, lease_generation: 1 };
+const createdPayload = {
+  cluster_id: `cl_${"1".repeat(32)}`,
+  distillation_key: KEY,
+  job_id: JOB_ID,
+  key_id: "0123456789abcdef",
+  member_utterance_ids: [`utt_${"2".repeat(32)}`, `utt_${"3".repeat(32)}`],
+  project_keys: ["R_repo"],
+  session_keys: [`ses_${"4".repeat(32)}`, `ses_${"5".repeat(32)}`],
+  store_id: "R_repo",
+};
+const created = event("ConversationDistillJobCreated", createdPayload);
+const leased = event("ConversationDistillJobLeased", {
+  ...generation,
+  lease_expires_at: EXPIRY,
+  lease_token_hash: TOKEN,
+});
+const abandoned = (reason: string, at = LATER) =>
+  event("ConversationDistillJobAbandoned", { job_id: JOB_ID, reason }, at);
+
+describe("conversation job records", () => {
+  it("keep their own record types, apart from the review jobs", () => {
+    for (const type of CONVERSATION_DISTILL_JOB_RECORD_TYPES) {
+      expect(type.startsWith("ConversationDistillJob")).toBe(true);
+      expect(DISTILLATION_JOB_RECORD_TYPES.has(type)).toBe(false);
+    }
+    expect(CONVERSATION_DISTILL_JOB_RECORD_TYPES).toContain(
+      "ConversationDistillJobAbandoned",
+    );
+    expect(CONVERSATION_DISTILL_JOB_RECORD_TYPES).not.toContain("DistillJob");
+  });
+
+  it("create a pending job that keeps its identity through a lease", () => {
+    const [job] = reduceConversationDistillJobRecords([created, leased]);
+    expect(job).toMatchObject({
+      ...createdPayload,
+      attempts: 1,
+      lease_token_hash: TOKEN,
+      state: "processing",
+    });
+  });
+
+  it.each([
+    [
+      "unsorted members",
+      {
+        member_utterance_ids: [
+          ...createdPayload.member_utterance_ids,
+        ].reverse(),
+      },
+    ],
+    ["no members", { member_utterance_ids: [] }],
+    ["a malformed cluster id", { cluster_id: "cl_1" }],
+    ["a malformed session key", { session_keys: ["ses_x"] }],
+    ["a malformed key id", { key_id: "ABC" }],
+  ])("reject a creation with %s", (_name, change) => {
+    expect(() =>
+      reduceConversationDistillJobRecords([
+        event("ConversationDistillJobCreated", {
+          ...createdPayload,
+          ...change,
+        }),
+      ]),
+    ).toThrow("DISTILL_JOB_EVENT_INVALID");
+  });
+
+  it("accept only conversation skip reasons from a worker", () => {
+    const skipped = (skip_reason: string) =>
+      event(
+        "ConversationDistillJobSkipped",
+        { ...generation, skip_reason },
+        LATER,
+      );
+    expect(
+      reduceConversationDistillJobRecords([
+        created,
+        leased,
+        skipped("not_about_agent_behavior"),
+      ])[0],
+    ).toMatchObject({
+      skip_reason: "not_about_agent_behavior",
+      state: "skipped",
+    });
+    // A review reason, or a reason only the planner may record.
+    for (const reason of ["pr_specific", "superseded_context"]) {
+      expect(() =>
+        reduceConversationDistillJobRecords([created, leased, skipped(reason)]),
+      ).toThrow("DISTILL_JOB_EVENT_INVALID");
+    }
+  });
+
+  it("supersede an unfinished job without naming the new key", () => {
+    const [job] = reduceConversationDistillJobRecords([
+      created,
+      event(
+        "ConversationDistillJobObsoleted",
+        { job_id: JOB_ID, reason: "superseded_context" },
+        LATER,
+      ),
+    ]);
+    expect(job).toMatchObject({
+      skip_reason: "superseded_context",
+      state: "skipped",
+    });
+  });
+
+  it.each(["utterances_purged", "key_reset"])(
+    "fail an unfinished job abandoned for %s, dropping its lease",
+    (reason) => {
+      for (const records of [[created], [created, leased]]) {
+        const [job] = reduceConversationDistillJobRecords([
+          ...records,
+          abandoned(reason),
+        ]);
+        expect(job).toMatchObject({ last_error: reason, state: "failed" });
+        expect(job).not.toHaveProperty("lease_token_hash");
+        expect(job).not.toHaveProperty("lease_expires_at");
+      }
+    },
+  );
+
+  it("refuse a worker finishing a job after it was abandoned", () => {
+    expect(() =>
+      reduceConversationDistillJobRecords([
+        created,
+        leased,
+        abandoned("utterances_purged"),
+        event("ConversationDistillJobSucceeded", generation, EXPIRY),
+      ]),
+    ).toThrow("DISTILL_JOB_TRANSITION_INVALID");
+  });
+
+  it("refuse abandoning a finished job, or for an unknown reason", () => {
+    expect(() =>
+      reduceConversationDistillJobRecords([
+        created,
+        abandoned("key_reset"),
+        abandoned("key_reset", EXPIRY),
+      ]),
+    ).toThrow("only unfinished jobs can be abandoned");
+    expect(() =>
+      reduceConversationDistillJobRecords([created, abandoned("expired")]),
+    ).toThrow("DISTILL_JOB_EVENT_INVALID");
+  });
+
+  it("retry a failed job with the same key through a redistill request", () => {
+    const [job] = reduceConversationDistillJobRecords([
+      created,
+      leased,
+      event(
+        "ConversationDistillJobFailed",
+        {
+          ...generation,
+          failure_kind: "model",
+          last_error: "model unavailable",
+          next_retry_at: null,
+        },
+        LATER,
+      ),
+      event(
+        "ConversationDistillJobRedistillRequested",
+        { ...generation, distillation_key: KEY },
+        EXPIRY,
+      ),
+    ]);
+    expect(job).toMatchObject({ last_error: null, state: "pending" });
+  });
+
+  it("allow one job per store, cluster, and key", () => {
+    expect(() =>
+      reduceConversationDistillJobRecords([
+        created,
+        event("ConversationDistillJobCreated", {
+          ...createdPayload,
+          job_id: OTHER_JOB_ID,
+        }),
+      ]),
+    ).toThrow("already has a job");
+    expect(conversationJobUniqueKey(createdPayload)).toBe(
+      JSON.stringify(["R_repo", createdPayload.cluster_id, KEY]),
+    );
+  });
+
+  it("validate records before they are written", () => {
+    const record = createConversationDistillJobEventRecord({
+      eventId: "evt_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      payload: { job_id: JOB_ID, reason: "key_reset" },
+      recordedAt: LATER,
+      transactionId: "txn_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      type: "ConversationDistillJobAbandoned",
+    });
+    expect(record).toMatchObject({
+      record_type: "ConversationDistillJobAbandoned",
+      schema_version: 1,
+    });
+    expect(() =>
+      createConversationDistillJobEventRecord({
+        eventId: "evt_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        payload: { job_id: JOB_ID, reason: "superseded_context", extra: 1 },
+        recordedAt: LATER,
+        transactionId: "txn_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        type: "ConversationDistillJobObsoleted",
+      }),
+    ).toThrow();
+  });
+
+  it("apply the shared lease rules to the job snapshot", () => {
+    const [job] = reduceConversationDistillJobRecords([created]);
+    expect(() =>
+      ConversationDistillJobSchema.parse({ ...job, state: "processing" }),
+    ).toThrow("processing jobs require an active lease");
+  });
+
+  it("project beside the review jobs without mixing them", () => {
+    const domain = reduceDomainRecords([created, leased]);
+    expect(domain.distillJobs).toEqual([]);
+    expect(domain.conversationJobs).toHaveLength(1);
+    expect(() =>
+      reduceDomainRecords([
+        event("ConversationDistillJobSucceeded", generation),
+      ]),
+    ).toThrow(/Invalid ConversationDistillJobSucceeded projection record/u);
+  });
+});
+
+function event(
+  type: string,
+  payload: unknown,
+  recordedAt = START,
+): CanonicalJsonlRecord {
+  return {
+    record_id: "evt_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    record_type: type,
+    recorded_at: recordedAt,
+    payload,
+    schema_version: 1,
+    transaction_id: "txn_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  };
+}

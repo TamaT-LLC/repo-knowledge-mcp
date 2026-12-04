@@ -417,69 +417,88 @@ export const DistillJobStateSchema = z.enum([
   "failed",
 ]);
 
+/**
+ * Lifecycle fields shared by every distillation job, whatever its subject
+ * (a review thread, a conversation cluster).
+ */
+export const DistillJobLifecycleShape = {
+  attempts: z.number().int().nonnegative(),
+  distillation_key: Sha256DigestSchema,
+  job_id: JobIdSchema,
+  last_error: NonEmptyStringSchema.nullable().optional(),
+  lease_expires_at: IsoDateTimeSchema.optional(),
+  lease_generation: z.number().int().nonnegative(),
+  lease_token_hash: Sha256DigestSchema.optional(),
+  next_retry_at: IsoDateTimeSchema.nullable().optional(),
+  state: DistillJobStateSchema,
+  updated_at: IsoDateTimeSchema,
+  validation_failures: z.number().int().nonnegative().default(0),
+};
+
+/** Lease, skip-reason, and error rules every job state must satisfy. */
+export function checkDistillJobLifecycle(
+  context: z.core.ParsePayload<{
+    readonly last_error?: string | null | undefined;
+    readonly lease_expires_at?: string | undefined;
+    readonly lease_token_hash?: string | undefined;
+    readonly skip_reason?: string | null | undefined;
+    readonly state: z.infer<typeof DistillJobStateSchema>;
+  }>,
+): void {
+  const value = context.value;
+  const hasCompleteLease =
+    value.lease_expires_at !== undefined &&
+    value.lease_token_hash !== undefined;
+  const hasAnyLease =
+    value.lease_expires_at !== undefined ||
+    value.lease_token_hash !== undefined;
+  if (
+    (value.state === "processing" || value.state === "awaiting_finalize") &&
+    !hasCompleteLease
+  ) {
+    addCustomIssue(context, {
+      message: `${value.state} jobs require an active lease`,
+      path: ["lease_expires_at"],
+    });
+  }
+  if (
+    value.state !== "processing" &&
+    value.state !== "awaiting_finalize" &&
+    hasAnyLease
+  ) {
+    addCustomIssue(context, {
+      message: `${value.state} jobs must not retain a lease`,
+      path: ["lease_expires_at"],
+    });
+  }
+  if (value.state === "skipped" && value.skip_reason == null) {
+    addCustomIssue(context, {
+      message: "skipped jobs require skip_reason",
+      path: ["skip_reason"],
+    });
+  }
+  if (value.state !== "skipped" && value.skip_reason != null) {
+    addCustomIssue(context, {
+      message: `${value.state} jobs must not have skip_reason`,
+      path: ["skip_reason"],
+    });
+  }
+  if (value.state === "failed" && value.last_error == null) {
+    addCustomIssue(context, {
+      message: "failed jobs require last_error",
+      path: ["last_error"],
+    });
+  }
+}
+
 export const DistillJobSchema = z
   .strictObject({
-    attempts: z.number().int().nonnegative(),
-    distillation_key: Sha256DigestSchema,
-    job_id: JobIdSchema,
-    last_error: NonEmptyStringSchema.nullable().optional(),
-    lease_expires_at: IsoDateTimeSchema.optional(),
-    lease_generation: z.number().int().nonnegative(),
-    lease_token_hash: Sha256DigestSchema.optional(),
-    next_retry_at: IsoDateTimeSchema.nullable().optional(),
+    ...DistillJobLifecycleShape,
     repo_id: RepositoryIdSchema,
     skip_reason: DistillJobSkipReasonSchema.nullable().optional(),
-    state: DistillJobStateSchema,
     thread_id: NonEmptyStringSchema,
-    updated_at: IsoDateTimeSchema,
-    validation_failures: z.number().int().nonnegative().default(0),
   })
-  .check((context) => {
-    const value = context.value;
-    const hasCompleteLease =
-      value.lease_expires_at !== undefined &&
-      value.lease_token_hash !== undefined;
-    const hasAnyLease =
-      value.lease_expires_at !== undefined ||
-      value.lease_token_hash !== undefined;
-    if (
-      (value.state === "processing" || value.state === "awaiting_finalize") &&
-      !hasCompleteLease
-    ) {
-      addCustomIssue(context, {
-        message: `${value.state} jobs require an active lease`,
-        path: ["lease_expires_at"],
-      });
-    }
-    if (
-      value.state !== "processing" &&
-      value.state !== "awaiting_finalize" &&
-      hasAnyLease
-    ) {
-      addCustomIssue(context, {
-        message: `${value.state} jobs must not retain a lease`,
-        path: ["lease_expires_at"],
-      });
-    }
-    if (value.state === "skipped" && value.skip_reason == null) {
-      addCustomIssue(context, {
-        message: "skipped jobs require skip_reason",
-        path: ["skip_reason"],
-      });
-    }
-    if (value.state !== "skipped" && value.skip_reason != null) {
-      addCustomIssue(context, {
-        message: `${value.state} jobs must not have skip_reason`,
-        path: ["skip_reason"],
-      });
-    }
-    if (value.state === "failed" && value.last_error == null) {
-      addCustomIssue(context, {
-        message: "failed jobs require last_error",
-        path: ["last_error"],
-      });
-    }
-  });
+  .check(checkDistillJobLifecycle);
 
 export const EvidenceStatusSchema = z.enum([
   "active",
