@@ -182,6 +182,11 @@ export async function runDefaultRepoKnowledgeCli(
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
       storageRoot,
     }),
+    sessionHookTarget: {
+      binPath: fileURLToPath(new URL("./bin.js", import.meta.url)),
+      nodePath: process.execPath,
+      storageRoot,
+    },
     scheduler: new SyncScheduler(
       createProcessSyncScheduleSystem({
         binPath: fileURLToPath(new URL("./bin.js", import.meta.url)),

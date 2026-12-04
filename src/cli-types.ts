@@ -30,6 +30,7 @@ import type {
   RuleExporter,
   RuleExportRequest,
 } from "./rule-export-service.js";
+import type { SessionHookAgent, SessionHookTarget } from "./session-hook.js";
 import type { TerminalActivityUpdate } from "./terminal-progress.js";
 import type { SyncScheduleFormat, SyncSchedulerLike } from "./sync-schedule.js";
 
@@ -162,6 +163,8 @@ export interface RunRepoKnowledgeCliOptions {
   readonly ruleExporter?: RuleExporter;
   /** OS scheduler integration for `schedule`; unavailable when omitted. */
   readonly scheduler?: SyncSchedulerLike;
+  /** This installation's paths for `hook print`; unavailable when omitted. */
+  readonly sessionHookTarget?: SessionHookTarget;
   serve(request: RepoKnowledgeServeRequest): Promise<void> | void;
   setup(
     request: GuidedSetupRequest,
@@ -277,6 +280,10 @@ export type ParsedCliCommand =
       readonly format: RuleExportFormat;
       readonly kind: "export-rules";
       readonly request: RuleExportRequest;
+    }
+  | {
+      readonly agent: SessionHookAgent;
+      readonly kind: "hook-print" | "hook-session-start";
     }
   | {
       readonly id: string;
