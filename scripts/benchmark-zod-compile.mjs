@@ -15,8 +15,8 @@
 //     invalid ones separately. A compiled invalid input runs the compiled check
 //     and then the runtime parser, so it is slower; valid inputs decide.
 //   - compile_ms: median time of three z.compile() calls in a warm process.
-// A mark appears once per test file that uses it, each with that file's
-// inputs; the report takes the median over files, of the times and of each
+// A mark gets one row per test file that loads it (inputs: 0 when that file
+// never validated it), each with that file's inputs; the report takes the median over files, of the times and of each
 // file's ratio. The inputs are whatever the tests pass, so the figures are a
 // guide, not a production profile.
 //
@@ -29,7 +29,8 @@
 // twice and keep the mark only if both runs clear it.
 //
 // Output: one JSON object. In `summary`:
-//   - below_1_5x: marks whose valid inputs are less than 1.5× faster compiled.
+//   - below_1_5x: marks whose valid inputs are less than 1.5× faster compiled,
+//     or that saw no valid input.
 //   - no_inputs: marks the suite never validated, which this cannot measure.
 //   - unknown: how many rows (one per mark per test file) could not be named
 //     by their definition; they appear as "unknown" in `schemas`.
