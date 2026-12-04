@@ -320,11 +320,18 @@ export class GlobalRulesSkillService {
     return { agents, digest: rendered.digest, paths, rules: rules.length };
   }
 
+  /** Works even when the state is unreadable, since that is how it is repaired. */
   async uninstall(): Promise<{ readonly removed: boolean }> {
-    const state = await this.readState();
+    const hadState = await this.readState().then(
+      (state) => state !== undefined,
+      (error: unknown) => {
+        if (error instanceof GlobalSkillError) return true;
+        throw error;
+      },
+    );
     await this.installer.remove();
     await rm(this.stateDirectory, { force: true, recursive: true });
-    return { removed: state !== undefined };
+    return { removed: hadState };
   }
 
   async status(): Promise<GlobalSkillStatus> {
@@ -430,7 +437,13 @@ export class GlobalRulesSkillService {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw error;
     }
-    const parsed = GlobalSkillStateSchema.safeParse(JSON.parse(text));
+    let document: unknown;
+    try {
+      document = JSON.parse(text);
+    } catch {
+      document = undefined;
+    }
+    const parsed = GlobalSkillStateSchema.safeParse(document);
     if (!parsed.success) {
       throw new GlobalSkillError(
         "SKILL_STATE_INVALID",

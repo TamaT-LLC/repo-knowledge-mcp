@@ -229,7 +229,7 @@ describe("global rules skill", () => {
     expect(fixture.installer.installs).toHaveLength(1);
   });
 
-  it("refuses a state file it did not write", async () => {
+  it("refuses a state file it did not write and still uninstalls", async () => {
     const fixture = await serviceFixture([]);
     await mkdir(join(fixture.storageRoot, "skill"), { recursive: true });
     await writeFile(
@@ -239,6 +239,14 @@ describe("global rules skill", () => {
     await expect(fixture.service.refresh()).rejects.toMatchObject({
       code: "SKILL_STATE_INVALID",
     });
+    await writeFile(join(fixture.storageRoot, "skill", "state.json"), "{");
+    await expect(fixture.service.status()).rejects.toMatchObject({
+      code: "SKILL_STATE_INVALID",
+    });
+    // The error points at uninstall, so uninstall must not stop on it.
+    expect(await fixture.service.uninstall()).toEqual({ removed: true });
+    expect(existsSync(join(fixture.storageRoot, "skill"))).toBe(false);
+    expect(fixture.installer.removed).toBe(1);
   });
 
   it("refuses to load skills on a Node release it does not support", async () => {
