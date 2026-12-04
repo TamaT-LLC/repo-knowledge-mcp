@@ -4,6 +4,8 @@ import { dirname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { canonicalizeJson } from "./canonical.js";
+import { fsyncDirectory } from "./durable-fs.js";
+import { isRecord } from "./is-record.js";
 
 interface LockContents {
   readonly acquired_at: string;
@@ -52,9 +54,9 @@ async function acquireLock(
     for (;;) {
       try {
         await link(candidatePath, lockPath);
-        await syncDirectory(dirname(lockPath));
+        await fsyncDirectory(dirname(lockPath));
         await unlink(candidatePath);
-        await syncDirectory(dirname(lockPath));
+        await fsyncDirectory(dirname(lockPath));
         return contents;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
@@ -63,7 +65,7 @@ async function acquireLock(
       if (await lockOwnerIsDead(lockPath)) {
         try {
           await unlink(lockPath);
-          await syncDirectory(dirname(lockPath));
+          await fsyncDirectory(dirname(lockPath));
           continue;
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
@@ -88,7 +90,7 @@ async function releaseLock(
     ) as Partial<LockContents>;
     if (actual.token !== expected.token) return;
     await unlink(lockPath);
-    await syncDirectory(dirname(lockPath));
+    await fsyncDirectory(dirname(lockPath));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw error;
@@ -159,15 +161,6 @@ async function writeLockFile(path: string, bytes: Uint8Array): Promise<void> {
   }
 }
 
-async function syncDirectory(path: string): Promise<void> {
-  const handle = await open(path, "r");
-  try {
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-}
-
 async function unlinkIfPresent(path: string): Promise<void> {
   try {
     await unlink(path);
@@ -183,8 +176,4 @@ function decodeUtf8(path: string, bytes: Uint8Array): string {
   } catch (error) {
     throw new Error(`${path} is not valid UTF-8`, { cause: error });
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
