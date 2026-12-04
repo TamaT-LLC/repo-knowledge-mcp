@@ -11,6 +11,7 @@ import {
   enableCompileWhenHot,
   type Parsers,
 } from "../../src/zod-compile-when-hot.js";
+import { describeError } from "./describe-error.js";
 
 type SafeParseResult = ReturnType<z.ZodType["safeParse"]>;
 // Nothing is cut short: inspect otherwise stops at 100 array items and 10,000
@@ -30,19 +31,6 @@ function settle<T>(
   } catch (error) {
     return { ok: false, error };
   }
-}
-
-/**
- * A ZodError compares by its issues, another Error by its name, message and
- * cause (not its stack, which differs between the two parsers), anything else
- * as it is.
- */
-function describeError(error: unknown): unknown {
-  if (error instanceof z.ZodError) return error.issues;
-  if (error instanceof Error) {
-    return { cause: error.cause, message: error.message, name: error.name };
-  }
-  return error;
 }
 
 /**
