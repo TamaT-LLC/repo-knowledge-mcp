@@ -34,6 +34,7 @@ function context(overrides: Partial<PlanContext> = {}): PlanContext {
   return {
     config: config(),
     isDenied: () => false,
+    isExcluded: () => false,
     isRegistered: () => true,
     jobs: [],
     key: KEY,
@@ -321,7 +322,7 @@ describe("exclusion and store (design: ストアの決定)", () => {
     const lib = sessions(2, { project: PROJECTS.libRepository });
     const app = sessions(2);
     const denied = plan([...app, ...lib], {
-      isDenied: (name) => name === "octo/lib",
+      isDenied: (repoId) => repoId === "R_lib",
     });
     expect(denied.excluded).toEqual({ repository_policy_denied: 2 });
     expect(created(denied).store_id).toBe("R_app");
