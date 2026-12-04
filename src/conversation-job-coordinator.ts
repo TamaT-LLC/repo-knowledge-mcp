@@ -1,0 +1,554 @@
+import { lstat } from "node:fs/promises";
+
+import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
+import { compareCodeUnits } from "./canonical.js";
+import type { CanonicalTransactionStore } from "./canonical-transaction-store.js";
+import {
+  assignEpisodes,
+  clusteringCandidates,
+  type EpisodeRecord,
+} from "./conversation-clustering.js";
+import type { ConversationDistillationConfig } from "./conversation-config.js";
+import {
+  CONVERSATION_DISTILL_JOB_TYPES,
+  CONVERSATION_DISTILLATION_EVENTS_FILE,
+  conversationJobUniqueKey,
+  createConversationDistillJobEventRecord,
+  type ConversationDistillJob,
+  type ConversationDistillJobEventType,
+} from "./conversation-job-state.js";
+import {
+  planCluster,
+  type ClusterPlan,
+  type ExclusionReason,
+  type HoldReason,
+  type PlanReason,
+} from "./conversation-job-planner.js";
+import type { ConversationKey } from "./conversation-key.js";
+import type {
+  ConversationCanonicalFollowUp,
+  ConversationPlanningArea,
+  ConversationStore,
+} from "./conversation-store.js";
+import { GLOBAL_STORE_ID } from "./global-always-return.js";
+import { GlobalStore, openStore } from "./global-store.js";
+import { createDomainId } from "./ids.js";
+import { reduceDomainRecords } from "./domain-projection.js";
+import { captureCanonicalStateReadOnly } from "./sqlite-projection.js";
+
+/** Jobs created or retried per run unless `--limit` says otherwise. */
+export const DEFAULT_CONVERSATION_JOB_LIMIT = 20;
+
+export type ConversationStoreScope = "all" | "global" | "repository";
+
+/** A store a conversation job can live in. */
+export interface ConversationJobStore {
+  readonly absolutePath: string;
+  readonly kind: "global" | "repository";
+  readonly nameWithOwner: string | null;
+  readonly storeId: string;
+}
+
+/** The stores of one storage root; repository stores come from the registry. */
+export interface ConversationJobStores {
+  /** Every store that exists, global included when it does. */
+  existing(): Promise<readonly ConversationJobStore[]>;
+  /** Creates the global store if it is not there yet. */
+  initializeGlobal(): Promise<ConversationJobStore>;
+}
+
+export interface DistillConversationsRequest {
+  readonly config: ConversationDistillationConfig;
+  /** True when `repoPolicies` explicitly refuses transmission for the name. */
+  readonly isDenied: (nameWithOwner: string) => boolean;
+  /** Jobs created and retried together; the rest wait for the next run. */
+  readonly limit: number;
+  /** Reports what would happen and writes nothing. */
+  readonly plan: boolean;
+  /** Only this repository's store (implies `scope: "repository"`). */
+  readonly repoId?: string;
+  readonly scope: ConversationStoreScope;
+}
+
+export interface PlannedJobSummary {
+  readonly action: "create" | "retry";
+  readonly cluster_id: string;
+  /** Assigned when the job is written; `null` in a plan. */
+  readonly job_id: string | null;
+  readonly members: number;
+  readonly reason: PlanReason;
+  readonly store_id: string;
+}
+
+export interface DistillConversationsReport {
+  readonly clusters: number;
+  /** Utterances left out of jobs, by reason, over all clusters. */
+  readonly excluded: Readonly<Record<ExclusionReason, number>>;
+  /** Clusters without a job this run, by reason. */
+  readonly held: Readonly<Partial<Record<HoldReason, number>>>;
+  readonly jobs: readonly PlannedJobSummary[];
+  /** Jobs the limit or the scope deferred to another run. */
+  readonly deferred: number;
+  readonly new_episodes: number;
+  readonly plan: boolean;
+}
+
+export interface ConversationJobCoordinatorOptions {
+  readonly now?: () => Date;
+  readonly nextEventId?: (timestamp: number) => string;
+  readonly nextJobId?: (timestamp: number) => string;
+  readonly nextTransactionId?: (timestamp: number) => string;
+}
+
+/** Registry repositories plus the global store, under one storage root. */
+export function storageRootJobStores(
+  storageRoot: string,
+  repositories: () => Promise<
+    readonly {
+      readonly absolutePath: string;
+      readonly currentName: string;
+      readonly repoId: string;
+    }[]
+  >,
+): ConversationJobStores {
+  const global = new GlobalStore(storageRoot);
+  const globalStore = (): ConversationJobStore => ({
+    absolutePath: global.reference.absolutePath,
+    kind: "global",
+    nameWithOwner: null,
+    storeId: GLOBAL_STORE_ID,
+  });
+  return {
+    async existing() {
+      const stores: ConversationJobStore[] = [];
+      for (const repository of await repositories()) {
+        if (await isDirectory(repository.absolutePath)) {
+          stores.push({
+            absolutePath: repository.absolutePath,
+            kind: "repository",
+            nameWithOwner: repository.currentName,
+            storeId: repository.repoId,
+          });
+        }
+      }
+      if (await global.exists()) stores.push(globalStore());
+      return stores;
+    },
+    async initializeGlobal() {
+      await global.initialize();
+      return globalStore();
+    },
+  };
+}
+
+async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await lstat(path)).isDirectory();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+/**
+ * Creates conversation jobs (pipeline step 7) and ends them when purge or
+ * reset-key removes their inputs. Lock order is always the conversation
+ * `.lock`, then one store writer lock at a time (design: 同時実行).
+ */
+export class ConversationJobCoordinator
+  implements
+    Pick<ConversationCanonicalFollowUp, "failJobsFor" | "failJobsNotFromKey">
+{
+  readonly #now: () => Date;
+  readonly #nextEventId: (timestamp: number) => string;
+  readonly #nextJobId: (timestamp: number) => string;
+  readonly #nextTransactionId: (timestamp: number) => string;
+  readonly #stores: ConversationJobStores;
+  readonly #open: (store: ConversationJobStore) => CanonicalTransactionStore;
+
+  constructor(
+    stores: ConversationJobStores,
+    options: ConversationJobCoordinatorOptions & {
+      readonly open?: (
+        store: ConversationJobStore,
+      ) => CanonicalTransactionStore;
+    } = {},
+  ) {
+    this.#stores = stores;
+    this.#now = options.now ?? (() => new Date());
+    this.#nextEventId =
+      options.nextEventId ?? ((time) => createDomainId("event", time));
+    this.#nextJobId =
+      options.nextJobId ?? ((time) => createDomainId("job", time));
+    this.#nextTransactionId =
+      options.nextTransactionId ??
+      ((time) => createDomainId("transaction", time));
+    this.#open =
+      options.open ??
+      ((store) =>
+        openStore(
+          store.kind === "global"
+            ? {
+                absolutePath: store.absolutePath,
+                kind: "global",
+                repoId: GLOBAL_STORE_ID,
+              }
+            : {
+                absolutePath: store.absolutePath,
+                kind: "repository",
+                repoId: store.storeId,
+              },
+        ));
+  }
+
+  /** Purge stage 5: fails unfinished jobs with a purged member. */
+  async failJobsFor(utteranceIds: readonly string[]): Promise<void> {
+    const ids = new Set(utteranceIds);
+    await this.#abandon(
+      (job) => job.member_utterance_ids.some((id) => ids.has(id)),
+      "utterances_purged",
+    );
+  }
+
+  /** Reset-key stage 3: fails unfinished jobs from an earlier key. */
+  async failJobsNotFromKey(keyId: string): Promise<void> {
+    await this.#abandon((job) => job.key_id !== keyId, "key_reset");
+  }
+
+  async #abandon(
+    matches: (job: ConversationDistillJob) => boolean,
+    reason: "key_reset" | "utterances_purged",
+  ): Promise<void> {
+    for (const store of await this.#stores.existing()) {
+      await this.#open(store).runLockedMutation((snapshot) => {
+        const records: CanonicalJsonlRecord[] = [];
+        const time = this.#time(snapshot.domain.conversationJobs);
+        const transactionId = this.#nextTransactionId(time.timestamp);
+        for (const job of snapshot.domain.conversationJobs) {
+          if (!isUnfinished(job) || !matches(job)) continue;
+          records.push(
+            this.#record(time, transactionId, "abandoned", {
+              job_id: job.job_id,
+              lease_generation: job.lease_generation,
+              reason,
+            }),
+          );
+        }
+        return {
+          transaction: transaction(time.recordedAt, transactionId, records),
+          value: undefined,
+        };
+      });
+    }
+  }
+
+  /**
+   * `distill-conversations`: assigns new episodes, plans each cluster, and
+   * creates or retries jobs, up to the limit. With `plan`, nothing is
+   * written: episodes are assigned in memory only.
+   */
+  async distill(
+    conversations: ConversationStore,
+    request: DistillConversationsRequest,
+  ): Promise<DistillConversationsReport> {
+    if (request.plan) {
+      await conversations.assertNoResetPending();
+      return this.#distill(
+        {
+          appendEpisodes: async () => undefined,
+          key: () => conversations.readKey(),
+          readEpisodes: () => conversations.readEpisodes(),
+          readRecords: () => conversations.readRecords(),
+        },
+        request,
+      );
+    }
+    return conversations.withJobPlanningLock((area) =>
+      this.#distill(area, request),
+    );
+  }
+
+  async #distill(
+    area: ConversationPlanningArea,
+    request: DistillConversationsRequest,
+  ): Promise<DistillConversationsReport> {
+    const key = await area.key();
+    const records = key === null ? [] : await area.readRecords();
+    const candidates = clusteringCandidates(records);
+    const { clusters, newEpisodes } = assignEpisodes(
+      candidates,
+      await area.readEpisodes(),
+    );
+    if (!request.plan) await area.appendEpisodes(newEpisodes);
+
+    const stores = await this.#stores.existing();
+    const plans =
+      key === null
+        ? []
+        : await this.#plan(key, clusters, candidates, stores, request);
+    const { report, selected } = summarize(
+      plans,
+      clusters.size,
+      newEpisodes,
+      request,
+    );
+    if (request.plan) return report;
+    return { ...report, jobs: await this.#write(stores, selected) };
+  }
+
+  async #plan(
+    key: ConversationKey,
+    clusters: ReadonlyMap<string, readonly string[]>,
+    candidates: ReturnType<typeof clusteringCandidates>,
+    stores: readonly ConversationJobStore[],
+    request: DistillConversationsRequest,
+  ): Promise<ClusterPlan[]> {
+    const jobs = (await Promise.all(stores.map(readJobs))).flat();
+    const registered = new Set(
+      stores
+        .filter((store) => store.kind === "repository")
+        .map((store) => store.storeId),
+    );
+    const context = {
+      config: request.config,
+      isDenied: request.isDenied,
+      isRegistered: (repoId: string) => registered.has(repoId),
+      jobs,
+      key,
+    };
+    return [...clusters].map(([clusterId, ids]) =>
+      planCluster(
+        clusterId,
+        ids.map((id) => candidates.get(id)!),
+        context,
+      ),
+    );
+  }
+
+  /**
+   * Writes the selected plans, one store writer lock at a time. Each store
+   * is checked again under its lock, so a job another process wrote since
+   * the plan was read is not duplicated.
+   */
+  async #write(
+    stores: readonly ConversationJobStore[],
+    selected: readonly SelectedPlan[],
+  ): Promise<PlannedJobSummary[]> {
+    const byStore = new Map<string, SelectedPlan[]>();
+    for (const plan of selected) {
+      const list = byStore.get(plan.store_id) ?? [];
+      list.push(plan);
+      byStore.set(plan.store_id, list);
+    }
+    const written: PlannedJobSummary[] = [];
+    for (const [storeId, plans] of [...byStore].sort(([left], [right]) =>
+      compareCodeUnits(left, right),
+    )) {
+      const store =
+        stores.find((candidate) => candidate.storeId === storeId) ??
+        // Only the global store can be missing: a job's repository store is
+        // one of the existing stores by construction.
+        (await this.#stores.initializeGlobal());
+      written.push(
+        ...(await this.#open(store).runLockedMutation((snapshot) =>
+          this.#writePlans(snapshot.domain.conversationJobs, plans),
+        )),
+      );
+    }
+    return written;
+  }
+
+  #writePlans(
+    existing: readonly ConversationDistillJob[],
+    plans: readonly SelectedPlan[],
+  ) {
+    const time = this.#time(existing);
+    const transactionId = this.#nextTransactionId(time.timestamp);
+    const records: CanonicalJsonlRecord[] = [];
+    const value: PlannedJobSummary[] = [];
+    const keys = new Set(existing.map(conversationJobUniqueKey));
+    for (const plan of plans) {
+      if (plan.action === "retry") {
+        const current = existing.find((job) => job.job_id === plan.job_id);
+        // Retried meanwhile, or no longer failed: nothing to do.
+        if (current?.state !== "failed") continue;
+        records.push(
+          this.#record(time, transactionId, "redistillRequested", {
+            distillation_key: current.distillation_key,
+            job_id: current.job_id,
+            lease_generation: current.lease_generation,
+          }),
+        );
+        value.push(plan.summary);
+        continue;
+      }
+      const busy = existing.some(
+        (job) => job.cluster_id === plan.job.cluster_id && isUnfinished(job),
+      );
+      const uniqueKey = conversationJobUniqueKey(plan.job);
+      if (busy || keys.has(uniqueKey)) continue;
+      keys.add(uniqueKey);
+      const jobId = this.#nextJobId(time.timestamp);
+      records.push(
+        this.#record(time, transactionId, "created", {
+          ...plan.job,
+          job_id: jobId,
+        }),
+      );
+      value.push({ ...plan.summary, job_id: jobId });
+    }
+    return {
+      transaction: transaction(time.recordedAt, transactionId, records),
+      value,
+    };
+  }
+
+  /** Never before the last update of a job in the store. */
+  #time(jobs: readonly ConversationDistillJob[]) {
+    const timestamp = Math.max(
+      this.#now().getTime(),
+      ...jobs.map((job) => Date.parse(job.updated_at)),
+    );
+    return { recordedAt: new Date(timestamp).toISOString(), timestamp };
+  }
+
+  #record(
+    time: { readonly recordedAt: string; readonly timestamp: number },
+    transactionId: string,
+    type: keyof typeof CONVERSATION_DISTILL_JOB_TYPES,
+    payload: unknown,
+  ): CanonicalJsonlRecord {
+    return createConversationDistillJobEventRecord({
+      eventId: this.#nextEventId(time.timestamp),
+      payload,
+      recordedAt: time.recordedAt,
+      transactionId,
+      type: CONVERSATION_DISTILL_JOB_TYPES[
+        type
+      ] as ConversationDistillJobEventType,
+    });
+  }
+}
+
+type SelectedPlan =
+  | {
+      readonly action: "create";
+      readonly job: Extract<ClusterPlan, { action: "create" }>["job"];
+      readonly store_id: string;
+      readonly summary: PlannedJobSummary;
+    }
+  | {
+      readonly action: "retry";
+      readonly job_id: string;
+      readonly store_id: string;
+      readonly summary: PlannedJobSummary;
+    };
+
+function summarize(
+  plans: readonly ClusterPlan[],
+  clusters: number,
+  newEpisodes: readonly EpisodeRecord[],
+  request: DistillConversationsRequest,
+): {
+  readonly report: DistillConversationsReport;
+  readonly selected: readonly SelectedPlan[];
+} {
+  const excluded: Record<ExclusionReason, number> = {
+    repository_policy_denied: 0,
+    unregistered: 0,
+    unresolved: 0,
+  };
+  const held: Partial<Record<HoldReason, number>> = {};
+  const selected: SelectedPlan[] = [];
+  let deferred = 0;
+  for (const plan of plans) {
+    for (const [reason, count] of Object.entries(plan.excluded)) {
+      excluded[reason as ExclusionReason] += count;
+    }
+    if (plan.action === "hold") {
+      held[plan.reason] = (held[plan.reason] ?? 0) + 1;
+      continue;
+    }
+    const storeId = plan.job.store_id;
+    if (!inScope(storeId, request)) {
+      deferred += 1;
+      continue;
+    }
+    if (selected.length >= request.limit) {
+      deferred += 1;
+      continue;
+    }
+    const summary: PlannedJobSummary = {
+      action: plan.action,
+      cluster_id: plan.job.cluster_id,
+      job_id: plan.action === "retry" ? plan.job.job_id : null,
+      members: plan.job.member_utterance_ids.length,
+      reason: plan.reason,
+      store_id: storeId,
+    };
+    selected.push(
+      plan.action === "retry"
+        ? {
+            action: "retry",
+            job_id: plan.job.job_id,
+            store_id: storeId,
+            summary,
+          }
+        : { action: "create", job: plan.job, store_id: storeId, summary },
+    );
+  }
+  return {
+    report: {
+      clusters,
+      deferred,
+      excluded,
+      held,
+      jobs: selected.map((plan) => plan.summary),
+      new_episodes: newEpisodes.length,
+      plan: request.plan,
+    },
+    selected,
+  };
+}
+
+function inScope(storeId: string, request: DistillConversationsRequest) {
+  if (request.repoId !== undefined) return storeId === request.repoId;
+  if (request.scope === "global") return storeId === GLOBAL_STORE_ID;
+  if (request.scope === "repository") return storeId !== GLOBAL_STORE_ID;
+  return true;
+}
+
+function isUnfinished(job: ConversationDistillJob): boolean {
+  return (
+    job.state === "pending" ||
+    job.state === "processing" ||
+    job.state === "awaiting_finalize"
+  );
+}
+
+function transaction(
+  createdAt: string,
+  transactionId: string,
+  records: readonly CanonicalJsonlRecord[],
+) {
+  return records.length === 0
+    ? null
+    : {
+        appendRecords: records.map((record) => ({
+          record,
+          targetPath: CONVERSATION_DISTILLATION_EVENTS_FILE,
+        })),
+        createdAt,
+        fileWrites: [],
+        transactionId,
+      };
+}
+
+/** Reads a store's conversation jobs without writing to it. */
+async function readJobs(
+  store: ConversationJobStore,
+): Promise<readonly ConversationDistillJob[]> {
+  const capture = await captureCanonicalStateReadOnly(store.absolutePath);
+  return reduceDomainRecords(capture.records.map((entry) => entry.record))
+    .conversationJobs;
+}

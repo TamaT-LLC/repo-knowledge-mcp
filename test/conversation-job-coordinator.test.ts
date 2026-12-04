@@ -1,0 +1,465 @@
+import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  parseConversationDistillationConfig,
+  type ConversationDistillationConfig,
+} from "../src/conversation-config.js";
+import {
+  ConversationJobCoordinator,
+  storageRootJobStores,
+  type DistillConversationsRequest,
+} from "../src/conversation-job-coordinator.js";
+import {
+  ConversationStore,
+  type UtteranceDraft,
+} from "../src/conversation-store.js";
+import {
+  createConversationDistillJobEventRecord,
+  type ConversationDistillJobEventType,
+} from "../src/conversation-job-state.js";
+import { reduceDomainRecords } from "../src/domain-projection.js";
+import { GLOBAL_STORE_ID } from "../src/global-always-return.js";
+import { openStore } from "../src/global-store.js";
+import { RepositoryRegistry } from "../src/repository-registry.js";
+import { captureCanonicalStateReadOnly } from "../src/sqlite-projection.js";
+
+const NOW = new Date("2026-11-20T00:00:00.000Z");
+const ASK = "テストを必ず先に書いてから実装してください";
+const APP = {
+  kind: "repository" as const,
+  name_with_owner: "octo/app",
+  raw_path: "/home/tester/work/app",
+  repo_id: "R_app",
+};
+const LIB = {
+  kind: "repository" as const,
+  name_with_owner: "octo/lib",
+  raw_path: "/home/tester/work/lib",
+  repo_id: "R_lib",
+};
+const SCRATCH = {
+  kind: "no_repository" as const,
+  name_with_owner: null,
+  raw_path: "/home/tester/scratch",
+  repo_id: null,
+};
+
+let root: string;
+let counter = 0;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "rk-conv-jobs-"));
+});
+
+afterEach(async () => {
+  await rm(root, { force: true, recursive: true });
+});
+
+function config(overrides: Record<string, unknown> = {}) {
+  return parseConversationDistillationConfig({
+    enabled: true,
+    schemaVersion: 1,
+    ...overrides,
+  });
+}
+
+function draft(overrides: Partial<UtteranceDraft> = {}): UtteranceDraft {
+  counter += 1;
+  return {
+    assistant_context: null,
+    detector_version: "detector-v1",
+    flags: [],
+    human_confidence: "high",
+    human_reasons: [],
+    project: APP,
+    session_id: `session-${String(counter)}`,
+    session_kind: "real",
+    signals: ["correction_keyword"],
+    source: "claude-code",
+    source_message_id: `message-${String(counter)}`,
+    source_origin: "transcript",
+    text: ASK,
+    timestamp: "2026-11-19T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+async function register(...projects: (typeof APP)[]) {
+  const registry = new RepositoryRegistry(root);
+  for (const project of projects) {
+    const repository = await registry.register({
+      currentName: project.name_with_owner,
+      repoId: project.repo_id,
+    });
+    await mkdir(join(repository.absolutePath, "events"), { recursive: true });
+    await mkdir(join(repository.absolutePath, "knowledge"), {
+      recursive: true,
+    });
+  }
+  return registry;
+}
+
+function setup(options: { readonly now?: () => Date } = {}) {
+  const registry = new RepositoryRegistry(root);
+  const stores = storageRootJobStores(root, () => registry.listRepositories());
+  const coordinator = new ConversationJobCoordinator(stores, {
+    now: options.now ?? (() => NOW),
+  });
+  const conversations = new ConversationStore(root, {
+    clock: () => NOW,
+    followUp: {
+      failJobsFor: (ids) => coordinator.failJobsFor(ids),
+      failJobsNotFromKey: (keyId) => coordinator.failJobsNotFromKey(keyId),
+      withdrawEvidenceFor: async () => undefined,
+      withdrawEvidenceNotFromKey: async () => undefined,
+    },
+  });
+  const distill = (request: Partial<DistillConversationsRequest> = {}) =>
+    coordinator.distill(conversations, {
+      config: config(),
+      isDenied: () => false,
+      limit: 20,
+      plan: false,
+      scope: "all",
+      ...request,
+    });
+  return { conversations, coordinator, distill, registry, stores };
+}
+
+async function save(
+  drafts: UtteranceDraft[],
+  conversationConfig: ConversationDistillationConfig = config(),
+) {
+  await new ConversationStore(root, { clock: () => NOW }).saveUtterances(
+    drafts,
+    conversationConfig,
+  );
+}
+
+async function jobsIn(storeRoot: string) {
+  const capture = await captureCanonicalStateReadOnly(storeRoot);
+  return reduceDomainRecords(capture.records.map((entry) => entry.record))
+    .conversationJobs;
+}
+
+async function repositoryRoot(repoId: string) {
+  return (await new RepositoryRegistry(root).resolveById(repoId))!.absolutePath;
+}
+
+describe("conversation job creation", () => {
+  it("creates a repository job from synthetic logs without calling a model", async () => {
+    await register(APP);
+    await save([draft(), draft()]);
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const { distill } = setup();
+
+    const report = await distill();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+    expect(report).toMatchObject({
+      clusters: 1,
+      deferred: 0,
+      new_episodes: 2,
+      plan: false,
+    });
+    expect(report.jobs).toEqual([
+      expect.objectContaining({
+        action: "create",
+        members: 2,
+        reason: "first",
+        store_id: "R_app",
+      }),
+    ]);
+    const [job] = await jobsIn(await repositoryRoot("R_app"));
+    expect(job).toMatchObject({
+      job_id: report.jobs[0]!.job_id,
+      state: "pending",
+      store_id: "R_app",
+    });
+    expect(job!.session_keys).toHaveLength(2);
+    // Canonical holds HMACs and IDs only, never text or raw session IDs.
+    const events = await readFile(
+      join(
+        await repositoryRoot("R_app"),
+        "events/conversation_distillation.jsonl",
+      ),
+      "utf8",
+    );
+    expect(events).not.toContain(ASK);
+    expect(events).not.toContain("session-");
+    expect(events).not.toContain("/home/tester");
+  });
+
+  it("is idempotent and keeps existing clusters", async () => {
+    await register(APP);
+    await save([draft(), draft()]);
+    const { distill, conversations } = setup();
+    const first = await distill();
+    const episodes = await conversations.readEpisodes();
+    const second = await distill();
+    expect(second).toMatchObject({
+      held: { in_progress: 1 },
+      jobs: [],
+      new_episodes: 0,
+    });
+    expect(await conversations.readEpisodes()).toEqual(episodes);
+    expect(await jobsIn(await repositoryRoot("R_app"))).toHaveLength(1);
+    expect(first.jobs).toHaveLength(1);
+  });
+
+  it("M4-AC-009: makes no job below the threshold, and writes no store", async () => {
+    await register(APP);
+    await save([draft()]);
+    const report = await setup().distill();
+    expect(report).toMatchObject({ held: { below_threshold: 1 }, jobs: [] });
+    expect(await jobsIn(await repositoryRoot("R_app"))).toEqual([]);
+    await expect(stat(join(root, "global"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it("M4-AC-010: creates a job for a two-project cluster in the global store", async () => {
+    await register(APP);
+    await save([
+      draft(),
+      draft({ project: SCRATCH }),
+      draft({ project: SCRATCH }),
+    ]);
+    const report = await setup().distill();
+    expect(report.jobs).toEqual([
+      expect.objectContaining({ store_id: GLOBAL_STORE_ID }),
+    ]);
+    const [job] = await jobsIn(join(root, "global"));
+    expect(job).toMatchObject({ state: "pending", store_id: GLOBAL_STORE_ID });
+    expect(job!.project_keys).toHaveLength(2);
+    expect(await jobsIn(await repositoryRoot("R_app"))).toEqual([]);
+  });
+
+  it("writes nothing with --plan", async () => {
+    await register(APP);
+    await save([draft(), draft()]);
+    const { distill, conversations } = setup();
+    const report = await distill({ plan: true });
+    expect(report.jobs).toEqual([
+      expect.objectContaining({ action: "create", job_id: null }),
+    ]);
+    expect(await conversations.readEpisodes()).toEqual([]);
+    expect(await jobsIn(await repositoryRoot("R_app"))).toEqual([]);
+  });
+
+  it("honors the limit, the store scope, and --repo", async () => {
+    await register(APP, LIB);
+    await save([
+      draft(),
+      draft(),
+      draft({ project: LIB, text: "コミットメッセージは英語で書くこと" }),
+      draft({ project: LIB, text: "コミットメッセージは英語で書くこと" }),
+    ]);
+    const { distill } = setup();
+    expect(await distill({ limit: 1, plan: true })).toMatchObject({
+      deferred: 1,
+      jobs: [expect.anything()],
+    });
+    expect((await distill({ plan: true, scope: "global" })).jobs).toEqual([]);
+    const lib = await distill({ repoId: "R_lib", scope: "repository" });
+    expect(lib.jobs.map((job) => job.store_id)).toEqual(["R_lib"]);
+    expect(lib.deferred).toBe(1);
+  });
+
+  it("leaves out a repository repoPolicies refuses", async () => {
+    await register(APP);
+    await save([draft(), draft()]);
+    const report = await setup().distill({
+      isDenied: (name) => name === "octo/app",
+    });
+    expect(report).toMatchObject({
+      excluded: { repository_policy_denied: 2 },
+      held: { no_members: 1 },
+      jobs: [],
+    });
+  });
+
+  it("refuses to plan while a purge is unfinished", async () => {
+    await register(APP);
+    await save([draft(), draft()]);
+    const { distill } = setup();
+    const crashing = new ConversationStore(root, {
+      checkpoint: (name) => {
+        if (name === "purge:compacted") throw new Error("stop");
+      },
+      clock: () => NOW,
+    });
+    await expect(crashing.purge({ source: "codex" })).resolves.toBeDefined();
+    await save([draft({ session_id: "doomed" })]);
+    await expect(crashing.purge({ session_id: "doomed" })).rejects.toThrow(
+      "stop",
+    );
+    await expect(distill()).rejects.toThrow("CONVERSATION_PURGE_PENDING");
+  });
+});
+
+describe("ending jobs whose inputs are removed", () => {
+  it("M4-AC-022: purge stage 5 fails an unfinished job with a purged member", async () => {
+    await register(APP);
+    await save([
+      draft({ session_id: "keep" }),
+      draft({ session_id: "doomed" }),
+    ]);
+    const { distill, conversations } = setup();
+    await distill();
+
+    const result = await conversations.purge({ session_id: "doomed" });
+
+    expect(result.removed_utterances).toBe(1);
+    const [job] = await jobsIn(await repositoryRoot("R_app"));
+    expect(job).toMatchObject({
+      last_error: "utterances_purged",
+      state: "failed",
+    });
+    // A rerun of the stage changes nothing: the job is already failed.
+    await conversations.purge(null);
+    expect(await jobsIn(await repositoryRoot("R_app"))).toEqual([job]);
+  });
+
+  it("M4-AC-055: recreates the job when what is left still meets the threshold", async () => {
+    await register(APP);
+    await save([
+      draft({ session_id: "a" }),
+      draft({ session_id: "b" }),
+      draft({ session_id: "doomed" }),
+    ]);
+    const { distill, conversations } = setup();
+    const first = await distill();
+    await conversations.purge({ session_id: "doomed" });
+    const again = await distill();
+    expect(again.jobs).toEqual([
+      expect.objectContaining({
+        action: "create",
+        cluster_id: first.jobs[0]!.cluster_id,
+        members: 2,
+        reason: "unfinished_end",
+      }),
+    ]);
+  });
+
+  it("M4-AC-051: fails a job whose member expired before a later purge matched it", async () => {
+    await register(APP);
+    await save([
+      draft({ session_id: "keep", timestamp: "2026-11-19T00:00:00.000Z" }),
+      draft({ session_id: "old", timestamp: "2026-10-01T00:00:00.000Z" }),
+    ]);
+    const { distill, conversations } = setup();
+    await distill();
+    const expired = await conversations.applyRetention(
+      config({ retentionDays: 30 }),
+    );
+    expect(expired.expired).toBe(1);
+    // Expiry alone is not deletion: the job is untouched.
+    expect((await jobsIn(await repositoryRoot("R_app")))[0]!.state).toBe(
+      "pending",
+    );
+    await conversations.purge({ session_id: "old" });
+    expect((await jobsIn(await repositoryRoot("R_app")))[0]).toMatchObject({
+      last_error: "utterances_purged",
+      state: "failed",
+    });
+  });
+
+  it("reset-key stage 3 fails every unfinished job of the old key", async () => {
+    await register(APP);
+    await save([draft(), draft(), draft({ project: SCRATCH })]);
+    await save([draft({ project: SCRATCH }), draft({ project: SCRATCH })]);
+    const { distill, conversations } = setup();
+    await distill();
+    expect(await jobsIn(join(root, "global"))).toHaveLength(1);
+
+    await conversations.resetKey();
+
+    for (const storeRoot of [
+      await repositoryRoot("R_app"),
+      join(root, "global"),
+    ]) {
+      for (const job of await jobsIn(storeRoot)) {
+        expect(job).toMatchObject({ last_error: "key_reset", state: "failed" });
+      }
+    }
+  });
+
+  it("M4-AC-058: retries a failed job with the same key in place", async () => {
+    await register(APP);
+    await save([draft(), draft()]);
+    const { distill } = setup();
+    const first = await distill();
+    const storeRoot = await repositoryRoot("R_app");
+    // A worker fails the job (PR4b's path): a lease, then a model failure
+    // with no retry time.
+    const jobId = first.jobs[0]!.job_id!;
+    const store = openStore({
+      absolutePath: storeRoot,
+      kind: "repository",
+      repoId: "R_app",
+    });
+    const transactionId = "txn_01ARZ3NDEKTSV4RRFFQ69G5FZZ";
+    let n = 0;
+    const record = (type: string, payload: unknown, at: string) =>
+      createConversationDistillJobEventRecord({
+        eventId: `evt_01ARZ3NDEKTSV4RRFFQ69G5F${String((n += 1)).padStart(2, "0")}`,
+        payload,
+        recordedAt: at,
+        transactionId,
+        type: type as ConversationDistillJobEventType,
+      });
+    await store.runLockedMutation(() => ({
+      transaction: {
+        appendRecords: [
+          record(
+            "ConversationDistillJobLeased",
+            {
+              job_id: jobId,
+              lease_expires_at: "2026-11-20T01:00:00.000Z",
+              lease_generation: 1,
+              lease_token_hash: `sha256:${"b".repeat(64)}`,
+            },
+            "2026-11-20T00:00:01.000Z",
+          ),
+          record(
+            "ConversationDistillJobFailed",
+            {
+              failure_kind: "model",
+              job_id: jobId,
+              last_error: "model unavailable",
+              lease_generation: 1,
+              next_retry_at: null,
+            },
+            "2026-11-20T00:00:02.000Z",
+          ),
+        ].map((entry) => ({
+          record: entry,
+          targetPath: "events/conversation_distillation.jsonl",
+        })),
+        createdAt: "2026-11-20T00:00:02.000Z",
+        fileWrites: [],
+        transactionId,
+      },
+      value: undefined,
+    }));
+
+    const again = await distill();
+
+    expect(again.jobs).toEqual([
+      expect.objectContaining({
+        action: "retry",
+        job_id: jobId,
+        reason: "unfinished_end",
+      }),
+    ]);
+    const jobs = await jobsIn(storeRoot);
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({ job_id: jobId, state: "pending" });
+  });
+});
