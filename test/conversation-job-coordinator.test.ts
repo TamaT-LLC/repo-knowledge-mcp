@@ -545,6 +545,24 @@ describe("ConversationAdminService distill and job counts", () => {
     ).rejects.toMatchObject({ code: "CLI_ARGUMENT_INVALID" });
   });
 
+  it("refuses a --repo name two registered repositories answer to", async () => {
+    await register(APP);
+    await new RepositoryRegistry(root).register({
+      aliases: ["octo/app"],
+      currentName: "octo/renamed",
+      repoId: "R_other",
+    });
+    const admin = await service({ enabled: true, schemaVersion: 1 });
+    await expect(
+      admin.distill({
+        limit: 20,
+        plan: true,
+        repo: "octo/app",
+        scope: "repository",
+      }),
+    ).rejects.toThrow(/more than one registered repository/u);
+  });
+
   it("takes refused repositories from config.json repoPolicies", async () => {
     await register(APP);
     await save([draft(), draft()]);

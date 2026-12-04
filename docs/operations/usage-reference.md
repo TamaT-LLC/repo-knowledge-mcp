@@ -757,7 +757,7 @@ MCP client から取り込む場合は `serve --allow-conversation-ingest` で�
 - `unresolved`、`unregistered`、後から `excludeProjects` に加えたプロジェクトの発言、`config.json` の `repoPolicies` で `allowCloudTransmission: false` にしたリポジトリの発言は、job の入力に入れません。
 - 擬似セッション（セッション ID のない history）の発言は、同じプロジェクトの実セッションの発言と 10 分以内なら数えません。
 - 入力、マスクと検出器の版、設定から distillation key を求め、同じ key の job は作り直しません。前回の job が失敗していて再試行の上限に達していなければ、その job を再試行に戻します。
-- `--plan` は何も書き込まずに計画だけを出力します。`--limit` を超えた分は `deferred` に数え、次回に回します。
+- `--plan` は何も書き込まずに計画だけを出力します。`--limit` を超えた分と、`--store` や `--repo` の対象外のストアに作る分は `deferred` に数え、次回に回します。
 - 出力はクラスタ ID、job ID、件数だけの JSON で、発言本文、セッション ID、パスは出力しません。job のレコードはストアの `events/conversation_distillation.jsonl` に保存し、セッションとプロジェクトはローカルの鍵による HMAC だけを持ちます。
 
 ### 多めにマスクされるもの

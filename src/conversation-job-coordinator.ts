@@ -18,6 +18,7 @@ import {
   type ConversationDistillJobEventType,
 } from "./conversation-job-state.js";
 import {
+  isUnfinished,
   planCluster,
   type ClusterPlan,
   type ExclusionReason,
@@ -509,14 +510,6 @@ function inScope(storeId: string, request: DistillConversationsRequest) {
   if (request.scope === "global") return storeId === GLOBAL_STORE_ID;
   if (request.scope === "repository") return storeId !== GLOBAL_STORE_ID;
   return true;
-}
-
-function isUnfinished(job: ConversationDistillJob): boolean {
-  return (
-    job.state === "pending" ||
-    job.state === "processing" ||
-    job.state === "awaiting_finalize"
-  );
 }
 
 function transaction(

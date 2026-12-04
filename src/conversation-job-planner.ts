@@ -299,7 +299,8 @@ export function conversationDistillationKey(
   };
 }
 
-function isUnfinished(job: ConversationDistillJob): boolean {
+/** Pending, leased, or awaiting finalize: the job may still run. */
+export function isUnfinished(job: ConversationDistillJob): boolean {
   return (
     job.state === "pending" ||
     job.state === "processing" ||
