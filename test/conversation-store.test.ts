@@ -92,6 +92,14 @@ function projectAt(rawPath: string, name: string | null = null) {
   };
 }
 
+/** A synthetic episodes.jsonl line in the PR4a format. */
+const EPISODE_LINE = `${JSON.stringify({
+  type: "episode",
+  episode_id: `ep_${"0".repeat(32)}`,
+  cluster_id: `cl_${"0".repeat(32)}`,
+  utterance_ids: [`utt_${"0".repeat(32)}`],
+})}\n`;
+
 class Crash extends Error {}
 
 /** A store that throws once at `point`, like a process killed there. */
@@ -1337,6 +1345,7 @@ describe("purge", () => {
     ).rejects.toBeInstanceOf(Crash);
     const followUp = {
       failJobsFor: vi.fn(async () => undefined),
+      failJobsNotFromKey: vi.fn(async () => undefined),
       withdrawEvidenceFor: vi.fn(async () => undefined),
       withdrawEvidenceNotFromKey: vi.fn(async () => undefined),
     };
@@ -1365,6 +1374,9 @@ describe("purge", () => {
       failJobsFor: vi.fn(async () => {
         if (await lockHeld()) held.push("failJobsFor");
       }),
+      failJobsNotFromKey: vi.fn(async () => {
+        if (await lockHeld()) held.push("failJobsNotFromKey");
+      }),
       withdrawEvidenceFor: vi.fn(async () => {
         if (await lockHeld()) held.push("withdrawEvidenceFor");
       }),
@@ -1381,6 +1393,7 @@ describe("purge", () => {
       "withdrawEvidenceFor",
       "failJobsFor",
       "withdrawEvidenceNotFromKey",
+      "failJobsNotFromKey",
     ]);
     // Outside the operations the lock is free again.
     expect(await lockHeld()).toBe(false);
@@ -1671,7 +1684,9 @@ describe("purge", () => {
     "purge:ids-recorded",
     "compaction:before-rename",
     "purge:compacted",
+    // M4-AC-049: stopped before stage 5 (jobs), or after it.
     "purge:evidence-withdrawn",
+    "purge:jobs-failed",
   ];
 
   it.each(PURGE_POINTS)(
@@ -1695,6 +1710,7 @@ describe("purge", () => {
         .sort();
       const followUp = {
         failJobsFor: vi.fn(async () => undefined),
+        failJobsNotFromKey: vi.fn(async () => undefined),
         withdrawEvidenceFor: vi.fn(async () => undefined),
         withdrawEvidenceNotFromKey: vi.fn(async () => undefined),
       };
@@ -1722,6 +1738,7 @@ describe("purge", () => {
           "purge:compacted": "compacted",
           "purge:evidence-withdrawn": "evidence_withdrawn",
           "purge:filter-appended": "filter_saved",
+          "purge:jobs-failed": "jobs_failed",
           "purge:ids-recorded": "ids_recorded",
         }[point as string],
       );
@@ -1762,7 +1779,7 @@ describe("reset-key", () => {
       // checkpoints.json and route-cache.json in their PR3 format.
       await writeFile(
         join(root, "conversations", file),
-        file.endsWith(".json") ? '{"schema_version":1}\n' : "{}\n",
+        file.endsWith(".json") ? '{"schema_version":1}\n' : EPISODE_LINE,
         { mode: 0o600 },
       );
     }
@@ -1773,6 +1790,7 @@ describe("reset-key", () => {
     const oldKeyId = await seed();
     const followUp = {
       failJobsFor: vi.fn(async () => undefined),
+      failJobsNotFromKey: vi.fn(async () => undefined),
       withdrawEvidenceFor: vi.fn(async () => undefined),
       withdrawEvidenceNotFromKey: vi.fn(async () => undefined),
     };
@@ -2197,6 +2215,7 @@ describe("status", () => {
     const status = await store().status();
 
     expect(status).toEqual({
+      clusters: 0,
       data_directory: { present: false },
       key: { key_id: null, state: "missing" },
       purge: { filters: 0, in_progress: null },
