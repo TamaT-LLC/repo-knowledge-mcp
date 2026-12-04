@@ -522,12 +522,12 @@ const COMPACTION_TARGETS: readonly CompactionTarget[] = [
     },
   },
   {
-    // An episode that names a purged or expired utterance is dropped whole,
-    // so no episode outlives the text it was built from. Its surviving
-    // members are in no episode any more: the next distill-conversations
-    // joins them as new episodes, which may form a new cluster and so a new
-    // job. Once a tombstone exists this reads all of episodes.jsonl on each
-    // retention run.
+    // An episode that names a purged utterance is dropped whole, so no
+    // episode outlives the text it was built from; its surviving members
+    // are joined as new episodes by the next distill-conversations. Expiry
+    // keeps the episode, and so its cluster, while any member is left: an
+    // expired ID is only a tombstone's. Once a tombstone exists this reads
+    // all of episodes.jsonl on each retention run.
     file: FILES.episodes,
     applies: (context) =>
       context.removeIds.size > 0 || context.expiredIds.size > 0,
@@ -535,7 +535,7 @@ const COMPACTION_TARGETS: readonly CompactionTarget[] = [
       const value = parseJsonLine(line, FILES.episodes);
       if (
         !referencesAny(value, context.removeIds) &&
-        !referencesAny(value, context.expiredIds)
+        !allExpired(value, context.expiredIds)
       )
         return line;
       context.counts.removed_episodes += 1;
@@ -2538,6 +2538,16 @@ function parseJsonLine(line: string, file: string): unknown {
   } catch {
     throw corrupt(file);
   }
+}
+
+/** An episode every member of which has expired. */
+function allExpired(value: unknown, expiredIds: ReadonlySet<string>): boolean {
+  const ids = (value as { utterance_ids?: unknown } | null)?.utterance_ids;
+  return (
+    Array.isArray(ids) &&
+    ids.length > 0 &&
+    ids.every((id) => typeof id === "string" && expiredIds.has(id))
+  );
 }
 
 function referencesAny(value: unknown, ids: ReadonlySet<string>): boolean {

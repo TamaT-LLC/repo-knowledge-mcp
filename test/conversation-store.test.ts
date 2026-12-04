@@ -1671,6 +1671,27 @@ describe("purge", () => {
     expect(await readFile(episodes, "utf8")).not.toContain(old!.utterance_id);
   });
 
+  it("keeps an episode while any of its members is left after expiry", async () => {
+    await store().saveUtterances(
+      [draft({ timestamp: "2026-01-01T00:00:00.000Z" }), draft()],
+      config(),
+    );
+    const [old, recent] = await utterances();
+    const episodes = join(root, "conversations", "episodes.jsonl");
+    const line = `${JSON.stringify({ utterance_ids: [old!.utterance_id, recent!.utterance_id] })}\n`;
+    await writeFile(episodes, line, { mode: 0o600 });
+
+    await expect(
+      store().applyRetention(config({ retentionDays: 30 })),
+    ).resolves.toMatchObject({ expired: 1, removed_episodes: 0 });
+    expect(await readFile(episodes, "utf8")).toBe(line);
+    // A purge of the tombstone still drops the episode that names it.
+    await expect(
+      store().purge({ before: "2026-02-01T00:00:00.000Z" }),
+    ).resolves.toMatchObject({ removed_episodes: 1 });
+    expect(await readFile(episodes, "utf8")).toBe("");
+  });
+
   it("works before anything was ingested and refuses empty criteria", async () => {
     await expect(store().purge({ source: "codex" })).resolves.toMatchObject({
       filter_added: true,

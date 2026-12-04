@@ -337,11 +337,25 @@ function isAbandoned(job: ConversationDistillJob): boolean {
 }
 
 /**
- * The existing retry limit: the one JSON-validation retry is used up. Other
- * failures carry no count limit in the job state, so they may be retried.
+ * Leases a failed job may have had before it is no longer re-pended with the
+ * same key: the first run and two retries. Every lease counts, an expired
+ * one included.
+ */
+export const MAX_CONVERSATION_JOB_ATTEMPTS = 3;
+
+/**
+ * The job's retries are used up: the one JSON-validation retry, or
+ * {@link MAX_CONVERSATION_JOB_ATTEMPTS} leases for any other failure. A job
+ * ended by purge or reset-key keeps its lease count but is never exhausted:
+ * it is rebuilt as an unfinished end.
  */
 function retriesExhausted(job: ConversationDistillJob): boolean {
-  return job.state === "failed" && job.validation_failures > 1;
+  return (
+    job.state === "failed" &&
+    !isAbandoned(job) &&
+    (job.validation_failures > 1 ||
+      job.attempts >= MAX_CONVERSATION_JOB_ATTEMPTS)
+  );
 }
 
 function isModelSkip(job: ConversationDistillJob): boolean {

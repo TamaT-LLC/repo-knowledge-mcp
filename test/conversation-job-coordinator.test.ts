@@ -383,6 +383,33 @@ describe("ending jobs whose inputs are removed", () => {
     });
   });
 
+  it("keeps the members left after expiry in their episode and cluster", async () => {
+    await register(APP);
+    // One episode across the retention cutoff (NOW - 30 days), and two
+    // more sessions so the cluster meets the threshold without it.
+    await save([
+      draft({ session_id: "a", timestamp: "2026-10-20T23:58:00.000Z" }),
+      draft({ session_id: "a", timestamp: "2026-10-21T00:03:00.000Z" }),
+      draft({ session_id: "b" }),
+      draft({ session_id: "c" }),
+    ]);
+    const { distill, conversations } = setup();
+    const first = await distill();
+    expect(first.jobs).toHaveLength(1);
+
+    const retention = await conversations.applyRetention(
+      config({ retentionDays: 30 }),
+    );
+    expect(retention).toMatchObject({ expired: 1, removed_episodes: 0 });
+
+    await expect(distill({ plan: true })).resolves.toMatchObject({
+      clusters: 1,
+      held: { in_progress: 1 },
+      jobs: [],
+      new_episodes: 0,
+    });
+  });
+
   it("reset-key stage 3 fails every unfinished job of the old key", async () => {
     await register(APP);
     await save([draft(), draft(), draft({ project: SCRATCH })]);
