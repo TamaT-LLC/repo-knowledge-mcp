@@ -107,28 +107,59 @@ export interface SessionHookResult {
 }
 
 /**
+ * Keeps the generated rules skill current; implemented by the skill service.
+ * Only its result shape matters here, so this module does not depend on it.
+ */
+export interface SessionSkillRefresher {
+  readonly skillName: string;
+  refresh(): Promise<{
+    readonly agents?: readonly SessionHookAgent[];
+    readonly state: string;
+  }>;
+}
+
+/**
  * Reads the personal store's active rules for one session start. It never
  * throws: a hook that fails would only add noise to the session, so a read
  * failure leaves the context unchanged and is reported on stderr.
+ *
+ * With an installed rules skill, the hook first brings it up to date and
+ * then adds only rules without a scope; scoped rules stay in the skill and
+ * are read when the agent changes a matching file.
  */
 export async function runSessionStartHook(
   agent: SessionHookAgent,
   exporter: RuleExporter,
+  skill?: SessionSkillRefresher,
 ): Promise<SessionHookResult> {
+  let skillName: string | undefined;
+  let skillDiagnostic: string | undefined;
+  if (skill !== undefined) {
+    try {
+      const refreshed = await skill.refresh();
+      if (refreshed.agents?.includes(agent) === true)
+        skillName = skill.skillName;
+    } catch (error) {
+      skillDiagnostic = `repo-knowledge hook: ${errorCode(error)}; the rules skill was not updated`;
+    }
+  }
   try {
     const rules = await exporter.collect({ origin: "all", store: "global" });
-    const text = renderSessionRules(rules);
+    const text = renderSessionRules(rules, skillName);
     return {
+      ...(skillDiagnostic === undefined ? {} : { diagnostic: skillDiagnostic }),
       stdout: text === undefined ? "" : formatSessionHookOutput(agent, text),
     };
   } catch (error) {
-    const code =
-      typeof (error as { code?: unknown }).code === "string"
-        ? (error as { code: string }).code
-        : "SESSION_HOOK_FAILED";
     return {
-      diagnostic: `repo-knowledge hook: ${code}; no personal rules were added to this session`,
+      diagnostic: `repo-knowledge hook: ${errorCode(error)}; no personal rules were added to this session`,
       stdout: "",
     };
   }
+}
+
+function errorCode(error: unknown): string {
+  return typeof (error as { code?: unknown } | null)?.code === "string"
+    ? (error as { code: string }).code
+    : "SESSION_HOOK_FAILED";
 }

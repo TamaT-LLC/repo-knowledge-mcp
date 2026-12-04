@@ -290,6 +290,19 @@ function renderRuleItems(rules: readonly ExportedRule[]): RenderedRuleItems {
   return { hook, neutralized, prose };
 }
 
+/** Rule list items for a generated skill: prose rules first, then hook-recommended ones. */
+export function renderRuleItemLines(rules: readonly ExportedRule[]): string[] {
+  const { hook, prose } = renderRuleItems(rules);
+  return [...prose, ...hook.map((item) => `${item}（hook での強制を推奨）`)];
+}
+
+/** A scope as inert code spans, e.g. for a skill's reference index. */
+export function renderScopeSpans(scope: readonly string[]): string {
+  return scope
+    .map((entry) => codeSpan(neutralizeExportedText(entry).value))
+    .join(", ");
+}
+
 /**
  * Renders the personal rules a session-start hook adds to the agent's context.
  * The text has no paste markers because nothing is pasted, and the hook
@@ -298,12 +311,25 @@ function renderRuleItems(rules: readonly ExportedRule[]): RenderedRuleItems {
  */
 export function renderSessionRules(
   rules: readonly ExportedRule[],
+  scopedRulesSkill?: string,
 ): string | undefined {
-  if (rules.length === 0) return undefined;
-  const { hook, prose } = renderRuleItems(rules);
+  const inline =
+    scopedRulesSkill === undefined
+      ? rules
+      : rules.filter((rule) => rule.scope.length === 0);
+  const deferred = rules.length - inline.length;
+  if (inline.length === 0 && deferred === 0) return undefined;
+  const { hook, prose } = renderRuleItems(inline);
   const lines = [RULE_EXPORT_HEADING, "", SESSION_RULES_INTRO];
   if (prose.length > 0) lines.push("", ...prose);
   if (hook.length > 0) lines.push("", SESSION_RULES_HOOK_NOTE, "", ...hook);
+  if (deferred > 0) {
+    // Scoped rules only matter for matching files; the skill loads them on demand.
+    lines.push(
+      "",
+      `適用範囲つきのルール（${String(deferred)} 件）は \`${scopedRulesSkill}\` スキルにあります。適用範囲に合うファイルを変更する前に読んでください。`,
+    );
+  }
   return `${lines.join("\n")}\n`;
 }
 

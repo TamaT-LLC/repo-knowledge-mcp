@@ -109,6 +109,8 @@ function parseNamedCommand(
       return parseConversations(args);
     case "hook":
       return parseHook(args);
+    case "skill":
+      return parseSkill(args);
     default:
       throw usage(`unknown command ${name}`);
   }
@@ -211,6 +213,32 @@ function parseMaxPullRequests(value: string): number {
     );
   }
   return maxPullRequests;
+}
+
+function parseSkill(args: readonly string[]): ParsedCliCommand {
+  const action = args[0];
+  if (action === "status" || action === "uninstall") {
+    const parsed = parseOptions(args.slice(1), {});
+    assertPositionalCount(parsed, 0, 0, `skill ${action}`);
+    return { kind: action === "status" ? "skill-status" : "skill-uninstall" };
+  }
+  if (action !== "install") {
+    throw usage("skill requires install, uninstall, or status");
+  }
+  const parsed = parseOptions(args.slice(1), { repeated: ["agent"] });
+  assertPositionalCount(parsed, 0, 0, "skill install");
+  const named = parsed.repeated.get("agent") ?? [];
+  const agents =
+    named.length === 0
+      ? SessionHookAgentSchema.options
+      : [
+          ...new Set(
+            named.map((agent) =>
+              parseSchema(SessionHookAgentSchema, agent, "agent"),
+            ),
+          ),
+        ];
+  return { agents, kind: "skill-install" };
 }
 
 function parseHook(args: readonly string[]): ParsedCliCommand {
