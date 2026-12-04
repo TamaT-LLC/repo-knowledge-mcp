@@ -117,10 +117,11 @@ interface ProjectionMetaRow {
 }
 
 /** Bump whenever derived table shapes change so stale files rebuild cleanly. */
-export const PROJECTION_SCHEMA_VERSION = "3";
+export const PROJECTION_SCHEMA_VERSION = "4";
 
 const PROJECTION_TABLES = [
   "canonical_records",
+  "conversation_jobs",
   "distill_jobs",
   "evidence",
   "knowledge",
@@ -548,6 +549,23 @@ function prepareProjectionSchema(database: Database.Database): void {
       payload_json TEXT NOT NULL,
       UNIQUE (repo_id, thread_id, distillation_key)
     );
+    CREATE TABLE IF NOT EXISTS conversation_jobs (
+      job_id TEXT PRIMARY KEY,
+      store_id TEXT NOT NULL,
+      cluster_id TEXT NOT NULL,
+      distillation_key TEXT NOT NULL,
+      state TEXT NOT NULL,
+      attempts INTEGER NOT NULL,
+      lease_generation INTEGER NOT NULL,
+      lease_token_hash TEXT,
+      lease_expires_at TEXT,
+      skip_reason TEXT,
+      last_error TEXT,
+      next_retry_at TEXT,
+      updated_at TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      UNIQUE (store_id, cluster_id, distillation_key)
+    );
     CREATE TABLE IF NOT EXISTS knowledge (
       id TEXT PRIMARY KEY,
       path TEXT NOT NULL UNIQUE,
@@ -725,6 +743,7 @@ function replaceExistingProjection(database: Database.Database): void {
     DELETE FROM review_comments;
     DELETE FROM thread_removals;
     DELETE FROM distill_jobs;
+    DELETE FROM conversation_jobs;
     DELETE FROM knowledge;
     DELETE FROM evidence;
     DELETE FROM revision_proposals;
@@ -821,6 +840,7 @@ function replaceDomainProjection(
   writeReviewComments(database, domain.comments);
   writeThreadRemovals(database, domain.threadRemovals);
   writeDistillJobs(database, domain.distillJobs);
+  writeConversationJobs(database, domain.conversationJobs);
   writeProjectedKnowledge(database, knowledge);
   writeEvidence(database, domain.evidence);
   writeRevisionProposals(database, domain.revisionProposals);
@@ -983,6 +1003,37 @@ function writeDistillJobs(
       value.job_id,
       value.repo_id,
       value.thread_id,
+      value.distillation_key,
+      value.state,
+      value.attempts,
+      value.lease_generation,
+      value.lease_token_hash ?? null,
+      value.lease_expires_at ?? null,
+      value.skip_reason ?? null,
+      value.last_error ?? null,
+      value.next_retry_at ?? null,
+      value.updated_at,
+      JSON.stringify(value),
+    );
+  }
+}
+
+function writeConversationJobs(
+  database: Database.Database,
+  values: DomainProjectionSnapshot["conversationJobs"],
+): void {
+  const insert = database.prepare(`
+    INSERT INTO conversation_jobs (
+      job_id, store_id, cluster_id, distillation_key, state, attempts,
+      lease_generation, lease_token_hash, lease_expires_at, skip_reason,
+      last_error, next_retry_at, updated_at, payload_json
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  for (const value of values) {
+    insert.run(
+      value.job_id,
+      value.store_id,
+      value.cluster_id,
       value.distillation_key,
       value.state,
       value.attempts,
@@ -1229,6 +1280,10 @@ function readDomainProjection(
     comments: readPayloads(
       database,
       "SELECT payload_json FROM review_comments ORDER BY comment_id",
+    ),
+    conversationJobs: readPayloads(
+      database,
+      "SELECT payload_json FROM conversation_jobs ORDER BY job_id",
     ),
     distillJobs: readPayloads(
       database,
