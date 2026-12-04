@@ -279,15 +279,20 @@ export class ConversationAdminService implements ConversationAdminOperations {
     let repoId: string | undefined;
     if (command.repo !== undefined) {
       const name = command.repo.toLowerCase();
-      const match = (await this.#repositories()).find((repository) =>
+      // Like the registry's own lookup: a current name or an alias, and a
+      // name two repositories answer to is refused, not guessed.
+      const matches = (await this.#repositories()).filter((repository) =>
         [repository.currentName, ...repository.aliases].some(
           (candidate) => candidate.toLowerCase() === name,
         ),
       );
-      if (match === undefined) {
+      const [match] = matches;
+      if (match === undefined || matches.length > 1) {
         throw new RepoKnowledgeCliError(
           "CLI_ARGUMENT_INVALID",
-          `${command.repo} is not registered; run repo-knowledge setup ${command.repo}`,
+          match === undefined
+            ? `${command.repo} is not registered; run repo-knowledge setup ${command.repo}`
+            : `${command.repo} names more than one registered repository; remove the stale registration or alias`,
         );
       }
       repoId = match.repoId;
