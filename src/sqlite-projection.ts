@@ -1,21 +1,16 @@
-import { chmodSync, lstatSync, type Dirent } from "node:fs";
+import { chmodSync, type Dirent, lstatSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import Database from "better-sqlite3";
+import { compareCodeUnits, sha256Jcs } from "./canonical.js";
+import { findCanonicalJsonlPaths } from "./canonical-files.js";
 import {
-  GLOBAL_STORE_ID,
-  latestAlwaysReturn,
-  type AlwaysReturnChange,
-} from "./global-always-return.js";
-
-import {
+  type CanonicalJsonlRecord,
   canonicalJsonlLineSha256,
   parseCanonicalJsonlLine,
-  type CanonicalJsonlRecord,
 } from "./canonical-jsonl.js";
-import { findCanonicalJsonlPaths } from "./canonical-files.js";
-import { compareCodeUnits, sha256Jcs } from "./canonical.js";
+import type { JobLifecycle } from "./distill-job-state.js";
 import {
   buildDomainProjectionSnapshot,
   type DomainProjectionSnapshot,
@@ -28,21 +23,26 @@ import {
   SeveritySchema,
 } from "./domain-schemas.js";
 import {
+  type AlwaysReturnChange,
+  GLOBAL_STORE_ID,
+  latestAlwaysReturn,
+} from "./global-always-return.js";
+import {
+  computeByteSha256,
+  type KnowledgeDocument,
+  KnowledgeStoreInvalidError,
+  parseKnowledgeDocument,
+} from "./knowledge-document.js";
+import {
   computeKnowledgeSearchScore,
-  KnowledgeSearchError,
-  normalizeKnowledgeSearchQuery,
-  validateKnowledgeSearchCandidateLimit,
   type ExhaustiveKnowledgeSearchRequest,
+  KnowledgeSearchError,
   type KnowledgeSearchHit,
   type KnowledgeSearchRequest,
   type KnowledgeSearchResult,
+  normalizeKnowledgeSearchQuery,
+  validateKnowledgeSearchCandidateLimit,
 } from "./knowledge-search.js";
-import {
-  computeByteSha256,
-  KnowledgeStoreInvalidError,
-  parseKnowledgeDocument,
-  type KnowledgeDocument,
-} from "./knowledge-document.js";
 
 export interface ProjectedCanonicalRecord {
   readonly lineSha256: string;
@@ -839,8 +839,20 @@ function replaceDomainProjection(
   writeReviewThreads(database, domain.threads);
   writeReviewComments(database, domain.comments);
   writeThreadRemovals(database, domain.threadRemovals);
-  writeDistillJobs(database, domain.distillJobs);
-  writeConversationJobs(database, domain.conversationJobs);
+  writeJobs(
+    database,
+    "distill_jobs",
+    ["repo_id", "thread_id"],
+    domain.distillJobs,
+    (job) => [job.repo_id, job.thread_id],
+  );
+  writeJobs(
+    database,
+    "conversation_jobs",
+    ["store_id", "cluster_id"],
+    domain.conversationJobs,
+    (job) => [job.store_id, job.cluster_id],
+  );
   writeProjectedKnowledge(database, knowledge);
   writeEvidence(database, domain.evidence);
   writeRevisionProposals(database, domain.revisionProposals);
@@ -987,13 +999,21 @@ function writeThreadRemovals(
   }
 }
 
-function writeDistillJobs(
+/**
+ * One row per job: the subject's two identity columns, then the shared
+ * lifecycle columns. `distill_jobs` and `conversation_jobs` differ only in
+ * the subject columns.
+ */
+function writeJobs<T extends JobLifecycle>(
   database: Database.Database,
-  values: DomainProjectionSnapshot["distillJobs"],
+  table: "conversation_jobs" | "distill_jobs",
+  subjectColumns: readonly [string, string],
+  values: readonly T[],
+  subject: (value: T) => readonly [string, string],
 ): void {
   const insert = database.prepare(`
-    INSERT INTO distill_jobs (
-      job_id, repo_id, thread_id, distillation_key, state, attempts,
+    INSERT INTO ${table} (
+      job_id, ${subjectColumns.join(", ")}, distillation_key, state, attempts,
       lease_generation, lease_token_hash, lease_expires_at, skip_reason,
       last_error, next_retry_at, updated_at, payload_json
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1001,39 +1021,7 @@ function writeDistillJobs(
   for (const value of values) {
     insert.run(
       value.job_id,
-      value.repo_id,
-      value.thread_id,
-      value.distillation_key,
-      value.state,
-      value.attempts,
-      value.lease_generation,
-      value.lease_token_hash ?? null,
-      value.lease_expires_at ?? null,
-      value.skip_reason ?? null,
-      value.last_error ?? null,
-      value.next_retry_at ?? null,
-      value.updated_at,
-      JSON.stringify(value),
-    );
-  }
-}
-
-function writeConversationJobs(
-  database: Database.Database,
-  values: DomainProjectionSnapshot["conversationJobs"],
-): void {
-  const insert = database.prepare(`
-    INSERT INTO conversation_jobs (
-      job_id, store_id, cluster_id, distillation_key, state, attempts,
-      lease_generation, lease_token_hash, lease_expires_at, skip_reason,
-      last_error, next_retry_at, updated_at, payload_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  for (const value of values) {
-    insert.run(
-      value.job_id,
-      value.store_id,
-      value.cluster_id,
+      ...subject(value),
       value.distillation_key,
       value.state,
       value.attempts,

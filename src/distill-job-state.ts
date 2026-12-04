@@ -3,6 +3,7 @@ import { z } from "zod";
 import { compareCodeUnits } from "./canonical.js";
 import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import {
+  type DistillJob,
   DistillJobSchema,
   DistillJobStateSchema,
   EventIdSchema,
@@ -13,7 +14,6 @@ import {
   Sha256DigestSchema,
   SkipReasonSchema,
   TransactionIdSchema,
-  type DistillJob,
 } from "./domain-schemas.js";
 
 export const DISTILLATION_JOB_CREATED = "DistillationJobCreated";
@@ -52,20 +52,20 @@ const CreatedPayloadSchema = z.strictObject({
   thread_id: NonEmptyStringSchema,
 });
 
-export const LeasedPayloadSchema = z.strictObject({
+const LeasedPayloadSchema = z.strictObject({
   job_id: JobIdSchema,
   lease_expires_at: IsoDateTimeSchema,
   lease_generation: z.number().int().positive(),
   lease_token_hash: Sha256DigestSchema,
 });
 
-export const LeaseRenewedPayloadSchema = z.strictObject({
+const LeaseRenewedPayloadSchema = z.strictObject({
   job_id: JobIdSchema,
   lease_expires_at: IsoDateTimeSchema,
   lease_generation: z.number().int().positive(),
 });
 
-export const GenerationPayloadSchema = z.strictObject({
+const GenerationPayloadSchema = z.strictObject({
   job_id: JobIdSchema,
   lease_generation: z.number().int().positive(),
 });
@@ -76,9 +76,7 @@ const SkippedPayloadSchema = z.strictObject({
 });
 
 /** Payload shape of a subject's skipped event, given its skip reasons. */
-export function skippedPayloadSchema<T extends z.ZodType<string>>(
-  skipReason: T,
-) {
+function skippedPayloadSchema<T extends z.ZodType<string>>(skipReason: T) {
   return z.strictObject({
     ...GenerationPayloadSchema.shape,
     skip_reason: skipReason,
@@ -91,7 +89,7 @@ export const DistillationFailureKindSchema = z.enum([
   "system",
 ]);
 
-export const FailedPayloadSchema = z.strictObject({
+const FailedPayloadSchema = z.strictObject({
   ...GenerationPayloadSchema.shape,
   failure_kind: DistillationFailureKindSchema,
   last_error: NonEmptyStringSchema,
@@ -110,7 +108,7 @@ const ObsoletedPayloadSchema = z.discriminatedUnion("reason", [
   }),
 ]);
 
-export const RedistillRequestedPayloadSchema = z.strictObject({
+const RedistillRequestedPayloadSchema = z.strictObject({
   ...GenerationPayloadSchema.shape,
   distillation_key: Sha256DigestSchema,
 });

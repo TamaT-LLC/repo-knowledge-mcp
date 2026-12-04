@@ -48,11 +48,11 @@ export const PROJECTS = {
   },
 } as const satisfies Record<string, UtteranceRecord["project"]>;
 
-export function hex(label: string, length = 32): string {
+function hex(label: string, length = 32): string {
   return createHash("sha256").update(label).digest("hex").slice(0, length);
 }
 
-export const BASE_TIME = Date.parse("2026-11-01T00:00:00.000Z");
+const BASE_TIME = Date.parse("2026-11-01T00:00:00.000Z");
 
 /** Minutes after {@link BASE_TIME}, as an ISO timestamp. */
 export function at(minutes: number): string {

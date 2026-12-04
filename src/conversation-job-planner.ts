@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 
 import { compareCodeUnits, sha256Jcs } from "./canonical.js";
 import type { ConversationDistillationConfig } from "./conversation-config.js";
-import type { ConversationDistillJob } from "./conversation-job-state.js";
+import {
+  type ConversationDistillJob,
+  isUnfinished,
+} from "./conversation-job-state.js";
 import type { ConversationKey } from "./conversation-key.js";
 import {
   matchesExcludedProject,
@@ -12,18 +15,18 @@ import {
 import { GLOBAL_STORE_ID } from "./global-always-return.js";
 
 /** A pseudo-session utterance this close (inclusive) to a real one is not counted. */
-export const PSEUDO_SESSION_OVERLAP_MS = 10 * 60 * 1_000;
+const PSEUDO_SESSION_OVERLAP_MS = 10 * 60 * 1_000;
 
 /**
  * Placeholders until PR4b adds `prompts/distill-conversation.md` and the
  * output schema: they are part of the key now so that the key's shape does
  * not change, and their values change (with every key) when PR4b lands.
  */
-export const CONVERSATION_PROMPT_DIGEST = sha256Jcs({
+const CONVERSATION_PROMPT_DIGEST = sha256Jcs({
   prompt: "repo-knowledge/distill-conversation",
   status: "unreleased",
 });
-export const CONVERSATION_OUTPUT_SCHEMA_DIGEST = sha256Jcs({
+const CONVERSATION_OUTPUT_SCHEMA_DIGEST = sha256Jcs({
   schema: "repo-knowledge/distill-conversation-output",
   status: "unreleased",
 });
@@ -130,7 +133,7 @@ function cachedPrefixHmac(key: ConversationKey, prefix: string): string {
 }
 
 /** Why an utterance may not go into a job yet, or `null` when it may. */
-export function exclusionReason(
+function exclusionReason(
   record: UtteranceRecord,
   context: Pick<PlanContext, "config" | "isDenied" | "isRegistered" | "key">,
 ): ExclusionReason | null {
@@ -212,7 +215,7 @@ function hasStrongSession(members: readonly CountedMember[]): boolean {
 }
 
 /** The threshold table (design: 閾値), for the store the members go to. */
-export function meetsThreshold(
+function meetsThreshold(
   members: readonly CountedMember[],
   allMembers: readonly UtteranceRecord[],
   storeId: string,
@@ -249,7 +252,7 @@ export function decideStore(members: readonly UtteranceRecord[]): string {
 }
 
 /** Settings that change what a job is asked; part of every key. */
-export function conversationPolicyDigest(
+function conversationPolicyDigest(
   config: ConversationDistillationConfig,
 ): string {
   return sha256Jcs({
@@ -316,17 +319,8 @@ export function conversationDistillationKey(
   };
 }
 
-/** Pending, leased, or awaiting finalize: the job may still run. */
-export function isUnfinished(job: ConversationDistillJob): boolean {
-  return (
-    job.state === "pending" ||
-    job.state === "processing" ||
-    job.state === "awaiting_finalize"
-  );
-}
-
 /** Ended by purge or reset-key; never re-pended with the same key. */
-export function isAbandoned(job: ConversationDistillJob): boolean {
+function isAbandoned(job: ConversationDistillJob): boolean {
   return (
     job.state === "failed" &&
     job.last_error != null &&
@@ -338,7 +332,7 @@ export function isAbandoned(job: ConversationDistillJob): boolean {
  * The existing retry limit: the one JSON-validation retry is used up. Other
  * failures carry no count limit in the job state, so they may be retried.
  */
-export function retriesExhausted(job: ConversationDistillJob): boolean {
+function retriesExhausted(job: ConversationDistillJob): boolean {
   return job.state === "failed" && job.validation_failures > 1;
 }
 

@@ -3,15 +3,15 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 
 import { compareCodeUnits } from "./canonical.js";
+import { ClusterIdSchema } from "./conversation-job-state.js";
 import {
-  UtteranceIdSchema,
   type ConversationDataRecord,
+  UtteranceIdSchema,
   type UtteranceRecord,
 } from "./conversation-records.js";
-import { ClusterIdSchema } from "./conversation-job-state.js";
 
 /** Candidates in one session this close (inclusive) form one episode. */
-export const EPISODE_GAP_MS = 10 * 60 * 1_000;
+const EPISODE_GAP_MS = 10 * 60 * 1_000;
 /** Jaccard similarity (inclusive) at which two episodes share a cluster. */
 export const SIMILARITY_THRESHOLD = 0.35;
 
@@ -24,7 +24,7 @@ const EpisodeIdSchema = z
  * file is a union on `type` so that PR5 can add `ClusterMerged` records
  * (design: 閾値未満のクラスタの統合) beside these without a new file.
  */
-export const EpisodeRecordSchema = z.strictObject({
+const EpisodeRecordSchema = z.strictObject({
   type: z.literal("episode"),
   episode_id: EpisodeIdSchema,
   cluster_id: ClusterIdSchema,
