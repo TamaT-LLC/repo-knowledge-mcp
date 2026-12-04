@@ -502,14 +502,13 @@ const COMPACTION_TARGETS: readonly CompactionTarget[] = [
     },
   },
   {
-    // Episodes are rebuilt from utterances, so an episode that mentions any
-    // removed utterance is dropped whole. Matching every `utt_` string keeps
-    // this correct whatever shape PR4a gives the episode records.
+    // An episode that names a purged or expired utterance is dropped whole,
+    // so no episode outlives the text it was built from. Its surviving
+    // members are in no episode any more: the next distill-conversations
+    // joins them as new episodes, which may form a new cluster and so a new
+    // job. Once a tombstone exists this reads all of episodes.jsonl on each
+    // retention run.
     file: FILES.episodes,
-    // An episode built from an expired utterance goes with its text too.
-    // Once a tombstone exists this reads all of episodes.jsonl on each
-    // retention run; nothing writes that file before PR4a, which must keep
-    // the episodes it writes small or record which tombstones it has seen.
     applies: (context) =>
       context.removeIds.size > 0 || context.expiredIds.size > 0,
     rewrite(line, context) {
