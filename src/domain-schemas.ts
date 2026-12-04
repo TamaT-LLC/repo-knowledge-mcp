@@ -491,13 +491,26 @@ export function checkDistillJobLifecycle(
   }
 }
 
+/** Lifecycle and subject fields together, in code-unit order of the name. */
+export function distillJobShape<T extends z.core.$ZodShape>(
+  subject: T,
+): typeof DistillJobLifecycleShape & T {
+  const merged: z.core.$ZodShape = { ...DistillJobLifecycleShape, ...subject };
+  return Object.fromEntries(
+    Object.keys(merged)
+      .sort()
+      .map((key) => [key, merged[key]]),
+  ) as typeof DistillJobLifecycleShape & T;
+}
+
 export const DistillJobSchema = z
-  .strictObject({
-    ...DistillJobLifecycleShape,
-    repo_id: RepositoryIdSchema,
-    skip_reason: DistillJobSkipReasonSchema.nullable().optional(),
-    thread_id: NonEmptyStringSchema,
-  })
+  .strictObject(
+    distillJobShape({
+      repo_id: RepositoryIdSchema,
+      skip_reason: DistillJobSkipReasonSchema.nullable().optional(),
+      thread_id: NonEmptyStringSchema,
+    }),
+  )
   .check(checkDistillJobLifecycle);
 
 export const EvidenceStatusSchema = z.enum([
