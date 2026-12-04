@@ -34,6 +34,8 @@ jobs:
           registry-url: https://registry.npmjs.org
       - name: Install release npm version
         run: npm install --global "npm@${REGISTRY_SMOKE_NPM_VERSION}"
+      - name: Install the smoke client without lifecycle scripts
+        run: npm ci --ignore-scripts
       - name: Smoke exact version from npm registry
         env:
           REGISTRY_SMOKE_VERSION: ${{ inputs.version }}
