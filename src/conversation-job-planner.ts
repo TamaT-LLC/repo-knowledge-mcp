@@ -112,6 +112,23 @@ export function projectKeyOf(record: UtteranceRecord): string {
     .slice(0, 32)}`;
 }
 
+/** Prefix HMACs by key: an entry is matched against every member. */
+const PREFIX_HMACS = new WeakMap<ConversationKey, Map<string, string>>();
+
+function cachedPrefixHmac(key: ConversationKey, prefix: string): string {
+  let cache = PREFIX_HMACS.get(key);
+  if (cache === undefined) {
+    cache = new Map();
+    PREFIX_HMACS.set(key, cache);
+  }
+  let value = cache.get(prefix);
+  if (value === undefined) {
+    value = key.pathPrefixHmac(prefix);
+    cache.set(prefix, value);
+  }
+  return value;
+}
+
 /** Why an utterance may not go into a job yet, or `null` when it may. */
 export function exclusionReason(
   record: UtteranceRecord,
@@ -123,7 +140,7 @@ export function exclusionReason(
   // Ingest drops what the list names; this catches entries added later
   // (design: 保存済みの発言への照合), paths through the current key's HMACs.
   const target = storedMatchTarget(record, (prefix) =>
-    context.key.pathPrefixHmac(prefix),
+    cachedPrefixHmac(context.key, prefix),
   );
   if (
     context.config.excludeProjects.some((entry) =>
@@ -368,9 +385,12 @@ export function planCluster(
   const sessionKeys = [
     ...new Set(counted.map((member) => member.session)),
   ].sort(compareCodeUnits);
-  const projectKeys = [...new Set(included.map(projectKeyOf))].sort(
-    compareCodeUnits,
-  );
+  // From the counted members, like the sessions: a pseudo-session copy left
+  // out of the count has a real copy of the same project, so the set is
+  // the same, and both keys say what the thresholds counted.
+  const projectKeys = [
+    ...new Set(counted.map((member) => member.project)),
+  ].sort(compareCodeUnits);
   const jobs = context.jobs
     .filter((job) => job.cluster_id === clusterId)
     .sort((left, right) => compareCodeUnits(left.job_id, right.job_id));
@@ -408,11 +428,12 @@ export function planCluster(
   });
   if (jobs.length === 0) return create("first");
 
-  // New evidence is measured against the last job the model judged: done,
-  // or skipped for one of its own reasons. A failed or superseded job is
-  // not a baseline, or a purge or failure would block a rebuild.
+  // New evidence is measured against the last job that is waiting for it:
+  // done, skipped for one of the model's own reasons, or failed with its
+  // retries used up. A job purged, reset, superseded, or failed with
+  // retries left is not a baseline: it is rebuilt as an unfinished end.
   const baseline = jobs.filter(
-    (job) => job.state === "done" || isModelSkip(job),
+    (job) => job.state === "done" || isModelSkip(job) || retriesExhausted(job),
   );
   const last = baseline.at(-1);
   if (

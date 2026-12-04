@@ -525,6 +525,13 @@ describe("redistillation (design: 再蒸留の条件)", () => {
       "new_evidence",
     ],
     [
+      "failed after the JSON retry with no earlier done, then a new session",
+      newSession,
+      [job("failed", { validation_failures: 2 })],
+      "create",
+      "new_evidence",
+    ],
+    [
       "abandoned with the same key",
       base,
       [job("failed", { last_error: "utterances_purged" })],
