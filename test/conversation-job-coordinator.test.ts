@@ -293,7 +293,7 @@ describe("conversation job creation", () => {
     });
   });
 
-  it("refuses to plan while a purge is unfinished", async () => {
+  it("refuses to plan, even with --plan, while a purge is unfinished", async () => {
     await register(APP);
     await save([draft(), draft()]);
     const { distill } = setup();
@@ -309,6 +309,9 @@ describe("conversation job creation", () => {
       "stop",
     );
     await expect(distill()).rejects.toThrow("CONVERSATION_PURGE_PENDING");
+    await expect(distill({ plan: true })).rejects.toThrow(
+      "CONVERSATION_PURGE_PENDING",
+    );
   });
 });
 
