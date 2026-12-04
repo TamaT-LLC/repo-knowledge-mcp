@@ -1,18 +1,18 @@
 import { canonicalizeJson, compareCodeUnits } from "./canonical.js";
 import { computeTrustPolicyDigest } from "./config.js";
-import { DISTILLATION_OUTPUT_SCHEMA_DIGEST } from "./distillation-prompt.js";
 import {
-  type DistillJob,
-  type RepoKnowledgeConfig,
   RepoKnowledgeConfigSchema,
   RepositoryIdSchema,
   Sha256DigestSchema,
+  type DistillJob,
+  type RepoKnowledgeConfig,
 } from "./domain-schemas.js";
+import { DISTILLATION_OUTPUT_SCHEMA_DIGEST } from "./distillation-prompt.js";
 import { computeDistillationInputDigest } from "./github-snapshot-normalizer.js";
 import {
+  resolveHostAssistedDistillationSource,
   type CurrentHostAssistedDistillationSource,
   type ResolveHostAssistedDistillationSourceInput,
-  resolveHostAssistedDistillationSource,
 } from "./host-assisted-distillation-service.js";
 import type {
   ProviderPostIngestRequest,

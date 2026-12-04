@@ -1,11 +1,13 @@
+import { createDefaultConversationIngestService } from "./conversation-ingest-runtime.js";
+import { GlobalStore } from "./global-store.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
+
 import type { Transport } from "@modelcontextprotocol/server";
 import type { StdioServerHandle } from "@modelcontextprotocol/server/stdio";
+
 import { initializeStorage } from "./config.js";
-import { createDefaultConversationIngestService } from "./conversation-ingest-runtime.js";
 import { GhRunner, type GhRunnerLike } from "./gh-runner.js";
-import { GlobalStore } from "./global-store.js";
 import type { KnowledgeMutationServiceResolver } from "./mcp-mutation-tools.js";
 import {
   CanonicalKnowledgeReadServiceResolver,

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { IsoDateTimeSchema } from "./domain-schemas.js";
-import type { KnowledgeFrontmatter } from "./knowledge-document.js";
 import type { CanonicalProjectionSnapshot } from "./sqlite-projection.js";
+import type { KnowledgeFrontmatter } from "./knowledge-document.js";
 
 // Not compileWhenHot: compiling measured no faster.
 const hint = z.object({

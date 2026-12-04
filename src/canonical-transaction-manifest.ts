@@ -1,9 +1,10 @@
 import { open, readFile, truncate } from "node:fs/promises";
-import { canonicalizeJson } from "./canonical.js";
+
 import {
   canonicalJsonlLineSha256,
   parseCanonicalJsonlLine,
 } from "./canonical-jsonl.js";
+import { canonicalizeJson } from "./canonical.js";
 import {
   CanonicalStoreError,
   decodeUtf8,

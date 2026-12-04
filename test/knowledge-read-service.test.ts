@@ -7,24 +7,24 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import {
-  type CanonicalJsonlRecord,
   CanonicalTransactionStore,
+  KNOWLEDGE_CODE_EXAMPLE_MARKER_PREFIX,
+  KnowledgeReadError,
+  KnowledgeReadService,
+  SeveritySchema,
   createDomainId,
+  renderKnowledgeBodyWithCodeExample,
+  serializeCanonicalJsonlRecord,
+  serializeKnowledgeDocument,
+  type CanonicalJsonlRecord,
   type DistillJob,
   type GeneratedCodeExample,
-  KNOWLEDGE_CODE_EXAMPLE_MARKER_PREFIX,
   type KnowledgeCategory,
   type KnowledgeEvidence,
   type KnowledgeOutcome,
-  KnowledgeReadError,
-  KnowledgeReadService,
   type KnowledgeStatus,
-  renderKnowledgeBodyWithCodeExample,
   type Severity,
-  SeveritySchema,
   type SyncCheckpoint,
-  serializeCanonicalJsonlRecord,
-  serializeKnowledgeDocument,
 } from "../src/experimental.js";
 import { addCustomIssue } from "../src/zod-issues.js";
 

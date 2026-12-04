@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  SYNC_CURSOR_VERSION,
+  SyncCursorSchema,
   compareSyncOrder,
   isAfterSyncBoundary,
   isBeyondSyncBoundaryWindow,
@@ -8,9 +10,7 @@ import {
   parseIsoTimestampMs,
   parseSyncCursor,
   resolveSyncBoundary,
-  SYNC_CURSOR_VERSION,
   type SyncCursor,
-  SyncCursorSchema,
 } from "../src/experimental.js";
 
 const BOUNDARY_AT = "2026-08-01T12:00:00.000Z";

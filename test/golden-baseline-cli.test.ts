@@ -1,11 +1,12 @@
+import { createCommandTestRunner } from "./support/command-runner.js";
+import { runGoldenCli } from "../src/golden-command.js";
+import { runGoldenBaselineCli } from "../src/golden-baseline-command.js";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { runGoldenBaselineCli } from "../src/golden-baseline-command.js";
-import { runGoldenCli } from "../src/golden-command.js";
-import { createCommandTestRunner } from "./support/command-runner.js";
 
 const repositoryRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const CLI = join(repositoryRoot, "dist", "golden-baseline-cli.js");

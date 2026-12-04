@@ -1,6 +1,6 @@
 import {
-  type ExtractCandidate,
   ExtractCandidateSchema,
+  type ExtractCandidate,
   type ExtractStableResponse,
   type MergeDecisionRequiredStableResponse,
   type SkippedStableResponse,
@@ -12,11 +12,11 @@ import {
   type PossibleMatchSet,
 } from "./possible-match.js";
 import {
-  computeRequestSha256,
-  type ExtractRequest,
-  issueRequestBoundToken,
-  type PhaseRequest,
   RequestIntegrityError,
+  computeRequestSha256,
+  issueRequestBoundToken,
+  type ExtractRequest,
+  type PhaseRequest,
 } from "./request-integrity.js";
 
 export interface MergeDecisionRequiredRuntimeResponse

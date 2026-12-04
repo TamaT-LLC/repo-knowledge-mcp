@@ -1,7 +1,7 @@
 import { safeTerminalValue } from "./admin-plane-service.js";
 import type { RepositoryTransmissionState } from "./config.js";
-import type { ReviewInboxItem } from "./review-inbox-service.js";
 import type { GuidedSetupResult } from "./setup-service.js";
+import type { ReviewInboxItem } from "./review-inbox-service.js";
 
 export interface ReviewSessionProgress {
   readonly edited: number;

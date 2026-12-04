@@ -6,17 +6,17 @@ import { z } from "zod";
 import { compareCodeUnits, sortAndDedupeStrings } from "./canonical.js";
 import {
   GitHubNodeIdSchema,
-  type RepoKnowledgeConfig,
   RepoKnowledgeConfigSchema,
   RepositoryNameSchema,
+  type RepoKnowledgeConfig,
 } from "./domain-schemas.js";
-import type { GhRunnerLike } from "./gh-runner.js";
 import {
   ExecaGitRemoteReader,
   GitRemoteError,
-  type GitRemoteReader,
   parseGitHubRemoteUrl,
+  type GitRemoteReader,
 } from "./git-remote.js";
+import type { GhRunnerLike } from "./gh-runner.js";
 import {
   type RegisterRepositoryRequest,
   type ResolvedRepository,

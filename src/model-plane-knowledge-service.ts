@@ -1,31 +1,31 @@
 import { sortAndDedupeStrings } from "./canonical.js";
-import { REVISION_PROPOSAL_EVENT_PATH } from "./canonical-finalize-service.js";
 import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import {
   CanonicalTransactionStore,
   KnowledgeConflictError,
 } from "./canonical-transaction-store.js";
+import { REVISION_PROPOSAL_EVENT_PATH } from "./canonical-finalize-service.js";
 import {
   EventIdSchema,
-  type KnowledgeCategory,
   KnowledgeCategorySchema,
   KnowledgeIdSchema,
-  type KnowledgeRevisionPatch,
   KnowledgeRevisionPatchSchema,
-  type KnowledgeRevisionProposal,
   KnowledgeRevisionProposalSchema,
   NonEmptyStringSchema,
   RepositoryIdSchema,
   RepositoryNameSchema,
-  type Severity,
   SeveritySchema,
   TransactionIdSchema,
+  type KnowledgeCategory,
+  type KnowledgeRevisionPatch,
+  type KnowledgeRevisionProposal,
+  type Severity,
 } from "./domain-schemas.js";
 import { createDomainId } from "./ids.js";
 import {
-  type KnowledgeDocument,
   parseKnowledgeDocument,
   serializeKnowledgeDocument,
+  type KnowledgeDocument,
 } from "./knowledge-document.js";
 import type { CanonicalProjectionSnapshot } from "./sqlite-projection.js";
 

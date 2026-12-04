@@ -3,35 +3,36 @@ import {
   mkdir,
   mkdtemp,
   readFile,
-  rm,
   stat,
   symlink,
+  rm,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
 import { execa } from "execa";
-import { afterEach, describe, expect, it } from "vitest";
-import {
-  CanonicalTransactionStore,
-  deriveOutcomeEventId,
-  GetKnowledgeOutputSchema,
-  GetRulesOutputSchema,
-  KnowledgeReadService,
-  type KnowledgeStatus,
-  RecordOutcomeOutputSchema,
-  RepositoryRegistry,
-  SearchKnowledgeOutputSchema,
-  StatsOutputSchema,
-  serializeKnowledgeDocument,
-} from "../src/experimental.js";
 import { GlobalStore } from "../src/global-store.js";
 import { createDomainId } from "../src/ids.js";
+import { afterEach, describe, expect, it } from "vitest";
+
 import {
   type JsonRpcFrame as JsonRpcReply,
   runJsonRpcOverStdio,
 } from "./helpers/stdio-jsonrpc-client.js";
+import {
+  CanonicalTransactionStore,
+  KnowledgeReadService,
+  GetKnowledgeOutputSchema,
+  GetRulesOutputSchema,
+  RecordOutcomeOutputSchema,
+  RepositoryRegistry,
+  SearchKnowledgeOutputSchema,
+  StatsOutputSchema,
+  deriveOutcomeEventId,
+  serializeKnowledgeDocument,
+  type KnowledgeStatus,
+} from "../src/experimental.js";
 
 const REPOSITORY = "owner/repository";
 const REPO_ID = "R_outcome_e2e_repository";

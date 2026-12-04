@@ -6,19 +6,19 @@ import {
   sortAndDedupeStrings,
 } from "./canonical.js";
 import {
-  type DistilledCandidate,
-  type ExtractCandidate,
   ExtractCandidateSchema,
   NonEmptyStringSchema,
   RepositoryIdSchema,
+  type DistilledCandidate,
+  type ExtractCandidate,
 } from "./domain-schemas.js";
 import {
   computeKnowledgeSearchScore,
-  type ExhaustiveKnowledgeSearchRequest,
   KnowledgeSearchError,
-  type KnowledgeSearchHit,
   MAX_KNOWLEDGE_SEARCH_QUERY_CODE_POINTS,
   normalizeKnowledgeSearchQuery,
+  type ExhaustiveKnowledgeSearchRequest,
+  type KnowledgeSearchHit,
 } from "./knowledge-search.js";
 import {
   computeMatchSetDigest,

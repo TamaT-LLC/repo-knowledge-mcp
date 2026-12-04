@@ -14,9 +14,9 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   CanonicalTransactionStore,
-  initializeStorage,
   KnowledgeReadService,
   RepositoryRegistry,
+  initializeStorage,
   repositoryStorageId,
   serializeKnowledgeDocument,
 } from "../src/experimental.js";

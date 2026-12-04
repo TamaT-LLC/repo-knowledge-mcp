@@ -7,26 +7,26 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import {
+  CommentObservationSchema,
+  DomainProjectionError,
+  PullRequestObservationSchema,
+  ThreadObservationSchema,
+  captureCanonicalStateReadOnly,
+  PROJECTION_SCHEMA_VERSION,
+  SqliteCanonicalProjection,
+  createDomainId,
+  serializeCanonicalJsonlRecord,
+  serializeKnowledgeDocument,
   type CanonicalJsonlRecord,
   type CommentObservation,
-  CommentObservationSchema,
-  captureCanonicalStateReadOnly,
-  createDomainId,
   type DistillJob,
-  DomainProjectionError,
   type KnowledgeEvidence,
   type KnowledgeOutcome,
   type KnowledgeRevisionProposal,
-  PROJECTION_SCHEMA_VERSION,
   type PullRequestObservation,
-  PullRequestObservationSchema,
   type PullRequestSnapshot,
-  SqliteCanonicalProjection,
   type SubmissionReceipt,
-  serializeCanonicalJsonlRecord,
-  serializeKnowledgeDocument,
   type ThreadObservation,
-  ThreadObservationSchema,
 } from "../src/experimental.js";
 
 const NOW = "2026-08-06T00:00:00.000Z";
@@ -233,6 +233,76 @@ describe("domain SQLite projection", () => {
     }
   });
 
+  it("projects conversation jobs into conversation_jobs at schema version 4", async () => {
+    expect(PROJECTION_SCHEMA_VERSION).toBe("4");
+    const repository = await createRepository();
+    const jobId = createDomainId("job");
+    const created = {
+      cluster_id: `cl_${"1".repeat(32)}`,
+      distillation_key: HASH_A,
+      job_id: jobId,
+      key_id: "0123456789abcdef",
+      member_utterance_ids: [`utt_${"2".repeat(32)}`],
+      project_keys: ["R_conversation"],
+      session_keys: [`ses_${"3".repeat(32)}`],
+      store_id: "R_conversation",
+    };
+    await writeRecords(repository, [
+      canonicalRecord("ConversationDistillJobCreated", created),
+    ]);
+    const projection = new SqliteCanonicalProjection(repository);
+    await projection.rebuild();
+
+    // A database left by version 3 has no conversation_jobs table.
+    const database = new Database(projection.databasePath);
+    try {
+      database.exec("DROP TABLE conversation_jobs");
+      database
+        .prepare("UPDATE projection_meta SET value = '3' WHERE key = ?")
+        .run("schema_version");
+    } finally {
+      database.close();
+    }
+    const snapshot = await projection.ensureCurrent();
+    expect(snapshot.domain.conversationJobs).toEqual([
+      expect.objectContaining({ ...created, state: "pending" }),
+    ]);
+    expect(snapshot.domain.distillJobs).toEqual([]);
+
+    const reopened = new Database(projection.databasePath);
+    try {
+      expect(
+        reopened
+          .prepare(
+            "SELECT store_id, cluster_id, distillation_key, state FROM conversation_jobs",
+          )
+          .all(),
+      ).toEqual([
+        {
+          cluster_id: created.cluster_id,
+          distillation_key: HASH_A,
+          state: "pending",
+          store_id: "R_conversation",
+        },
+      ]);
+      expect(() =>
+        reopened
+          .prepare(
+            "INSERT INTO conversation_jobs (job_id, store_id, cluster_id, distillation_key, state, attempts, lease_generation, updated_at, payload_json) VALUES (?, ?, ?, ?, 'pending', 0, 0, ?, '{}')",
+          )
+          .run(
+            createDomainId("job"),
+            created.store_id,
+            created.cluster_id,
+            HASH_A,
+            NOW,
+          ),
+      ).toThrow(/UNIQUE constraint failed/u);
+    } finally {
+      reopened.close();
+    }
+  });
+
   // The compiled observation parsers must accept and reject what the runtime
   // ones do. `npm run test:compiled` runs the rest of the projection compiled.
   it("accepts and rejects edge inputs like the runtime parser", async () => {
@@ -303,76 +373,6 @@ describe("domain SQLite projection", () => {
           result: expected,
         });
       }
-    }
-  });
-
-  it("projects conversation jobs into conversation_jobs at schema version 4", async () => {
-    expect(PROJECTION_SCHEMA_VERSION).toBe("4");
-    const repository = await createRepository();
-    const jobId = createDomainId("job");
-    const created = {
-      cluster_id: `cl_${"1".repeat(32)}`,
-      distillation_key: HASH_A,
-      job_id: jobId,
-      key_id: "0123456789abcdef",
-      member_utterance_ids: [`utt_${"2".repeat(32)}`],
-      project_keys: ["R_conversation"],
-      session_keys: [`ses_${"3".repeat(32)}`],
-      store_id: "R_conversation",
-    };
-    await writeRecords(repository, [
-      canonicalRecord("ConversationDistillJobCreated", created),
-    ]);
-    const projection = new SqliteCanonicalProjection(repository);
-    await projection.rebuild();
-
-    // A database left by version 3 has no conversation_jobs table.
-    const database = new Database(projection.databasePath);
-    try {
-      database.exec("DROP TABLE conversation_jobs");
-      database
-        .prepare("UPDATE projection_meta SET value = '3' WHERE key = ?")
-        .run("schema_version");
-    } finally {
-      database.close();
-    }
-    const snapshot = await projection.ensureCurrent();
-    expect(snapshot.domain.conversationJobs).toEqual([
-      expect.objectContaining({ ...created, state: "pending" }),
-    ]);
-    expect(snapshot.domain.distillJobs).toEqual([]);
-
-    const reopened = new Database(projection.databasePath);
-    try {
-      expect(
-        reopened
-          .prepare(
-            "SELECT store_id, cluster_id, distillation_key, state FROM conversation_jobs",
-          )
-          .all(),
-      ).toEqual([
-        {
-          cluster_id: created.cluster_id,
-          distillation_key: HASH_A,
-          state: "pending",
-          store_id: "R_conversation",
-        },
-      ]);
-      expect(() =>
-        reopened
-          .prepare(
-            "INSERT INTO conversation_jobs (job_id, store_id, cluster_id, distillation_key, state, attempts, lease_generation, updated_at, payload_json) VALUES (?, ?, ?, ?, 'pending', 0, 0, ?, '{}')",
-          )
-          .run(
-            createDomainId("job"),
-            created.store_id,
-            created.cluster_id,
-            HASH_A,
-            NOW,
-          ),
-      ).toThrow(/UNIQUE constraint failed/u);
-    } finally {
-      reopened.close();
     }
   });
 

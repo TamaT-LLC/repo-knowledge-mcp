@@ -3,24 +3,24 @@ import { z } from "zod";
 import { compareCodeUnits } from "./canonical.js";
 import {
   type ExtractCandidate,
-  type MergeDecision,
   NonEmptyStringSchema,
+  type MergeDecision,
   type RepoKnowledgeConfig,
 } from "./domain-schemas.js";
 import {
+  TypeSafeJevClient,
   type JevChoiceQuestion,
   type JevClient,
   type JevClientResponse,
-  TypeSafeJevClient,
 } from "./jev-client.js";
 import {
-  type MergeClassificationRequest,
-  type MergeClassificationResult,
   MergeClassifierError,
-  type MergeDecisionMetadata,
-  type MergeRelationClassifier,
   normalizeClassificationContext,
   validateMergeDecisions,
+  type MergeClassificationRequest,
+  type MergeClassificationResult,
+  type MergeDecisionMetadata,
+  type MergeRelationClassifier,
 } from "./merge-classifier.js";
 import type {
   PossibleKnowledgeMatch,

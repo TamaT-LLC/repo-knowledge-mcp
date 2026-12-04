@@ -5,15 +5,15 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-  type GhRunnerLike,
   GitRemoteError,
-  type GitRemoteReader,
-  parseRepoKnowledgeConfig,
   RESOLVE_REPOSITORY_GRAPHQL,
   RepositoryRegistry,
   RepositoryResolutionError,
   RepositoryResolver,
+  parseRepoKnowledgeConfig,
   resolveAllowedWorkspacePath,
+  type GhRunnerLike,
+  type GitRemoteReader,
 } from "../src/experimental.js";
 
 const temporaryDirectories: string[] = [];

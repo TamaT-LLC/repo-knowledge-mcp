@@ -1,24 +1,26 @@
 import { describe, expect, it, vi } from "vitest";
-import { resolveRepositoryTransmissionState } from "../src/config.js";
-import { checkTransmissionConfiguration } from "../src/doctor/checks-runtime.js";
-import { DoctorReportBuilder } from "../src/doctor/report-builder.js";
+
 import {
-  type ExtractCandidate,
   FallbackMergeRelationClassifier,
-  type JevClient,
-  type JevClientRequest,
-  type JevClientResponse,
   JevMergeRelationClassifier,
   MergeClassifierError,
-  type MergeRelationClassifier,
-  type PossibleKnowledgeMatch,
-  type PossibleMatchSet,
+  SensitiveContentTransmissionError,
+  TypeSafeJevClient,
   parseRepoKnowledgeConfig,
   resolveTypeSafeApiKey,
   resolveTypeSafeCredential,
-  SensitiveContentTransmissionError,
-  TypeSafeJevClient,
+  type ExtractCandidate,
+  type JevClient,
+  type JevClientRequest,
+  type JevClientResponse,
+  type MergeRelationClassifier,
+  type PossibleKnowledgeMatch,
+  type PossibleMatchSet,
 } from "../src/experimental.js";
+
+import { resolveRepositoryTransmissionState } from "../src/config.js";
+import { checkTransmissionConfiguration } from "../src/doctor/checks-runtime.js";
+import { DoctorReportBuilder } from "../src/doctor/report-builder.js";
 
 const REPOSITORY = "owner/repository";
 const CANDIDATE_A = "cand_01ARZ3NDEKTSV4RRFFQ69G5FAV";

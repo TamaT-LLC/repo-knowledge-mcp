@@ -1,7 +1,7 @@
 import {
-  type RepoKnowledgeConfig,
   RepoKnowledgeConfigSchema,
   RepositoryNameSchema,
+  type RepoKnowledgeConfig,
 } from "./domain-schemas.js";
 import type {
   GitHubIngestService,

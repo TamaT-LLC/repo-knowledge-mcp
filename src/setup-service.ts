@@ -1,31 +1,31 @@
+import type { ConversationSourceSelection } from "./conversation-config.js";
 import {
   canonicalizeJson,
   compareCodeUnits,
   sortAndDedupeStrings,
 } from "./canonical.js";
-import type { CliRedistillResult } from "./cli.js";
-import { renderTransmissionDisclosure } from "./cli-render.js";
 import {
+  resolveRepositoryTransmissionState,
   type InitializedStorage,
   type RepositoryTransmissionState,
-  resolveRepositoryTransmissionState,
 } from "./config.js";
-import type { ConversationSourceSelection } from "./conversation-config.js";
+import { renderTransmissionDisclosure } from "./cli-render.js";
 import type { DoctorReport } from "./doctor-service.js";
 import type {
   CommentObservation,
   LlmConfig,
   RepoKnowledgeConfig,
 } from "./domain-schemas.js";
-import { resolveTypeSafeCredential } from "./jev-client.js";
 import {
-  type EnabledLlmProviderMode,
   getLlmProviderDefinition,
+  type EnabledLlmProviderMode,
 } from "./llm-provider-config.js";
+import { resolveTypeSafeCredential } from "./jev-client.js";
 import type { RepositoryResolution } from "./repository-resolver.js";
 import type { SetupState, SetupStateStore } from "./setup-state-store.js";
 import type { SyncCheckpoint } from "./sync-checkpoint-store.js";
 import type { SyncRepoSummary } from "./sync-repo-service.js";
+import type { CliRedistillResult } from "./cli.js";
 import type { TerminalActivityUpdate } from "./terminal-progress.js";
 
 export const DEFAULT_SETUP_LOOKBACK_DAYS = 90;

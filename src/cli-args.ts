@@ -1,4 +1,15 @@
 import { z } from "zod";
+
+import { DEFAULT_CONVERSATION_JOB_LIMIT } from "./conversation-job-coordinator.js";
+import {
+  IsoDateTimeSchema,
+  KnowledgeCategorySchema,
+  KnowledgeIdSchema,
+  KnowledgeStatusSchema,
+  NonEmptyStringSchema,
+  SeveritySchema,
+  type KnowledgeRevisionPatch,
+} from "./domain-schemas.js";
 import {
   REPO_KNOWLEDGE_CLI_EXIT,
   RepoKnowledgeCliError,
@@ -8,22 +19,12 @@ import type {
   CliRepositorySelection,
   ParsedCliCommand,
 } from "./cli-types.js";
-import { DEFAULT_CONVERSATION_JOB_LIMIT } from "./conversation-job-coordinator.js";
 import { ProjectPathSchema } from "./conversation-paths.js";
 import {
   ConversationSourceSchema,
-  type PurgeCriteria,
   purgeBoundMilliseconds,
+  type PurgeCriteria,
 } from "./conversation-records.js";
-import {
-  IsoDateTimeSchema,
-  KnowledgeCategorySchema,
-  KnowledgeIdSchema,
-  type KnowledgeRevisionPatch,
-  KnowledgeStatusSchema,
-  NonEmptyStringSchema,
-  SeveritySchema,
-} from "./domain-schemas.js";
 import { parseRepositoryName } from "./repository-resolver.js";
 import { StatsBucketSchema } from "./stats-read-service.js";
 import { MAX_SYNC_PULL_REQUESTS_PER_RUN } from "./sync-repo-service.js";

@@ -1,6 +1,6 @@
+import type { CommandIo } from "./command-io.js";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import type { CommandIo } from "./command-io.js";
 
 import {
   computeBaselineIdentityDigest,
@@ -10,9 +10,9 @@ import {
 import { evaluateGoldenFixture } from "./golden-evaluator.js";
 import { evaluateOutcomeRankingFixture } from "./outcome-ranking-golden.js";
 import {
+  QualityGateThresholdsSchema,
   assertQualityGateBaselineBinding,
   evaluateQualityGate,
-  QualityGateThresholdsSchema,
 } from "./quality-gate.js";
 
 export async function runGoldenCli(

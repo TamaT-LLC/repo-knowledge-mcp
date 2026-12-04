@@ -1,24 +1,24 @@
-import { describe, expect, it, vi } from "vitest";
 import type { RunRepoKnowledgeCliOptions } from "../src/cli-types.js";
+import { describe, expect, it, vi } from "vitest";
 
 import {
+  REPO_KNOWLEDGE_BOOTSTRAP_INSTRUCTION,
+  REPO_KNOWLEDGE_CLI_EXIT,
+  REPO_KNOWLEDGE_CLI_HELP,
+  RepoKnowledgeCliError,
+  StatsReadError,
+  SyncRepoError,
+  parseRepoKnowledgeCliArguments,
+  runRepoKnowledgeCli,
   type CliRepositoryOperations,
   type CliRepositoryOperationsResolver,
   type GuidedSetupResult,
   type KnowledgeMutationOperations,
   type KnowledgeMutationServiceResolver,
-  parseRepoKnowledgeCliArguments,
-  REPO_KNOWLEDGE_BOOTSTRAP_INSTRUCTION,
-  REPO_KNOWLEDGE_CLI_EXIT,
-  REPO_KNOWLEDGE_CLI_HELP,
-  RepoKnowledgeCliError,
-  type RepoKnowledgeCliIo,
   type RepoKnowledgeDoctorLike,
+  type RepoKnowledgeCliIo,
   type RepositoryStats,
   type ReviewInboxItem,
-  runRepoKnowledgeCli,
-  StatsReadError,
-  SyncRepoError,
 } from "../src/experimental.js";
 
 const REPOSITORY = "owner/repository";

@@ -3,13 +3,15 @@ import {
   type McpServer,
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import type { ConversationIngestService } from "./conversation-ingest-service.js";
-import { KnowledgeIdSchema } from "./domain-schemas.js";
 import { AlwaysReturnResultSchema } from "./global-always-return.js";
+import { KnowledgeIdSchema } from "./domain-schemas.js";
+
+import type { ConversationIngestService } from "./conversation-ingest-service.js";
 import { mapMutationError } from "./mcp-mutation-error-mapping.js";
+import { RepositoryResolutionError } from "./repository-resolver.js";
 import {
-  type KnowledgeMutationServiceResolver,
   resolveMutationService,
+  type KnowledgeMutationServiceResolver,
 } from "./mcp-mutation-resolver.js";
 import {
   AddKnowledgeInputSchema,
@@ -40,7 +42,6 @@ import {
   UpdateKnowledgeResultSchema,
 } from "./mcp-mutation-schemas.js";
 import {
-  type MutationToolPresentation,
   renderMutationContent,
   summarizeAdd,
   summarizeIngest,
@@ -49,8 +50,8 @@ import {
   summarizeSubmit,
   summarizeSync,
   summarizeUpdate,
+  type MutationToolPresentation,
 } from "./mcp-mutation-summaries.js";
-import { RepositoryResolutionError } from "./repository-resolver.js";
 import { compileWhenHot } from "./zod-compile-when-hot.js";
 
 export type { MutationToolErrorPayload } from "./mcp-mutation-error-mapping.js";

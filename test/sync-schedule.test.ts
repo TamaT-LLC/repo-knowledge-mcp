@@ -5,22 +5,22 @@ import { basename, delimiter, dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  REPO_KNOWLEDGE_CLI_EXIT,
+  SYNC_ALREADY_RUNNING_EXIT_CODE,
+  SyncScheduler,
   createProcessSyncScheduleSystem,
   cronScheduleExpression,
   parseRepoKnowledgeCliArguments,
-  REPO_KNOWLEDGE_CLI_EXIT,
-  type RepoKnowledgeCliIo,
-  type RunRepoKnowledgeCliOptions,
   renderCrontabLine,
   renderLaunchdPlist,
   repoFromSyncScheduleLabel,
   runRepoKnowledgeCli,
-  SYNC_ALREADY_RUNNING_EXIT_CODE,
+  syncScheduleLabel,
+  type RepoKnowledgeCliIo,
+  type RunRepoKnowledgeCliOptions,
   type SyncScheduleCommandResult,
-  SyncScheduler,
   type SyncScheduleSystem,
   type SyncScheduleTarget,
-  syncScheduleLabel,
 } from "../src/experimental.js";
 
 const REPOSITORY = "Owner/repo.name";

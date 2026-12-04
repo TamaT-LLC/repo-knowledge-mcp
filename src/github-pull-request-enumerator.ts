@@ -7,19 +7,20 @@ import {
 } from "./domain-schemas.js";
 import { GhRunner, type GhRunnerLike } from "./gh-runner.js";
 import {
+  GraphqlPageInfoSchema,
+  GitHubSnapshotError,
+  PAGE_INFO_FIELDS,
   assertConnectionPageBudget,
   assertFreshConnectionCursor,
   assertGraphqlPageSize,
   duplicateGraphqlNode,
   executeGhGraphql,
-  GitHubSnapshotError,
-  GraphqlPageInfoSchema,
   nextConnectionCursor,
-  PAGE_INFO_FIELDS,
   requireGraphqlRepository,
 } from "./github-graphql.js";
 import { readGitHubServerTime } from "./github-server-time.js";
 import {
+  SyncCursorError,
   compareSyncOrder,
   isAfterSyncBoundary,
   isBeyondSyncBoundaryWindow,
@@ -28,7 +29,6 @@ import {
   resolveSyncBoundary,
   type SyncBoundary,
   type SyncCursor,
-  SyncCursorError,
 } from "./sync-cursor.js";
 import { compileWhenHot } from "./zod-compile-when-hot.js";
 

@@ -5,11 +5,17 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
-  type CanonicalJsonlRecord,
   CanonicalTransactionStore,
   CommentObservationSchema,
-  computeCandidateSetSha256,
+  DISTILLATION_OUTPUT_JSON_SCHEMA,
+  DISTILLATION_OUTPUT_SCHEMA_DIGEST,
+  DistillJobCoordinator,
+  HostAssistedDistillationService,
+  PullRequestSnapshotSchema,
+  RuntimeFinalizeContextStore,
+  ThreadObservationSchema,
   computeDistillationInputDigest,
+  computeCandidateSetSha256,
   computeMatchSetDigest,
   computePromptDigest,
   computeThreadContentFingerprint,
@@ -17,20 +23,14 @@ import {
   computeTrustPolicyDigest,
   createDistillationJobEventRecord,
   createDomainId,
-  DISTILLATION_OUTPUT_JSON_SCHEMA,
-  DISTILLATION_OUTPUT_SCHEMA_DIGEST,
-  DistillJobCoordinator,
+  parseRepoKnowledgeConfig,
+  serializeKnowledgeDocument,
+  type CanonicalJsonlRecord,
   type DistillJobCoordinatorOptions,
   type ExtractCandidate,
-  HostAssistedDistillationService,
   type HostAssistedFinalizeJob,
   type HostAssistedMergeCandidateSearch,
-  PullRequestSnapshotSchema,
-  parseRepoKnowledgeConfig,
   type RepoKnowledgeConfig,
-  RuntimeFinalizeContextStore,
-  serializeKnowledgeDocument,
-  ThreadObservationSchema,
 } from "../src/experimental.js";
 
 const REPO_ID = "repo-host-assisted";

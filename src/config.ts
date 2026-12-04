@@ -6,8 +6,8 @@ import {
   mkdir,
   open,
   readFile,
-  rename,
   stat,
+  rename,
   unlink,
 } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -15,11 +15,11 @@ import { basename, dirname, join, parse, resolve } from "node:path";
 
 import { sha256Jcs, sha256NormalizedJcs } from "./canonical.js";
 import {
-  type RepoKnowledgeConfig,
   RepoKnowledgeConfigSchema,
   RepositoryNameSchema,
-  type TrustConfig,
   TrustConfigSchema,
+  type RepoKnowledgeConfig,
+  type TrustConfig,
 } from "./domain-schemas.js";
 import { createDomainId } from "./ids.js";
 import { withPosixFileLock } from "./posix-file-lock.js";

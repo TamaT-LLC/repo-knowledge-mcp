@@ -1,13 +1,15 @@
+import { createCommandTestRunner } from "./support/command-runner.js";
+import { runPilotDailyRecordCli } from "../src/pilot-daily-record-command.js";
 import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
 import type {
   PilotDailyRecord,
   PilotSummaryReport,
 } from "../src/experimental.js";
-import { runPilotDailyRecordCli } from "../src/pilot-daily-record-command.js";
-import { createCommandTestRunner } from "./support/command-runner.js";
 import { repositoryRoot } from "./support/quality-gate-fixtures.js";
 
 const CLI = join(repositoryRoot, "dist", "pilot-daily-record-cli.js");

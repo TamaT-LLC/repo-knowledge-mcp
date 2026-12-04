@@ -1,7 +1,7 @@
 import {
+  executeBufferedCommand,
   type BufferedCommandExecutor,
   type BufferedCommandResult,
-  executeBufferedCommand,
 } from "./buffered-command.js";
 
 export const DEFAULT_GH_TIMEOUT_MS = 30_000;

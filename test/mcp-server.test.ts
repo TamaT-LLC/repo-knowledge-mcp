@@ -9,27 +9,27 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   GetKnowledgeOutputSchema,
   GetRulesOutputSchema,
-  type KnowledgeMutationServiceResolver,
-  type KnowledgeReadOperations,
-  type KnowledgeReadServiceResolver,
   REPO_KNOWLEDGE_SERVER_INSTRUCTIONS,
   REPO_KNOWLEDGE_SERVER_VERSION,
-  type RepositoryStats,
   SearchKnowledgeOutputSchema,
   StatsOutputSchema,
   serveRepoKnowledgeStdio,
+  type KnowledgeMutationServiceResolver,
+  type KnowledgeReadOperations,
+  type KnowledgeReadServiceResolver,
+  type RepositoryStats,
 } from "../src/experimental.js";
 import {
+  WireClient,
   asRecord,
   callTool,
-  type JsonRpcReply,
-  type McpParameters,
   modernParameters,
   readTools,
   toolResult,
   toolStructuredContent,
   toolText,
-  WireClient,
+  type JsonRpcReply,
+  type McpParameters,
 } from "./support/mcp-test-client.js";
 
 const KNOWLEDGE_ID = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAV";

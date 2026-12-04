@@ -19,17 +19,17 @@ import {
 } from "../src/conversation-config.js";
 import {
   ConversationJobCoordinator,
-  type DistillConversationsRequest,
   storageRootJobStores,
+  type DistillConversationsRequest,
 } from "../src/conversation-job-coordinator.js";
-import {
-  type ConversationDistillJobEventType,
-  createConversationDistillJobEventRecord,
-} from "../src/conversation-job-state.js";
 import {
   ConversationStore,
   type UtteranceDraft,
 } from "../src/conversation-store.js";
+import {
+  createConversationDistillJobEventRecord,
+  type ConversationDistillJobEventType,
+} from "../src/conversation-job-state.js";
 import { reduceDomainRecords } from "../src/domain-projection.js";
 import { GLOBAL_STORE_ID } from "../src/global-always-return.js";
 import { openStore } from "../src/global-store.js";

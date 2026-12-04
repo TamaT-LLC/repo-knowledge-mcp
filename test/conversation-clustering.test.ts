@@ -5,7 +5,6 @@ import {
   characterTrigrams,
   clusterIdFor,
   clusteringCandidates,
-  type EpisodeRecord,
   EpisodesFileRecordSchema,
   episodeId,
   isDistillableUtterance,
@@ -13,6 +12,7 @@ import {
   joinNewEpisodes,
   normalizeForSimilarity,
   SIMILARITY_THRESHOLD,
+  type EpisodeRecord,
 } from "../src/conversation-clustering.js";
 import type { UtteranceRecord } from "../src/conversation-records.js";
 import { at, utterance } from "./helpers/conversation-fixtures.js";

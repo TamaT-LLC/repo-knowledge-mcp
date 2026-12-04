@@ -1,3 +1,7 @@
+import type {
+  KnowledgeRevisionPatch,
+  KnowledgeStatus,
+} from "./domain-schemas.js";
 import type { AdminPlaneService } from "./admin-plane-service.js";
 import type {
   ConversationAdminOperations,
@@ -10,17 +14,13 @@ import type {
 import type { PurgeCriteria } from "./conversation-records.js";
 import type { RepoKnowledgeDoctorLike } from "./doctor-service.js";
 import type {
-  KnowledgeRevisionPatch,
-  KnowledgeStatus,
-} from "./domain-schemas.js";
-import type {
   KnowledgeMutationServiceResolutionInput,
   KnowledgeMutationServiceResolver,
 } from "./mcp-mutation-tools.js";
 import type {
-  ReviewInboxRequest,
-  ReviewInboxResult,
-} from "./review-inbox-service.js";
+  RepositoryStats,
+  RepositoryStatsRequest,
+} from "./stats-read-service.js";
 import type {
   GuidedSetupPrompt,
   GuidedSetupRequest,
@@ -29,11 +29,11 @@ import type {
   SetupTextInputRequest,
 } from "./setup-service.js";
 import type {
-  RepositoryStats,
-  RepositoryStatsRequest,
-} from "./stats-read-service.js";
-import type { SyncScheduleFormat, SyncSchedulerLike } from "./sync-schedule.js";
+  ReviewInboxRequest,
+  ReviewInboxResult,
+} from "./review-inbox-service.js";
 import type { TerminalActivityUpdate } from "./terminal-progress.js";
+import type { SyncScheduleFormat, SyncSchedulerLike } from "./sync-schedule.js";
 
 export interface RepoKnowledgeCliIo {
   activity?(update: TerminalActivityUpdate): void;

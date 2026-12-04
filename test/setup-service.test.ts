@@ -2,8 +2,8 @@ import {
   access,
   mkdir,
   mkdtemp,
-  readdir,
   readFile,
+  readdir,
   rm,
   stat,
   symlink,
@@ -13,49 +13,51 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { renderGuidedSetupSummary } from "../src/cli-render.js";
-import {
-  CONVERSATION_CONFIG_FILE_NAME,
-  type ConversationSourceSelection,
-  enableConversationSources,
-  loadConversationDistillationConfig,
-} from "../src/conversation-config.js";
-import { checkTransmissionConfiguration } from "../src/doctor/checks-runtime.js";
-import { DoctorReportBuilder } from "../src/doctor/report-builder.js";
+
 import {
   CanonicalTransactionStore,
-  type CommentObservation,
-  collectSetupTrustCandidates,
+  DISTILLATION_OUTPUT_SCHEMA_DIGEST,
+  DistillJobCoordinator,
+  ProviderDistillationService,
   computeDistillationInputDigest,
   computeThreadContentFingerprint,
   computeThreadDistillationKey,
   computeTrustPolicyDigest,
-  DISTILLATION_OUTPUT_SCHEMA_DIGEST,
-  DistillJobCoordinator,
-  type DoctorReport,
-  type GuidedSetupDependencies,
+  parseDistillationPrompt,
   GuidedSetupService,
+  SetupStateStore,
+  collectSetupTrustCandidates,
   initializeStorage,
   loadRepoKnowledgeConfig,
-  ProviderDistillationService,
-  parseDistillationPrompt,
   parseRepoKnowledgeConfig,
+  updateRepoKnowledgeConfig,
+  type CommentObservation,
+  type DoctorReport,
+  type GuidedSetupDependencies,
   type RepoKnowledgeConfig,
   type RepositoryResolution,
-  SetupStateStore,
   type SetupTrustCandidate,
   type SyncCheckpoint,
   type SyncRepoSummary,
-  updateRepoKnowledgeConfig,
 } from "../src/experimental.js";
+
+import { renderGuidedSetupSummary } from "../src/cli-render.js";
+import {
+  CONVERSATION_CONFIG_FILE_NAME,
+  enableConversationSources,
+  loadConversationDistillationConfig,
+  type ConversationSourceSelection,
+} from "../src/conversation-config.js";
 import {
   CONVERSATION_SOURCES_NOTICE,
   CONVERSATION_SOURCES_RACED_NOTICE,
   CONVERSATION_SOURCES_UNCONFIRMED_NOTICE,
   CONVERSATION_SOURCES_UNKNOWN_NOTICE,
-  CONVERSATION_SOURCES_UNREADABLE_NOTICE,
   CONVERSATION_SOURCES_WRITE_FAILED_NOTICE,
+  CONVERSATION_SOURCES_UNREADABLE_NOTICE,
 } from "../src/setup-service.js";
+import { checkTransmissionConfiguration } from "../src/doctor/checks-runtime.js";
+import { DoctorReportBuilder } from "../src/doctor/report-builder.js";
 
 const NOW = new Date("2026-08-09T00:00:00.000Z");
 const DEFAULT_SINCE = "2026-05-11T00:00:00.000Z";

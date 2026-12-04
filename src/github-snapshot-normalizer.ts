@@ -1,3 +1,4 @@
+import { computeTrustPolicyDigest } from "./config.js";
 import {
   canonicalizeJson,
   compareCodeUnits,
@@ -6,29 +7,28 @@ import {
   sortAndDedupeStrings,
 } from "./canonical.js";
 import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
-import { computeTrustPolicyDigest } from "./config.js";
 import {
-  type CommentObservation,
   CommentObservationSchema,
-  type KnowledgeStatus,
   ObservationIdSchema,
-  type PullRequestObservation,
   PullRequestObservationSchema,
-  type PullRequestSnapshot,
   PullRequestSnapshotSchema,
-  type ReviewerIdentity,
   ReviewerIdentitySchema,
   Sha256DigestSchema,
-  type ThreadObservation,
   ThreadObservationSchema,
   TransactionIdSchema,
-  type TrustConfig,
   TrustConfigSchema,
+  type CommentObservation,
+  type KnowledgeStatus,
+  type PullRequestObservation,
+  type PullRequestSnapshot,
+  type ReviewerIdentity,
+  type ThreadObservation,
+  type TrustConfig,
 } from "./domain-schemas.js";
 import {
+  reviewSummaryThreadId,
   type CompleteGitHubPullRequestSnapshot,
   type GitHubReviewActor,
-  reviewSummaryThreadId,
 } from "./github-pull-request-client.js";
 import { createDomainId } from "./ids.js";
 

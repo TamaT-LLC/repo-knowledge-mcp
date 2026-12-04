@@ -4,8 +4,8 @@ import { z } from "zod";
 import {
   KnowledgeCategorySchema,
   ScopePatternSchema,
-  type Severity,
   SeveritySchema,
+  type Severity,
 } from "./domain-schemas.js";
 import { scopeGlobOptions } from "./scope-glob.js";
 import { addCustomIssue, addDuplicateIdIssues } from "./zod-issues.js";

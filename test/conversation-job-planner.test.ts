@@ -1,20 +1,20 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  type ConversationDistillationConfig,
   parseConversationDistillationConfig,
+  type ConversationDistillationConfig,
 } from "../src/conversation-config.js";
+import { ConversationKey } from "../src/conversation-key.js";
+import type { ConversationDistillJob } from "../src/conversation-job-state.js";
 import {
-  type ClusterPlan,
   conversationDistillationKey,
   countedMembers,
   decideStore,
-  type PlanContext,
   planCluster,
   projectKeyOf,
+  type ClusterPlan,
+  type PlanContext,
 } from "../src/conversation-job-planner.js";
-import type { ConversationDistillJob } from "../src/conversation-job-state.js";
-import { ConversationKey } from "../src/conversation-key.js";
 import type { UtteranceRecord } from "../src/conversation-records.js";
 import { GLOBAL_STORE_ID } from "../src/global-always-return.js";
 import { at, PROJECTS, utterance } from "./helpers/conversation-fixtures.js";

@@ -3,12 +3,12 @@ import { join } from "node:path";
 
 import { compareCodeUnits } from "../canonical.js";
 import type { RepoKnowledgeConfig } from "../domain-schemas.js";
+import { parseGitHubRemoteUrl, type GitRemoteReader } from "../git-remote.js";
 import type { GhRunnerLike } from "../gh-runner.js";
-import { type GitRemoteReader, parseGitHubRemoteUrl } from "../git-remote.js";
 import { repositoryStorageId } from "../repository-registry.js";
 import {
-  parseRepositoryName,
   RESOLVE_REPOSITORY_GRAPHQL,
+  parseRepositoryName,
   resolveAllowedWorkspacePath,
 } from "../repository-resolver.js";
 import { DoctorReportBuilder } from "./report-builder.js";

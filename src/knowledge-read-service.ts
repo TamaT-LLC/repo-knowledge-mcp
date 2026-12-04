@@ -1,45 +1,47 @@
 import { posix } from "node:path";
-import picomatch from "picomatch";
-import { z } from "zod";
-import { compareCodeUnits, sortAndDedupeStrings } from "./canonical.js";
+
+import type { GlobalStore } from "./global-store.js";
+import {
+  GLOBAL_STORE_ID,
+  ALWAYS_RETURN_LIMIT,
+} from "./global-always-return.js";
 import {
   conversationSummary,
   isConversationKnowledge,
 } from "./conversation-knowledge-summary.js";
-import type { ProjectedKnowledge } from "./domain-projection.js";
+import picomatch from "picomatch";
+import { z } from "zod";
+
+import { compareCodeUnits, sortAndDedupeStrings } from "./canonical.js";
 import {
-  type DistillJob,
   EvidenceIdSchema,
-  type GeneratedCodeExample,
   IsoDateTimeSchema,
-  type KnowledgeCategory,
-  type KnowledgeEvidence,
   KnowledgeIdSchema,
+  RepositoryReadinessSchema,
   RepositoryIdSchema,
   RepositoryNameSchema,
+  type DistillJob,
+  type GeneratedCodeExample,
+  type KnowledgeCategory,
+  type KnowledgeEvidence,
   type RepositoryReadiness,
-  RepositoryReadinessSchema,
   type Severity,
 } from "./domain-schemas.js";
-import {
-  ALWAYS_RETURN_LIMIT,
-  GLOBAL_STORE_ID,
-} from "./global-always-return.js";
-import type { GlobalStore } from "./global-store.js";
+import type { ProjectedKnowledge } from "./domain-projection.js";
 import { parseKnowledgeBodyCodeExample } from "./knowledge-code-example.js";
-import type { KnowledgeFrontmatter } from "./knowledge-document.js";
 import {
+  normalizeKnowledgeSearchQuery,
   type ExhaustiveKnowledgeSearchRequest,
   type KnowledgeSearchRequest,
-  normalizeKnowledgeSearchQuery,
   type KnowledgeSearchResult as ProjectionSearchResult,
 } from "./knowledge-search.js";
+import type { KnowledgeFrontmatter } from "./knowledge-document.js";
+import type { SyncCheckpoint } from "./sync-checkpoint-store.js";
 import { scopeGlobOptions } from "./scope-glob.js";
 import type {
   CanonicalKnowledgeReadView,
   CanonicalProjectionSnapshot,
 } from "./sqlite-projection.js";
-import type { SyncCheckpoint } from "./sync-checkpoint-store.js";
 import { compileWhenHot } from "./zod-compile-when-hot.js";
 
 export const DEFAULT_GET_RULES_LIMIT = 20;

@@ -8,10 +8,10 @@ import {
   truncateMaskedText,
 } from "../src/conversation-redaction.js";
 import {
-  assertNoSensitiveContent,
-  findSensitiveContent,
   SensitiveContentBoundarySchema,
   SensitiveContentKindSchema,
+  assertNoSensitiveContent,
+  findSensitiveContent,
 } from "../src/sensitive-content.js";
 
 const KEY = Buffer.alloc(32, 7);

@@ -4,18 +4,17 @@ import {
   normalizeComments,
   sha256Jcs,
 } from "./canonical.js";
-import { type DistillJobLease } from "./distill-job-coordinator.js";
 import {
+  ExtractCandidateSchema,
+  RepositoryIdSchema,
+  Sha256DigestSchema,
   type DistillJob,
   type ExtractCandidate,
-  ExtractCandidateSchema,
   type RepoKnowledgeConfig,
-  RepositoryIdSchema,
   type ReviewerIdentity,
-  Sha256DigestSchema,
   type SubmissionReceipt,
 } from "./domain-schemas.js";
-import { reviewSummaryThreadId } from "./github-pull-request-client.js";
+import { type DistillJobLease } from "./distill-job-coordinator.js";
 import {
   classifyCommentExclusion,
   computeDistillationInputDigest,
@@ -24,29 +23,31 @@ import {
   type NormalizedDistillationActor,
   type NormalizedDistillationComment,
 } from "./github-snapshot-normalizer.js";
-import {
-  type CurrentHostAssistedDistillationSource,
-  DEFAULT_PREPARE_DISTILLATION_LIMIT,
-  type HostAssistedBlockedJob,
-  type HostAssistedBlockedJobReason,
-  type HostAssistedDistillationActor,
-  type HostAssistedDistillationDisabledResult,
-  HostAssistedDistillationError,
-  type HostAssistedDistillationErrorCode,
-  type HostAssistedDistillationJobMetadata,
-  type HostAssistedSetting,
-  MAX_PREPARE_BLOCKED_JOB_METADATA,
-  MAX_PREPARE_DISTILLATION_LIMIT,
-  type PreparedReviewContent,
-  REQUIRED_HOST_ASSISTED_SETTINGS,
-  type ResolveHostAssistedDistillationSourceInput,
-} from "./host-assisted-distillation-types.js";
+import { reviewSummaryThreadId } from "./github-pull-request-client.js";
 import { type MergeCandidateSearchResult } from "./merge-candidate-service.js";
 import {
-  findSensitiveContent,
   SensitiveContentTransmissionError,
+  findSensitiveContent,
 } from "./sensitive-content.js";
 import type { CanonicalProjectionSnapshot } from "./sqlite-projection.js";
+
+import {
+  DEFAULT_PREPARE_DISTILLATION_LIMIT,
+  MAX_PREPARE_DISTILLATION_LIMIT,
+  MAX_PREPARE_BLOCKED_JOB_METADATA,
+  REQUIRED_HOST_ASSISTED_SETTINGS,
+  type HostAssistedSetting,
+  type HostAssistedDistillationJobMetadata,
+  type HostAssistedDistillationActor,
+  type HostAssistedBlockedJobReason,
+  type HostAssistedBlockedJob,
+  type HostAssistedDistillationDisabledResult,
+  type HostAssistedDistillationErrorCode,
+  HostAssistedDistillationError,
+  type CurrentHostAssistedDistillationSource,
+  type ResolveHostAssistedDistillationSourceInput,
+  type PreparedReviewContent,
+} from "./host-assisted-distillation-types.js";
 
 export function resolveHostAssistedDistillationSource(
   snapshot: CanonicalProjectionSnapshot,

@@ -9,14 +9,14 @@ import {
 } from "./golden-baseline.js";
 import type { GoldenEvaluationReport } from "./golden-evaluator.js";
 import {
-  assertQualityGateBaselineBinding,
-  evaluateQualityGate,
   QualityGateBindingError,
   QualityGateMetricMissingError,
+  QualityGateThresholdsSchema,
+  assertQualityGateBaselineBinding,
+  evaluateQualityGate,
   type QualityGateMetricName,
   type QualityGateReport,
   type QualityGateThresholds,
-  QualityGateThresholdsSchema,
 } from "./quality-gate.js";
 
 export const QUALITY_GATE_REPORT_KIND = "m2_quality_gate_report";

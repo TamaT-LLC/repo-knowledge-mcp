@@ -5,15 +5,15 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
-  type CompleteGitHubPullRequestSnapshot,
   computeOutputSchemaDigest,
   computePromptDigest,
   createDomainId,
+  normalizeGitHubPullRequestSnapshot,
+  parseRepoKnowledgeConfig,
+  type CompleteGitHubPullRequestSnapshot,
   type GitHubReviewActor,
   type GitHubReviewComment,
   type GitHubReviewSummary,
-  normalizeGitHubPullRequestSnapshot,
-  parseRepoKnowledgeConfig,
   type TrustConfig,
 } from "../src/experimental.js";
 

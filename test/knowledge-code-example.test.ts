@@ -2,11 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   GENERATED_CODE_EXAMPLE_MAX_CONTENT_CHARACTERS,
-  type GeneratedCodeExample,
   KNOWLEDGE_CODE_EXAMPLE_MARKER_PREFIX,
   parseKnowledgeBodyCodeExample,
   renderKnowledgeBodyWithCodeExample,
   renderKnowledgeCodeExampleSection,
+  type GeneratedCodeExample,
 } from "../src/experimental.js";
 
 const DETAIL = "Handle invoke failures explicitly.\n\nNever swallow errors.";

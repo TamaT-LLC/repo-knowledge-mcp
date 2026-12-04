@@ -1,8 +1,8 @@
 import { resolveRepositoryPolicy } from "./config.js";
 import {
-  type RepoKnowledgeConfig,
   RepoKnowledgeConfigSchema,
   RepositoryNameSchema,
+  type RepoKnowledgeConfig,
 } from "./domain-schemas.js";
 import type { EnabledLlmProviderMode } from "./llm-provider-config.js";
 

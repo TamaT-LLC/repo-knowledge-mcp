@@ -1,14 +1,14 @@
 import { join } from "node:path";
+
 import {
   REPO_KNOWLEDGE_CLI_EXIT,
   RepoKnowledgeCliError,
 } from "./cli-errors.js";
-
 import { loadRepoKnowledgeConfig } from "./config.js";
 import {
   ConversationConfigError,
-  type ConversationDistillationConfig,
   loadConversationDistillationConfig,
+  type ConversationDistillationConfig,
 } from "./conversation-config.js";
 import {
   ConversationJobCoordinator,
@@ -19,15 +19,15 @@ import {
 } from "./conversation-job-coordinator.js";
 import type { ConversationDistillJob } from "./conversation-job-state.js";
 import { ConversationStoreError } from "./conversation-key.js";
-import type { PurgeCriteria } from "./conversation-records.js";
 import {
-  type ConversationStatus,
   ConversationStore,
+  type ConversationStatus,
   type ConversationStoreOptions,
   type PurgePreview,
   type PurgeResult,
   type ResetKeyResult,
 } from "./conversation-store.js";
+import type { PurgeCriteria } from "./conversation-records.js";
 import { reduceDomainRecords } from "./domain-projection.js";
 import type { ResolvedRepository } from "./repository-registry.js";
 import { captureCanonicalStateReadOnly } from "./sqlite-projection.js";
