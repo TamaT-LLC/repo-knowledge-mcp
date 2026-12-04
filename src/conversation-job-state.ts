@@ -8,7 +8,7 @@ import {
 } from "./distill-job-state.js";
 import {
   checkDistillJobLifecycle,
-  DistillJobLifecycleShape,
+  distillJobShape,
   JobIdSchema,
   RepositoryIdSchema,
   Sha256DigestSchema,
@@ -98,11 +98,12 @@ const ConversationJobIdentityShape = {
 };
 
 export const ConversationDistillJobSchema = z
-  .strictObject({
-    ...DistillJobLifecycleShape,
-    ...ConversationJobIdentityShape,
-    skip_reason: ConversationDistillJobSkipReasonSchema.nullable().optional(),
-  })
+  .strictObject(
+    distillJobShape({
+      ...ConversationJobIdentityShape,
+      skip_reason: ConversationDistillJobSkipReasonSchema.nullable().optional(),
+    }),
+  )
   .check(checkDistillJobLifecycle);
 export type ConversationDistillJob = z.infer<
   typeof ConversationDistillJobSchema
@@ -130,6 +131,12 @@ const ObsoletedPayloadSchema = z.strictObject({
  */
 export const ConversationDistillJobAbandonedPayloadSchema = z.strictObject({
   job_id: JobIdSchema,
+  /**
+   * The job's current generation (0 if never leased). Job events are folded
+   * by generation first, so without it this event would sort after any later
+   * generation-bearing event of the same job.
+   */
+  lease_generation: z.number().int().nonnegative(),
   reason: z.enum(["utterances_purged", "key_reset"]),
 });
 
@@ -163,8 +170,11 @@ const CONVERSATION_JOBS: JobStateMachine<ConversationDistillJob> =
     extraEvents: {
       [CONVERSATION_DISTILL_JOB_TYPES.abandoned]: {
         apply(current, payload, recordedAt, fail) {
-          const { reason } =
+          const { lease_generation, reason } =
             ConversationDistillJobAbandonedPayloadSchema.parse(payload);
+          if (lease_generation !== current.lease_generation) {
+            throw fail("abandon lease_generation is stale");
+          }
           if (
             current.state === "done" ||
             current.state === "skipped" ||

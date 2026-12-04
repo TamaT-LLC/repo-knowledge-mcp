@@ -35,8 +35,14 @@ const leased = event("ConversationDistillJobLeased", {
   lease_expires_at: EXPIRY,
   lease_token_hash: TOKEN,
 });
-const abandoned = (reason: string, at = LATER) =>
-  event("ConversationDistillJobAbandoned", { job_id: JOB_ID, reason }, at);
+const abandoned = (reason: string, at = LATER, lease_generation = 0) =>
+  event(
+    "ConversationDistillJobAbandoned",
+    { job_id: JOB_ID, lease_generation, reason },
+    at,
+  );
+const succeeded = (at = LATER) =>
+  event("ConversationDistillJobSucceeded", generation, at);
 
 describe("conversation job records", () => {
   it("keep their own record types, apart from the review jobs", () => {
@@ -73,6 +79,15 @@ describe("conversation job records", () => {
     ["a malformed cluster id", { cluster_id: "cl_1" }],
     ["a malformed session key", { session_keys: ["ses_x"] }],
     ["a malformed key id", { key_id: "ABC" }],
+    [
+      "duplicate session keys",
+      { session_keys: [`ses_${"4".repeat(32)}`, `ses_${"4".repeat(32)}`] },
+    ],
+    ["duplicate project keys", { project_keys: ["R_repo", "R_repo"] }],
+    ["an empty project key", { project_keys: [""] }],
+    ["an empty store id", { store_id: "" }],
+    ["an unknown field", { thread_id: "thread-1" }],
+    ["a missing key id", { key_id: undefined }],
   ])("reject a creation with %s", (_name, change) => {
     expect(() =>
       reduceConversationDistillJobRecords([
@@ -127,39 +142,121 @@ describe("conversation job records", () => {
   it.each(["utterances_purged", "key_reset"])(
     "fail an unfinished job abandoned for %s, dropping its lease",
     (reason) => {
-      for (const records of [[created], [created, leased]]) {
+      const awaitingFinalize = event(
+        "ConversationDistillJobAwaitingFinalize",
+        generation,
+      );
+      for (const [records, leaseGeneration] of [
+        [[created], 0],
+        [[created, leased], 1],
+        [[created, leased, awaitingFinalize], 1],
+      ] as const) {
         const [job] = reduceConversationDistillJobRecords([
           ...records,
-          abandoned(reason),
+          abandoned(reason, LATER, leaseGeneration),
         ]);
-        expect(job).toMatchObject({ last_error: reason, state: "failed" });
+        expect(job).toMatchObject({
+          last_error: reason,
+          lease_generation: leaseGeneration,
+          state: "failed",
+        });
         expect(job).not.toHaveProperty("lease_token_hash");
         expect(job).not.toHaveProperty("lease_expires_at");
       }
     },
   );
 
+  it("fold an abandon at its time, before a later event of the job", () => {
+    // Before lease_generation was on the payload, the abandon sorted after
+    // every generation-bearing event, so this later redistill was applied
+    // first, to an unfinished job, and the log was refused.
+    const [job] = reduceConversationDistillJobRecords([
+      event(
+        "ConversationDistillJobRedistillRequested",
+        { ...generation, distillation_key: KEY },
+        EXPIRY,
+      ),
+      abandoned("key_reset", LATER, 1),
+      leased,
+      created,
+    ]);
+    expect(job).toMatchObject({ last_error: null, state: "pending" });
+  });
+
   it("refuse a worker finishing a job after it was abandoned", () => {
     expect(() =>
       reduceConversationDistillJobRecords([
         created,
         leased,
-        abandoned("utterances_purged"),
-        event("ConversationDistillJobSucceeded", generation, EXPIRY),
+        abandoned("utterances_purged", LATER, 1),
+        succeeded(EXPIRY),
       ]),
-    ).toThrow("DISTILL_JOB_TRANSITION_INVALID");
+    ).toThrow("has no active lease");
   });
 
-  it("refuse abandoning a finished job, or for an unknown reason", () => {
+  it.each<[string, readonly CanonicalJsonlRecord[]]>([
+    ["failed", [created, abandoned("key_reset")]],
+    ["done", [created, leased, succeeded()]],
+    [
+      "skipped",
+      [
+        created,
+        leased,
+        event(
+          "ConversationDistillJobSkipped",
+          { ...generation, skip_reason: "one_off_request" },
+          LATER,
+        ),
+      ],
+    ],
+  ])("refuse abandoning or superseding a %s job", (_state, records) => {
+    const generationNow = records.includes(leased) ? 1 : 0;
     expect(() =>
       reduceConversationDistillJobRecords([
-        created,
-        abandoned("key_reset"),
-        abandoned("key_reset", EXPIRY),
+        ...records,
+        abandoned("key_reset", EXPIRY, generationNow),
       ]),
     ).toThrow("only unfinished jobs can be abandoned");
     expect(() =>
-      reduceConversationDistillJobRecords([created, abandoned("expired")]),
+      reduceConversationDistillJobRecords([
+        ...records,
+        event(
+          "ConversationDistillJobObsoleted",
+          { job_id: JOB_ID, reason: "superseded_context" },
+          EXPIRY,
+        ),
+      ]),
+    ).toThrow("only unfinished jobs can be superseded");
+  });
+
+  it.each([
+    ["an unknown reason", { reason: "expired" }],
+    ["a stale generation", { lease_generation: 1 }],
+    ["an extra field", { note: "x" }],
+  ])("refuse an abandon with %s", (_name, change) => {
+    expect(() =>
+      reduceConversationDistillJobRecords([
+        created,
+        event("ConversationDistillJobAbandoned", {
+          job_id: JOB_ID,
+          lease_generation: 0,
+          reason: "key_reset",
+          ...change,
+        }),
+      ]),
+    ).toThrow(/DISTILL_JOB_(EVENT|TRANSITION)_INVALID/u);
+  });
+
+  it("refuse a superseding key on an obsolete record", () => {
+    expect(() =>
+      reduceConversationDistillJobRecords([
+        created,
+        event("ConversationDistillJobObsoleted", {
+          job_id: JOB_ID,
+          reason: "superseded_context",
+          superseded_by_distillation_key: KEY,
+        }),
+      ]),
     ).toThrow("DISTILL_JOB_EVENT_INVALID");
   });
 
@@ -204,7 +301,7 @@ describe("conversation job records", () => {
   it("validate records before they are written", () => {
     const record = createConversationDistillJobEventRecord({
       eventId: "evt_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-      payload: { job_id: JOB_ID, reason: "key_reset" },
+      payload: { job_id: JOB_ID, lease_generation: 0, reason: "key_reset" },
       recordedAt: LATER,
       transactionId: "txn_01ARZ3NDEKTSV4RRFFQ69G5FAV",
       type: "ConversationDistillJobAbandoned",
@@ -224,11 +321,20 @@ describe("conversation job records", () => {
     ).toThrow();
   });
 
-  it("apply the shared lease rules to the job snapshot", () => {
+  it("apply the shared lifecycle rules to the job snapshot", () => {
     const [job] = reduceConversationDistillJobRecords([created]);
     expect(() =>
       ConversationDistillJobSchema.parse({ ...job, state: "processing" }),
     ).toThrow("processing jobs require an active lease");
+    expect(() =>
+      ConversationDistillJobSchema.parse({
+        ...job,
+        skip_reason: "one_off_request",
+      }),
+    ).toThrow("pending jobs must not have skip_reason");
+    expect(() =>
+      ConversationDistillJobSchema.parse({ ...job, state: "failed" }),
+    ).toThrow("failed jobs require last_error");
   });
 
   it("project beside the review jobs without mixing them", () => {
