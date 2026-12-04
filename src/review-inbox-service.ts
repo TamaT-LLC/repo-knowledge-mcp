@@ -369,7 +369,7 @@ function collectInboxDescriptors(
       .filter((document) => document.frontmatter.repo_id === repoId)
       .map((document) => [document.frontmatter.id, document]),
   );
-  const evidenceByKnowledge = groupBy(
+  const evidenceByKnowledge = Map.groupBy(
     snapshot.domain.evidence.filter((evidence) => evidence.repo_id === repoId),
     (evidence) => evidence.knowledge_id,
   );
@@ -590,19 +590,6 @@ function trustClasses(
       ...item.actors.map((actor) => actor.trust),
     ]),
   ) as ReviewInboxItem["trust_classes"];
-}
-
-function groupBy<T>(
-  values: readonly T[],
-  key: (value: T) => string,
-): Map<string, T[]> {
-  const result = new Map<string, T[]>();
-  for (const value of values) {
-    const existing = result.get(key(value));
-    if (existing === undefined) result.set(key(value), [value]);
-    else existing.push(value);
-  }
-  return result;
 }
 
 function parseRequest(request: ReviewInboxRequest): ParsedReviewInboxRequest {

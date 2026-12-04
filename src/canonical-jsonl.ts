@@ -1,5 +1,6 @@
 import { canonicalizeJson } from "./canonical.js";
 import { computeByteSha256 } from "./knowledge-document.js";
+import { isRecord } from "./is-record.js";
 
 export interface CanonicalJsonlRecord<TPayload = unknown> {
   readonly payload: TPayload;
@@ -87,8 +88,4 @@ function validateCanonicalJsonlRecord(
   }
 
   return value as unknown as CanonicalJsonlRecord;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
