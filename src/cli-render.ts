@@ -248,19 +248,7 @@ export function renderRuleExport(
   store: RuleExportStore,
   rules: readonly ExportedRule[],
 ): RenderedRuleExport {
-  let neutralized = 0;
-  const prose: string[] = [];
-  const hook: string[] = [];
-  for (const rule of rules) {
-    const text = neutralizeExportedText(rule.rule);
-    const scope = rule.scope.map(neutralizeExportedText);
-    if ([text, ...scope].some((entry) => entry.escaped)) neutralized += 1;
-    const item =
-      scope.length === 0
-        ? `- ${text.value}`
-        : `- ${escapeUnclosedBackticks(text.value)}（適用範囲: ${scope.map((entry) => codeSpan(entry.value)).join(", ")}）`;
-    (rule.hook ? hook : prose).push(item);
-  }
+  const { hook, neutralized, prose } = renderRuleItems(rules);
   const lines = [
     `<!-- repo-knowledge:begin format=${format} store=${store} -->`,
     RULE_EXPORT_HEADING,
@@ -277,6 +265,78 @@ export function renderRuleExport(
   lines.push("<!-- repo-knowledge:end -->");
   return { block: `${lines.join("\n")}\n`, neutralized };
 }
+
+interface RenderedRuleItems {
+  readonly hook: readonly string[];
+  readonly neutralized: number;
+  readonly prose: readonly string[];
+}
+
+/** One inert Markdown list item per rule, split into prose and hook-recommended rules. */
+function renderRuleItems(rules: readonly ExportedRule[]): RenderedRuleItems {
+  let neutralized = 0;
+  const prose: string[] = [];
+  const hook: string[] = [];
+  for (const rule of rules) {
+    const text = neutralizeExportedText(rule.rule);
+    const scope = rule.scope.map(neutralizeExportedText);
+    if ([text, ...scope].some((entry) => entry.escaped)) neutralized += 1;
+    const item =
+      scope.length === 0
+        ? `- ${text.value}`
+        : `- ${escapeUnclosedBackticks(text.value)}（適用範囲: ${scope.map((entry) => codeSpan(entry.value)).join(", ")}）`;
+    (rule.hook ? hook : prose).push(item);
+  }
+  return { hook, neutralized, prose };
+}
+
+/** Rule list items for a generated skill: prose rules first, then hook-recommended ones. */
+export function renderRuleItemLines(rules: readonly ExportedRule[]): string[] {
+  const { hook, prose } = renderRuleItems(rules);
+  return [...prose, ...hook.map((item) => `${item}（hook での強制を推奨）`)];
+}
+
+/** A scope as inert code spans, e.g. for a skill's reference index. */
+export function renderScopeSpans(scope: readonly string[]): string {
+  return scope
+    .map((entry) => codeSpan(neutralizeExportedText(entry).value))
+    .join(", ");
+}
+
+/**
+ * Renders the personal rules a session-start hook adds to the agent's context.
+ * The text has no paste markers because nothing is pasted, and the hook
+ * section is a plain note: the agent reads it, it does not configure hooks.
+ * Returns undefined when there is nothing to add.
+ */
+export function renderSessionRules(
+  rules: readonly ExportedRule[],
+  scopedRulesSkill?: string,
+): string | undefined {
+  const inline =
+    scopedRulesSkill === undefined
+      ? rules
+      : rules.filter((rule) => rule.scope.length === 0);
+  const deferred = rules.length - inline.length;
+  if (inline.length === 0 && deferred === 0) return undefined;
+  const { hook, prose } = renderRuleItems(inline);
+  const lines = [RULE_EXPORT_HEADING, "", SESSION_RULES_INTRO];
+  if (prose.length > 0) lines.push("", ...prose);
+  if (hook.length > 0) lines.push("", SESSION_RULES_HOOK_NOTE, "", ...hook);
+  if (deferred > 0) {
+    // Scoped rules only matter for matching files; the skill loads them on demand.
+    lines.push(
+      "",
+      `適用範囲つきのルール（${String(deferred)} 件）は \`${scopedRulesSkill}\` スキルにあります。適用範囲に合うファイルを変更する前に読んでください。`,
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+const SESSION_RULES_INTRO =
+  "次は利用者が repo-knowledge で承認した、リポジトリをまたぐルールです。このセッションのすべてのターンで守ってください。";
+const SESSION_RULES_HOOK_NOTE =
+  "> 注: 次のルールは hook での強制が推奨されています。hook が設定されていなくても、指示として守ってください。";
 
 /** Wraps neutralized text in a code span whose fence no backtick run in it can close. */
 function codeSpan(value: string): string {

@@ -28,6 +28,10 @@ repository を位置引数と `--repo` の両方で指定しないでくださ�
 | `stats [repo]` | JSON 集計。`--bucket total` または `--bucket day --since <iso> --until <iso>` |
 | `export [repo] --bootstrap` | 明示した repository または workspace を含む `get_rules` の呼び出し指示を出力 |
 | `export [repo] --format claude-md\|agents-md` | 承認済みの active rule を CLAUDE.md / AGENTS.md に貼り付ける Markdown ブロックとして stdout に出力。`--store repository\|global\|all`（既定 `repository`）、`--origin conversation\|all`（既定 `all`）。ファイルには書き込まない。詳細は[active rule の書き出し](#rule-export) |
+| `hook session-start --agent claude-code\|codex\|antigravity` | 個人用ストアの active rule を、エージェントのセッション開始 hook の形式で stdout に出力。失敗しても exit 0。詳細は[セッション開始の hook](#session-hook) |
+| `hook print --agent claude-code\|codex\|antigravity` | エージェントの設定ファイルに足す hook の設定を出力。設定ファイルは編集しない |
+| `skill install [--agent claude-code\|codex\|antigravity]...` | 個人用ストアの active rule からスキルを生成し、エージェントのユーザー単位のスキルの場所に入れる。既定は三つすべて。詳細は[個人用ルールのスキル](#global-rules-skill) |
+| `skill uninstall` / `skill status` | 生成したスキルをすべての場所から外す / 入っている場所と最新かどうかを JSON で出力 |
 | `serve` | stdio MCP server を起動。repository は `--repo` または `--workspace` で指定 |
 | `reindex [repo]` | canonical data から `index.sqlite` を再構築 |
 | `redistill [repo] <selector>` | `--all`、`--author <login>`、`--prompt-version <version>`、`--failed`、`--outdated` の一つで再処理対象を選択 |
@@ -753,6 +757,57 @@ export は読み取りだけを行い、lock、registry、`index.sqlite` を作�
 | `RULE_EXPORT_RECOVERY_REQUIRED` | 中断された書き込みが残っている。表示された `reindex` を実行する。`reindex` が適用できない項目を示した場合は、その項目を戻すか取り除く |
 | `RULE_EXPORT_STORE_UNSAFE` | ストレージルート、ストアやその配下がシンボリックリンク。実ディレクトリに直す |
 | `CONFIG_PATH_UNSAFE` | `REPO_KNOWLEDGE_HOME` が空。storage root を明示する |
+
+<a id="session-hook"></a>
+
+## セッション開始の hook
+
+`hook session-start` は、個人用のグローバルストアにある active rule を、エージェントのセッション開始時にコンテキストへ入れます。
+毎回そのときの active rule を読むので、承認、編集、廃止は次のセッションから反映され、貼り直しや古いルールの片付けは要りません。
+リポジトリの rule は含めません（`get_rules` で返ります）。
+
+| エージェント | 設定ファイル | 出力 |
+| --- | --- | --- |
+| Claude Code | `~/.claude/settings.json` | そのままの Markdown。`startup`、`resume`、`clear`、`compact` で再度入る |
+| Codex | `~/.codex/hooks.json` | そのままの Markdown。`/hooks` で hook を信頼する必要がある |
+| Antigravity | `~/.gemini/config/hooks.json` | `{"injectSteps":[{"systemMessage":{"systemMessage":"…"}}]}`。会話の開始時に一度だけ動く |
+
+設定は `hook print` で出力し、利用者が設定ファイルに足します。
+repo-knowledge は設定ファイルを編集しません（ほかの設定や hook と同じファイルのため）。
+
+```bash
+repo-knowledge hook print --agent claude-code
+```
+
+出力される command は、この CLI の Node と `bin.js`、`REPO_KNOWLEDGE_HOME` を絶対パスで固定します。
+rule がなければ何も出力しません。
+ストアが書き込み中などで読めない場合は stdout に何も出さず、stderr に一行だけ理由を出して exit 0 で終わります。
+active rule の数だけコンテキストが増えるため、Codex では既定の上限（約 2,500 トークン）を超えると全文がファイルに退避されます。
+
+<a id="global-rules-skill"></a>
+
+## 個人用ルールのスキル
+
+`skill install` は、個人用ストアの active rule から `repo-knowledge-global-rules` というスキルを一つ生成し、[skills](https://github.com/vercel-labs/skills) で各エージェントのユーザー単位の場所にコピーします。
+
+| エージェント | 置き場所 |
+| --- | --- |
+| Claude Code | `~/.claude/skills/repo-knowledge-global-rules/` |
+| Codex | `~/.agents/skills/repo-knowledge-global-rules/`（Cursor や Gemini CLI など、この場所を読むほかのエージェントにも見えます） |
+| Antigravity | `~/.gemini/config/skills/repo-knowledge-global-rules/` |
+
+適用範囲のない rule は `SKILL.md` に入り、適用範囲のある rule は適用範囲の組ごとに `references/scope-<hash>.md` に分かれます。
+ファイルはディレクトリ 700、ファイル 600 にします。
+
+[セッション開始の hook](#session-hook) を設定していると、hook はセッションのたびにスキルが最新かを確かめ、変わっていれば生成し直して入れ直します。
+入れ直しはスキルのディレクトリごと置き換えるので、廃止した rule の reference は残りません。
+スキルが入っているエージェントでは、hook は適用範囲のない rule だけをコンテキストに入れ、適用範囲のある rule はスキルから読ませます。
+
+- 利用者がどこかのエージェントからスキルを消した場合、hook はそこへ入れ直しません。
+- 別のセッションが更新中の場合、hook は待たずに飛ばします。
+- `skill uninstall` は `skills` が知っているすべての場所からスキルを消し、`<storage root>/skill/` を消します。
+- `skill` コマンドは Node 22.20 以上が必要です（`skills` の要件）。それより古い Node では `SKILL_NODE_UNSUPPORTED` で終了し、ほかのコマンドには影響しません。
+- `skills` の lock file（`~/.agents/.skill-lock.json`）には記録せず、telemetry も送りません。
 
 ## storage と直接編集
 
