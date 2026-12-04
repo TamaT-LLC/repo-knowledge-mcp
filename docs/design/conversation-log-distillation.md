@@ -610,6 +610,14 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - `session_keys` と `project_keys` を job に持たせる。「根拠の追加」（新しいセッションか新しいプロジェクトが加わったか）は最後に `done` で終わった job と比べるが、その job の構成発言は保存期間や削除で会話データ領域から消えることがある。job 自身に数えた対象を残せば、発言が消えた後も比べられる。値は鍵で作った HMAC なので、生のセッション ID やパスは canonical に入らない
 - `ConversationDistillJobAbandoned`（`job_id`、`lease_generation`、`reason`: `utterances_purged` \| `key_reset`）を追加する。purge の 5 段目と reset-key の 3 段目は未完了の job を failed にするが、既存の `Failed` は lease を持つワーカーだけが書けるため、pending の job を failed にできない。この record は lease なしで未完了の job を failed にし、lease を外す。lease を持っていたワーカーはその後 finalize できない。`lease_generation` は job の現在の世代（未リースなら 0）で、record を世代順に並べる reducer で、後の record より前に並ぶようにするために持つ
 - `ConversationDistillJobObsoleted` の理由は `superseded_context` だけとし、置き換え先の key を持たない。会話 job の置き換えは構成発言の削除でだけ起き、置き換え先の job は次の計画で作るため、書く時点では key が決まっていない
+- 「根拠の追加」の比較の基準は、最後に `done` で終わった job ではなく、最後に `done` か（`superseded_context` 以外の理由で）`skipped` で終わった job とする。モデルが見送ったクラスタに同じセッションの発言が増えただけで、同じ判断をやり直さないためである。`superseded_context` で終わった job は「未完了の終了」として扱う
+- distillation key の `detector_version` と `masking_version` は、単一の値ではなく構成発言の値の重複を除いた昇順の配列とする。版の異なる発言が混ざったクラスタでも key が一つに決まり、どれかの版が変われば key も変わる
+- `assistantContext.enabled` が `false` のとき、key の文脈の digest は `null` とする。方針の digest は閾値、人間度の扱い、`assistantContext`（`enabled`、`maxCharacters`）、`sdkAllowlist` を含む
+- プロンプトと出力スキーマの digest は、PR4b でプロンプトと出力スキーマを追加するまで仮の値（`sha256Jcs` の固定値）とする。PR4b で値が変わると、それまでの job はすべて key が変わる
+- `unresolved` の発言は、クラスタには割り当て、job の入力から除く。プロジェクトの解決の表は「クラスタ化と閾値の判定には含めず」とするが、PR4 のテスト（`unresolved` を含む混在クラスタで、それらを除いてから閾値とストアを判定する）はクラスタに入ることを前提にしているため、そちらに合わせた。閾値とストアの判定には含めないので、送信の可否は変わらない。後で解決すれば、同じクラスタのまま次の計画で入力に入る
+- `excludeProjects` に後から加えたプロジェクトの保存済みの発言は、計画の時点で現在の鍵で照合して job の入力から除く（`excluded_project`）
+- purge か reset-key が中断している間は、計画も job の作成もしない（`CONVERSATION_PURGE_PENDING`、`CONVERSATION_RESET_PENDING`）。削除しかけの発言から job を作らないためである。purge の 5 段目の完了は `purge-progress.json` に `jobs_failed` として記録してから進捗ファイルを消す
+- 登録簿から外したリポジトリの発言は、ストアがないため `unregistered` と同じに数えて除く
 
 #### ConversationEvidence
 
