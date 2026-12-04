@@ -1666,9 +1666,12 @@ describe("reset-key", () => {
       "checkpoints.json",
       "route-cache.json",
     ]) {
-      await writeFile(join(root, "conversations", file), "{}\n", {
-        mode: 0o600,
-      });
+      // checkpoints.json and route-cache.json in their PR3 format.
+      await writeFile(
+        join(root, "conversations", file),
+        file.endsWith(".json") ? '{"schema_version":1}\n' : "{}\n",
+        { mode: 0o600 },
+      );
     }
     return (await store().readKey())!.keyId;
   }
@@ -2112,6 +2115,12 @@ describe("status", () => {
         total: 0,
       },
       warnings: [],
+      ingest: expect.objectContaining({ last_run_at: null }),
+      projects: {
+        guidance: [],
+        unregistered: [],
+        unresolved: { path_prefixes: [], utterances: 0 },
+      },
     });
     expect(await readdir(root)).toEqual([]);
   });
