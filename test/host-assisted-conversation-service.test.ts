@@ -1017,6 +1017,32 @@ describe("submit and purge", () => {
     expect(statuses.sort()).toEqual(["active", "withdrawn"]);
   });
 
+  it("M4-AC-051: a later purge condition withdraws evidence whose utterance only a tombstone is left of", async () => {
+    const context = await setup();
+    await roundTrip(context, (job) => ({
+      candidates: [candidate(job.utterances.map((u) => u.id))],
+      skip_reason: null,
+    }));
+    const sessionId = `session-${String(counter - 1)}`;
+    now += 2 * 86_400_000;
+    await context.conversations.applyRetention(config({ retentionDays: 1 }));
+    expect(
+      (await context.conversations.readRecords()).every(
+        (record) => record.type === "expired",
+      ),
+    ).toBe(true);
+    // Retention alone withdraws nothing (M4-FR-021).
+    expect(
+      (await domain(await appRoot())).conversationEvidence.map((e) => e.status),
+    ).toEqual(["active", "active"]);
+    await context.conversations.purge({ session_id: sessionId } as never);
+    expect(
+      (await domain(await appRoot())).conversationEvidence
+        .map((e) => e.status)
+        .sort(),
+    ).toEqual(["active", "withdrawn"]);
+  });
+
   it.each([
     ["accepts", null],
     ["rejects", "purged-session"],
