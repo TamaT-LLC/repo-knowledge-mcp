@@ -841,10 +841,22 @@ export class HostAssistedConversationService {
       );
     } catch (error) {
       if (!(error instanceof SensitiveContentTransmissionError)) throw error;
+      // Failed like an extract that cannot be sent: left as it is, the job
+      // would be picked first and refused on every prepare.
+      const failed = await this.#lease(
+        store,
+        job,
+        "sensitive_content_detected",
+      );
       return {
-        job: metadata(job),
-        reason: "sensitive_content_detected",
-        sensitive_content_findings: error.findings,
+        job: metadata(failed?.job ?? job),
+        reason:
+          failed === null
+            ? "lease_expired_during_prepare"
+            : "sensitive_content_detected",
+        ...(failed === null
+          ? {}
+          : { sensitive_content_findings: error.findings }),
       };
     }
     const leased = await this.#lease(store, job, null);
