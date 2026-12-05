@@ -1341,4 +1341,32 @@ describe("ingest-conversations", () => {
     expect(paths["違う、場所のある発言"]).toBeGreaterThan(0);
     expect(paths["違う、場所のない発言"]).toBe(0);
   });
+
+  it("rereads a log rewritten in place while it was being read", async () => {
+    const setup = await fixture();
+    await setup.writeConfig({});
+    const session = id();
+    const path = claudeSessionPath(setup, setup.work, session);
+    await writeLines(path, exchange(setup.work, session, 0, "違う、旧い発言"));
+    const rewritten = [
+      ...exchange(setup.work, session, 10, "違う、新しい発言 1"),
+      ...exchange(setup.work, session, 20, "違う、新しい発言 2"),
+    ];
+    // The same inode gets new content once the old content has been read.
+    const rewriting: ConversationSourceAdapter = {
+      listFiles: (...args) => claudeCodeSourceAdapter.listFiles(...args),
+      async *read(file, from) {
+        yield* claudeCodeSourceAdapter.read(file, from);
+        await writeFile(path, rewritten.map((line) => `${line}\n`).join(""));
+      },
+      source: "claude-code",
+    };
+    const inode = (await stat(path)).ino;
+    await setup.service({ adapters: [rewriting] }).ingest();
+    expect((await stat(path)).ino).toBe(inode);
+    await setup.service().ingest();
+    expect(
+      (await setup.storedUtterances()).map((record) => record.text).sort(),
+    ).toEqual(["違う、新しい発言 1", "違う、新しい発言 2", "違う、旧い発言"]);
+  });
 });

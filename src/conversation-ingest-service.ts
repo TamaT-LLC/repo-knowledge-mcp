@@ -48,6 +48,7 @@ import { codexSourceAdapter } from "./conversation-source-codex.js";
 import {
   HEAD_BYTES,
   digestHead,
+  readHead,
   type ConversationSourceAdapter,
   type RawConversationEvent,
   type SourceFile,
@@ -64,6 +65,7 @@ import {
   type SupersededPair,
   type UtteranceDraft,
 } from "./conversation-store.js";
+import { computeByteSha256 } from "./knowledge-document.js";
 import { FileLockTimeoutError } from "./posix-file-lock.js";
 import type { ResolvedRepository } from "./repository-registry.js";
 
@@ -516,6 +518,8 @@ class IngestReader {
           }
         : { ...previous, carry: { ...previous.carry } };
     const totals = this.#run[file.source];
+    // The head as it was before reading, to check the head digest against.
+    const headBefore = await readHead(file, HEAD_BYTES).catch(() => null);
     const source = adapter
       .read(file, checkpoint.offset)
       [Symbol.asyncIterator]();
@@ -569,9 +573,7 @@ class IngestReader {
     this.#checkpoints.files[file.path] = {
       ...checkpoint,
       head_digest:
-        headLength === 0
-          ? ""
-          : ((await digestHead(file, headLength).catch(() => null)) ?? ""),
+        headLength === 0 ? "" : await headDigest(file, headLength, headBefore),
       head_length: headLength,
       mtime_ms: status.mtimeMs,
       // A file read part way is never "unchanged": its size is recorded as
@@ -1114,6 +1116,26 @@ async function resumeOffset(
     if (head !== previous.head_digest) return 0;
   }
   return previous.offset;
+}
+
+/**
+ * The digest of the head just read, when it agrees with the head as it was
+ * before reading, as far as both reach. Otherwise the file was rewritten in
+ * place around the read, the offset may count bytes it no longer holds, and
+ * the empty digest (which never matches) makes the next run start over.
+ */
+async function headDigest(
+  file: SourceFile,
+  length: number,
+  before: Buffer | null,
+): Promise<string> {
+  if (before === null) return "";
+  const after = await readHead(file, length).catch(() => null);
+  if (after?.length !== length) return "";
+  const overlap = Math.min(before.length, length);
+  return before.subarray(0, overlap).equals(after.subarray(0, overlap))
+    ? computeByteSha256(after)
+    : "";
 }
 
 /** Realpaths and `X-SELF` per cwd, computed once per run. */

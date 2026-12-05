@@ -260,12 +260,20 @@ export async function digestHead(
   file: SourceFile,
   length: number,
 ): Promise<string | null> {
+  const head = await readHead(file, length);
+  return head.length < length ? null : computeByteSha256(head);
+}
+
+/** Up to the first `length` bytes; fewer when the file is shorter. */
+export async function readHead(
+  file: SourceFile,
+  length: number,
+): Promise<Buffer> {
   const handle = await openSourceFile(file);
   try {
     const buffer = Buffer.alloc(length);
     const { bytesRead } = await handle.read(buffer, 0, length, 0);
-    if (bytesRead < length) return null;
-    return computeByteSha256(buffer);
+    return buffer.subarray(0, bytesRead);
   } finally {
     await handle.close();
   }
