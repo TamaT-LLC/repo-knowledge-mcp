@@ -515,6 +515,27 @@ describe("conversation admin service and doctor", () => {
     expect((await stat(path)).mode & 0o777).toBe(0o644);
   });
 
+  it("leaves loose config permissions to a real distill run, not --plan", async () => {
+    const path = join(root, CONVERSATION_CONFIG_FILE_NAME);
+    await writeFile(path, JSON.stringify({ schemaVersion: 1 }), {
+      mode: 0o644,
+    });
+    await chmod(path, 0o644);
+    const service = new ConversationAdminService(root, {
+      repositories: async () => [],
+    });
+    const command = { limit: 20, scope: "all" } as const;
+
+    await expect(service.distill({ ...command, plan: true })).resolves.toEqual({
+      missing_settings: ["enabled"],
+      state: "disabled",
+    });
+    expect((await stat(path)).mode & 0o777).toBe(0o644);
+
+    await service.distill({ ...command, plan: false });
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+  });
+
   it("exits 1 from status when the config is invalid", async () => {
     await writeFile(
       join(root, CONVERSATION_CONFIG_FILE_NAME),
