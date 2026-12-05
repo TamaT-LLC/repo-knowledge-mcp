@@ -849,9 +849,22 @@ describe("conversation merge relations", () => {
         (p) => p.proposal_id === proposalId,
       ),
     ).toMatchObject({ evidence_ids: [], patch: { severity: "must" } });
+    // The link names every cited utterance's evidence: the two this job
+    // added and the two the first job already recorded.
     expect(snapshot.domain.conversationRevisionLinks).toEqual([
       { evidence_ids: expect.any(Array), proposal_id: proposalId },
     ]);
+    expect(
+      [...snapshot.domain.conversationRevisionLinks[0]!.evidence_ids].sort(),
+    ).toEqual(
+      snapshot.domain.conversationEvidence
+        .filter((e) => e.knowledge_id === targetId && e.status === "active")
+        .map((e) => e.evidence_id)
+        .sort(),
+    );
+    expect(
+      snapshot.domain.conversationRevisionLinks[0]!.evidence_ids,
+    ).toHaveLength(4);
     // The review inbox lists the proposal despite its empty evidence_ids.
     const details = new AdminPlaneService({
       repo: "octo/app",
@@ -870,6 +883,26 @@ describe("conversation merge relations", () => {
     await expect(
       details.getRevisionProposalReview(proposalId!),
     ).resolves.toBeDefined();
+  });
+
+  it("saves nothing for a candidate whose supporting utterances all expired before finalize", async () => {
+    const context = await setup();
+    const old = new Date(START - 3 * 86_400_000).toISOString();
+    const job = await preparedJob(context, [
+      draft({ timestamp: old }),
+      draft({ timestamp: old }),
+    ]);
+    const extracted = await extract(context, job, {
+      candidates: [candidate(job.utterances.map((u) => u.id))],
+      skip_reason: null,
+    });
+    await context.conversations.applyRetention(config({ retentionDays: 1 }));
+    const result = await finalize(context, job, extracted as never, (id) => ({
+      candidate_id: id,
+      relation: "different",
+    }));
+    expect(result).toMatchObject({ created_proposed: [], state: "completed" });
+    expect(await readdir(join(await appRoot(), "knowledge"))).toEqual([]);
   });
 
   it("rejects a target that was not offered", async () => {

@@ -635,7 +635,7 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - prepare の時点で送れない job（機密情報の検出、送信の拒否、上限超過など）は、lease して同じ transaction で `Failed`（system）にし、`blocked_jobs` に理由を返す。prepare は送信の方針を毎回確かめ直し、送れる発言が一つも残らなければ `transmission_denied_by_policy` とする
 - merge の候補検索は FTS の `literal_terms`（語の OR）で、カテゴリは絞らない。候補ごとに上位 8 件と、job の構成発言がすでに evidence を持つナレッジを返す
 - `contradicts` の新旧は、双方の `supports` の最も新しい時刻で比べる（対象側は PR evidence の `observed_at` も数える）。同時刻は候補が新しくないとみなし、対象に evidence がなければ候補が新しいとみなす。候補が古いか同時刻の場合と、active な対象への提案の場合は、対象に `contradicts` の evidence を付ける
-- extract と finalize の間に保存期間で消えた発言を根拠にした evidence は作らない。finalize で削除条件に当たった job は `Obsoleted` にし、receipt を書かない
+- extract と finalize の間に保存期間で消えた発言を根拠にした evidence は作らない。`supports` の発言がすべて消えた候補は、ナレッジも変更提案も作らずに捨てる。変更提案の紐付け record には、新しく作った evidence だけでなく、引用した発言の既存の active な evidence も入れる。finalize で削除条件に当たった job は `Obsoleted` にし、receipt を書かない
 - 貼り付けだけの根拠は、`paste` の flag があり修正シグナルがない発言とする
 - 送信した字数は経路ごとに `conversations/transmission-stats.json`（`.lock` の下）に足し、`conversations status` の `transmitted_characters` で示す
 - `ingest-conversations` の purge の再実行にも canonical への後続処理（evidence の withdrawn）を渡す。送信の方針（`repoPolicies` と `excludeProjects` の名前）は `distill-conversations` と prepare で同じ関数を使う
