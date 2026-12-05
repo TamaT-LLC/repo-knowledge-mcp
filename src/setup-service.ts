@@ -142,7 +142,7 @@ export const CONVERSATION_SOURCES_WRITE_FAILED_NOTICE =
   "conversation-distillation.json could not be written; conversation ingest was left off. Run repo-knowledge setup again to retry.";
 
 export const CONVERSATION_SOURCES_UNCONFIRMED_NOTICE =
-  "conversation-distillation.json was written, but setup could not confirm it was saved; conversation ingest may be on. Run repo-knowledge conversations status to check.";
+  "conversation-distillation.json exists, but setup could not confirm that the sources chosen now were saved; conversation ingest may be on. Run repo-knowledge conversations status to check.";
 
 export const CONVERSATION_SOURCES_UNKNOWN_NOTICE =
   "conversation-distillation.json could not be written, and setup could not check whether it exists; conversation ingest may be on or off. Run repo-knowledge conversations status to check.";
@@ -151,7 +151,7 @@ export const CONVERSATION_SOURCES_RACED_NOTICE =
   "conversation-distillation.json was created while setup waited; it was left unchanged. Run repo-knowledge conversations status to see its sources.";
 
 export const CONVERSATION_SOURCES_NOTICE =
-  "Optional: repo-knowledge can read your local Claude Code and Codex conversation logs to find instructions you repeat. Ingest runs locally: it stores only turns with correction signals, masked, in the private storage root, and sends nothing anywhere. Change or turn it off later in conversation-distillation.json.";
+  "Optional: repo-knowledge can read your local Claude Code and Codex conversation logs to find instructions you repeat. Ingest runs locally: it stores only turns with correction signals, masked, in the private storage root, keeps the last assistant reply of each log (masked) with its read position for the next run, and sends nothing anywhere. Change or turn it off later in conversation-distillation.json.";
 
 export type GuidedSetupErrorCode =
   | "SETUP_CONFIG_CONFLICT"

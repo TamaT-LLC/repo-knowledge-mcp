@@ -617,6 +617,24 @@ describe("redistillation (design: 再蒸留の条件)", () => {
     });
   });
 
+  it("holds the retry while the cluster has an unfinished job in another store", () => {
+    // The cluster moved to the global store and back (a project joined,
+    // then excludeProjects left it out): the failed job has the same key
+    // again, but the global job is still running.
+    const failed = job("failed");
+    const global = job("pending", {
+      distillation_key: `sha256:${"f".repeat(64)}`,
+      store_id: GLOBAL_STORE_ID,
+    });
+    expect(plan(base, { jobs: [failed, global] })).toMatchObject({
+      action: "hold",
+      reason: "in_progress",
+    });
+    expect(
+      plan(base, { jobs: [failed, { ...global, state: "done" }] }),
+    ).toMatchObject({ action: "retry", job: failed });
+  });
+
   it("ignores jobs of other clusters", () => {
     expect(
       plan(base, {

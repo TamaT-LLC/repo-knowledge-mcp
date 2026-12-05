@@ -12,6 +12,7 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
+import { statSync } from "node:fs";
 import { Socket } from "node:net";
 import { basename, join } from "node:path";
 
@@ -38,6 +39,7 @@ import {
 import { claudeCodeSourceAdapter } from "../src/conversation-source-claude-code.js";
 import { codexSourceAdapter } from "../src/conversation-source-codex.js";
 import type { ConversationSourceAdapter } from "../src/conversation-source.js";
+import type { ConversationGitReader } from "../src/conversation-project-resolver.js";
 import { ConversationStore } from "../src/conversation-store.js";
 import { inspectConversationStore } from "../src/doctor/checks-conversations.js";
 import { DoctorReportBuilder } from "../src/doctor/report-builder.js";
@@ -1312,5 +1314,287 @@ describe("ingest-conversations", () => {
     await setup.service({ userHome: join(setup.home, ".claude") }).ingest();
     expect(await setup.storedUtterances()).toEqual([]);
     expect((await stat(outside)).isFile()).toBe(true);
+  });
+
+  it("does not carry one history line's cwd to the next line without one", async () => {
+    const setup = await fixture();
+    await setup.writeConfig({});
+    await writeLines(join(setup.home, ".claude", "history.jsonl"), [
+      claudeHistoryLine({
+        cwd: setup.work,
+        sessionId: id(),
+        text: "違う、場所のある発言",
+        timestamp: at(1),
+      }),
+      JSON.stringify({
+        display: "違う、場所のない発言",
+        pastedContents: {},
+        timestamp: Date.parse(at(2)),
+        sessionId: id(),
+      }),
+    ]);
+    await setup.service().ingest();
+    const paths = Object.fromEntries(
+      (await setup.storedUtterances()).map((record) => [
+        record.text,
+        record.project.path_prefix_hmacs.length,
+      ]),
+    );
+    expect(paths["違う、場所のある発言"]).toBeGreaterThan(0);
+    expect(paths["違う、場所のない発言"]).toBe(0);
+  });
+
+  it("rereads a log rewritten in place while it was being read", async () => {
+    const setup = await fixture();
+    await setup.writeConfig({});
+    const session = id();
+    const path = claudeSessionPath(setup, setup.work, session);
+    await writeLines(path, exchange(setup.work, session, 0, "違う、旧い発言"));
+    const rewritten = [
+      ...exchange(setup.work, session, 10, "違う、新しい発言 1"),
+      ...exchange(setup.work, session, 20, "違う、新しい発言 2"),
+    ];
+    // The same inode gets new content once the old content has been read.
+    const rewriting: ConversationSourceAdapter = {
+      listFiles: (...args) => claudeCodeSourceAdapter.listFiles(...args),
+      async *read(file, from) {
+        yield* claudeCodeSourceAdapter.read(file, from);
+        await writeFile(path, rewritten.map((line) => `${line}\n`).join(""));
+      },
+      source: "claude-code",
+    };
+    const inode = (await stat(path)).ino;
+    await setup.service({ adapters: [rewriting] }).ingest();
+    expect((await stat(path)).ino).toBe(inode);
+    await setup.service().ingest();
+    expect(
+      (await setup.storedUtterances()).map((record) => record.text).sort(),
+    ).toEqual(["違う、新しい発言 1", "違う、新しい発言 2", "違う、旧い発言"]);
+  });
+
+  it("re-resolves a cwd whose run stopped after saving its utterances", async () => {
+    const setup = await fixture();
+    await setup.writeConfig({});
+    const gone = "/work-gone/app";
+    const session = id();
+    await writeLines(claudeSessionPath(setup, gone, session), [
+      ...exchange(gone, session, 0, "違う、保留の発言"),
+    ]);
+    const log = join(setup.storageRoot, "conversations", "utterances.jsonl");
+    // The run stops at the first clock reading after the save.
+    const clock = () => {
+      if ((statSync(log, { throwIfNoEntry: false })?.size ?? 0) > 0) {
+        throw new Error("stopped after the save");
+      }
+      return new Date();
+    };
+    await expect(setup.service({ clock }).ingest()).rejects.toThrow(
+      "stopped after the save",
+    );
+    expect(await setup.storedUtterances()).toMatchObject([
+      { project: { kind: "unresolved" } },
+    ]);
+    await setup
+      .service({
+        repositories: async () => [repository("R_a", "octo/a")],
+        workspaceMappings: async () => ({ "/work-gone": "octo/a" }),
+      })
+      .ingest();
+    expect(await setup.storedUtterances()).toMatchObject([
+      { project: { kind: "repository", repo_id: "R_a" } },
+    ]);
+  });
+
+  it("leaves pending cwds that differ only in case and resolve apart", async () => {
+    const setup = await fixture();
+    await setup.writeConfig({ excludeProjects: ["octo/b"] });
+    const upper = join(setup.root, "Case");
+    const lower = join(setup.root, "case");
+    await mkdir(upper);
+    await mkdir(lower);
+    for (const [cwd, text] of [
+      [upper, "違う、大文字の発言"],
+      [lower, "違う、小文字の発言"],
+    ] as const) {
+      const session = id();
+      await writeLines(claudeSessionPath(setup, cwd, session), [
+        ...exchange(cwd, session, 0, text),
+      ]);
+    }
+    // git cannot answer at first, so both are held as unresolved.
+    const silent: ConversationGitReader = {
+      readMainWorktree: async () => null,
+      readOriginName: async () => {
+        throw new Error("git did not answer");
+      },
+    };
+    await setup.service({ git: silent }).ingest();
+    expect(await setup.storedUtterances()).toMatchObject([
+      { project: { kind: "unresolved" } },
+      { project: { kind: "unresolved" } },
+    ]);
+    const service = setup.service({
+      git: tableGit({ origins: { [upper]: "octo/a", [lower]: "octo/b" } }),
+      repositories: async () => [
+        repository("R_a", "octo/a"),
+        repository("R_b", "octo/b"),
+      ],
+    });
+    await service.ingest();
+    // Stored records cannot tell the two apart: neither is relabelled, and
+    // the exclusion of one removes neither.
+    const stored = await setup.storedUtterances();
+    expect(stored.map((record) => [record.text, record.project.kind])).toEqual(
+      expect.arrayContaining([
+        ["違う、大文字の発言", "unresolved"],
+        ["違う、小文字の発言", "unresolved"],
+      ]),
+    );
+    expect(stored).toHaveLength(2);
+    // They stay pending, so a later run still looks at them.
+    await service.ingest();
+    expect(await setup.storedUtterances()).toHaveLength(2);
+  });
+
+  it("purges a stored utterance whose cwd later resolves to a purged repository", async () => {
+    const setup = await fixture();
+    await setup.writeConfig({});
+    const gone = "/work-gone/private-app";
+    const session = id();
+    await writeLines(claudeSessionPath(setup, gone, session), [
+      ...exchange(gone, session, 0, "違う、消す方"),
+    ]);
+    const kept = id();
+    await writeLines(claudeSessionPath(setup, setup.work, kept), [
+      ...exchange(setup.work, kept, 0, "違う、残す方"),
+    ]);
+    await setup.service().ingest();
+    await new ConversationStore(setup.storageRoot).purge({
+      name_with_owner: "Octo/Private",
+    });
+    expect(await setup.storedUtterances()).toHaveLength(2);
+    await setup
+      .service({
+        workspaceMappings: async () => ({ "/work-gone": "octo/private" }),
+      })
+      .ingest();
+    expect(
+      (await setup.storedUtterances()).map((record) => record.text),
+    ).toEqual(["違う、残す方"]);
+  });
+
+  it("stops re-resolving pending cwds at the MCP deadline", async () => {
+    const setup = await fixture();
+    await setup.writeConfig({});
+    const cwds = ["one", "two", "three"].map((name) => join(setup.root, name));
+    for (const cwd of cwds) {
+      await mkdir(cwd);
+      const session = id();
+      await writeLines(claudeSessionPath(setup, cwd, session), [
+        ...exchange(cwd, session, 0, "違う、保留の発言"),
+      ]);
+    }
+    const silent: ConversationGitReader = {
+      readMainWorktree: async () => null,
+      readOriginName: async () => {
+        throw new Error("git did not answer");
+      },
+    };
+    await setup.service({ git: silent }).ingest();
+    // Each git answer takes 40 s of the 60 s an MCP run has.
+    let time = 0;
+    const origins: string[] = [];
+    const slow: ConversationGitReader = {
+      readMainWorktree: async () => null,
+      readOriginName: async (path) => {
+        origins.push(path);
+        time += 40_000;
+        return "octo/a";
+      },
+    };
+    const repositories = async () => [repository("R_a", "octo/a")];
+    // A new turn in the cwd the deadline leaves out (the last one cached)
+    // resolves it in this run; its older utterance must still be
+    // relabelled later.
+    const cached = Object.keys(
+      JSON.parse(
+        await readFile(
+          join(setup.storageRoot, "conversations", "route-cache.json"),
+          "utf8",
+        ),
+      ).entries,
+    );
+    const left = cached.at(-1)!;
+    const later = id();
+    await writeLines(claudeSessionPath(setup, left, later), [
+      ...exchange(left, later, 30, "違う、新しい発言"),
+    ]);
+    await setup
+      .service({ git: slow, now: () => time, repositories })
+      .ingestFromMcp({});
+    expect(origins.slice(0, 2)).toEqual(cached.slice(0, 2));
+    expect(
+      (await setup.storedUtterances())
+        .filter((record) => record.project.kind === "unresolved")
+        .map((record) => record.text),
+    ).toEqual(["違う、保留の発言"]);
+    // The one left over is still pending, and a later run resolves it.
+    await setup.service({ git: slow, repositories }).ingest();
+    expect(
+      (await setup.storedUtterances()).map((record) => record.project.kind),
+    ).toEqual(["repository", "repository", "repository", "repository"]);
+  });
+
+  it("does not read a subagent transcript through a symlink", async () => {
+    const setup = await fixture();
+    await setup.writeConfig({});
+    const session = id();
+    const directory = join(
+      setup.home,
+      ".claude",
+      "projects",
+      claudeProjectDirectory(setup.work),
+    );
+    const subagent = await writeLines(
+      join(directory, session, "subagents", "agent-1.jsonl"),
+      exchange(setup.work, session, 0, "違う、委託された発言"),
+    );
+    await symlink(subagent, join(directory, `${id()}.jsonl`));
+    const codexDay = join(setup.home, ".codex", "sessions", "2026", "11", "01");
+    const codexSubagent = await writeLines(
+      join(setup.home, ".codex", "sessions", "subagents", "rollout-1.jsonl"),
+      [
+        codexMetaLine({ cwd: setup.work, sessionId: id(), timestamp: at(0) }),
+        codexUserLine({ text: "違う、委託された発言", timestamp: at(1) }),
+      ],
+    );
+    await mkdir(codexDay, { recursive: true });
+    await symlink(codexSubagent, join(codexDay, "rollout-link.jsonl"));
+    await setup.service().ingest();
+    expect(await setup.storedUtterances()).toEqual([]);
+  });
+
+  it("refuses a dry run, like a run, when the key is gone but data is stored", async () => {
+    const setup = await fixture();
+    await setup.writeConfig({});
+    const session = id();
+    await writeLines(claudeSessionPath(setup, setup.work, session), [
+      ...exchange(setup.work, session, 0, "違う、保存済み"),
+    ]);
+    await setup.service().ingest();
+    await rm(join(setup.storageRoot, "conversations", "local.key"));
+    const second = id();
+    await writeLines(claudeSessionPath(setup, setup.work, second), [
+      ...exchange(setup.work, second, 0, "違う、新しい発言"),
+    ]);
+    await expect(setup.service().ingest()).rejects.toMatchObject({
+      code: "CONVERSATION_KEY_MISSING",
+    });
+    await expect(
+      setup.service().ingest({ dryRun: true }),
+    ).rejects.toMatchObject({ code: "CONVERSATION_KEY_MISSING" });
+    await expect(
+      setup.service().ingestFromMcp({ dryRun: true }),
+    ).rejects.toMatchObject({ code: "CONVERSATION_KEY_MISSING" });
   });
 });

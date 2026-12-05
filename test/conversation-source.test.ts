@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -13,6 +14,9 @@ import { dirname, join } from "node:path";
 
 import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+/** Tests of the handle check need a mounted `/proc`, not only Linux. */
+const procMounted = process.platform === "linux" && existsSync("/proc/self/fd");
 
 /** Runs before the reader's own `realpath` / `lstat`, to time a swap. */
 const lookupHooks: {
@@ -153,7 +157,7 @@ describe("conversation source reader", () => {
     ).rejects.toMatchObject({ code: "EACCES" });
   });
 
-  it.runIf(process.platform === "linux")(
+  it.runIf(procMounted)(
     "refuses a file whose directory is swapped back while it is checked",
     async () => {
       const root = await temporary();
@@ -185,7 +189,7 @@ describe("conversation source reader", () => {
     },
   );
 
-  it.runIf(process.platform === "linux")(
+  it.runIf(procMounted)(
     "refuses a handle /proc will not name while /proc is mounted",
     async () => {
       const root = await temporary();
