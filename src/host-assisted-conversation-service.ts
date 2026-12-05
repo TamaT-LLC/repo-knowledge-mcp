@@ -303,8 +303,7 @@ export class HostAssistedConversationService {
       return { blocked_jobs: [], jobs: [], notice, state: "prepared" };
     }
     const key = await this.#options.conversations.readKey();
-    const records =
-      key === null ? [] : await this.#options.conversations.readRecords();
+    const records = await this.#options.conversations.readRecords();
     // Read after the records: a member a saved purge condition matches is
     // never sent, even while the purge has not removed it yet. Such a job
     // is left to the purge's own follow-up (stage 5) and submit refuses it.
@@ -318,6 +317,14 @@ export class HostAssistedConversationService {
           compareCodeUnits(left.job_id, right.job_id),
       )
       .slice(0, limit);
+    if (key === null && candidates.length > 0) {
+      // Without the key nothing can be checked or finalized; leasing would
+      // fail jobs that restoring the key (or reset-key) still resolves.
+      throw new HostAssistedConversationError(
+        "CONVERSATION_KEY_MISSING",
+        "the conversation key is missing; run repo-knowledge doctor",
+      );
+    }
     const policies = await this.#options.policies();
     const pathExcluded = await this.#pathExcluded(loaded);
     const jobs: (ConversationExtractJob | ConversationFinalizeJob)[] = [];

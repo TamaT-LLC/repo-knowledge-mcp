@@ -546,6 +546,21 @@ describe("host-assisted conversation distillation", () => {
     ]);
   });
 
+  it("refuses prepare without the key instead of failing the job", async () => {
+    const context = await setup();
+    await save([draft(), draft()]);
+    await distill(context);
+    await rm(join(root, "conversations", "local.key"));
+    await expect(
+      context.service.prepare({ target: await target() }),
+    ).rejects.toMatchObject({ code: "CONVERSATION_KEY_MISSING" });
+    // Restoring the key leaves the job usable.
+    expect((await domain(await appRoot())).conversationJobs[0]).toMatchObject({
+      lease_generation: 0,
+      state: "pending",
+    });
+  });
+
   it("M4-AC-042: caps a prepare at three jobs", async () => {
     const context = await setup();
     await expect(
