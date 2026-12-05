@@ -1455,4 +1455,31 @@ describe("ingest-conversations", () => {
     await service.ingest();
     expect(await setup.storedUtterances()).toHaveLength(2);
   });
+
+  it("purges a stored utterance whose cwd later resolves to a purged repository", async () => {
+    const setup = await fixture();
+    await setup.writeConfig({});
+    const gone = "/work-gone/private-app";
+    const session = id();
+    await writeLines(claudeSessionPath(setup, gone, session), [
+      ...exchange(gone, session, 0, "違う、消す方"),
+    ]);
+    const kept = id();
+    await writeLines(claudeSessionPath(setup, setup.work, kept), [
+      ...exchange(setup.work, kept, 0, "違う、残す方"),
+    ]);
+    await setup.service().ingest();
+    await new ConversationStore(setup.storageRoot).purge({
+      name_with_owner: "Octo/Private",
+    });
+    expect(await setup.storedUtterances()).toHaveLength(2);
+    await setup
+      .service({
+        workspaceMappings: async () => ({ "/work-gone": "octo/private" }),
+      })
+      .ingest();
+    expect(
+      (await setup.storedUtterances()).map((record) => record.text),
+    ).toEqual(["違う、残す方"]);
+  });
 });

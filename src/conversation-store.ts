@@ -1066,6 +1066,12 @@ export class ConversationStore {
       const { ids } = await this.#matchRecords({ excludeProjects: names });
       if (ids.length > 0) await this.#compact(new Set(ids), null);
     }
+    // Likewise a purge by repository name: the saved filters are swept
+    // again through the resumable purge, linked copies included.
+    const purge = await this.#effectivePurgeState();
+    if (purge.filters.some((filter) => filter.name_with_owner !== undefined)) {
+      await this.#purgeLocked(null);
+    }
     return changed.size;
   }
 
@@ -1101,53 +1107,58 @@ export class ConversationStore {
     return this.#withLock(async () => {
       await this.assertNoResetPending();
       await this.#recoverInterruptedWrites();
-      const resumed = await this.#readJsonFile(
-        FILES.purgeProgress,
-        PurgeProgressSchema,
-      );
-      const totals = emptyCompaction();
-      let resumedFilterSaved = false;
-      if (resumed?.stage === "filter_saved") {
-        // Stopped around saving its filter: save it (if it was not), then
-        // the sweep below finishes the purge. A path filter needs a usable
-        // key, as when it was first requested.
-        if (resumed.filter.project_path_prefix !== undefined) {
-          await this.#assertPathMatchable();
-        }
-        resumedFilterSaved = await this.#saveFilter(resumed.filter);
-      } else if (resumed !== null) {
-        addCounts(totals, await this.#finishPurge(resumed));
-      }
-
-      // Stage 2: persist the filter before anything is removed. Progress,
-      // holding the filter, is recorded first, so an interruption anywhere
-      // is reported by status and finished by `purge --resume`.
-      const state = await this.#readPurgeState();
-      let filterAdded = false;
-      if (filter !== null && !containsFilter(state.filters, filter)) {
-        if (filter.project_path_prefix !== undefined) {
-          await this.#assertPathMatchable();
-        }
-        await this.#writeJsonFile(FILES.purgeProgress, {
-          filter,
-          schema_version: 1,
-          stage: "filter_saved",
-        });
-        await this.#checkpoint("purge:progress-recorded");
-        await this.#saveFilter(filter);
-        filterAdded = true;
-        await this.#checkpoint("purge:filter-appended");
-      }
-
-      // Stage 3 onwards: sweep every saved filter.
-      addCounts(totals, await this.#finishPurge(null));
-      return {
-        ...totals,
-        filter_added: filterAdded || resumedFilterSaved,
-        filters: (await this.readPurgeFilters()).length,
-        resumed_from: resumed?.stage ?? null,
-      };
+      return this.#purgeLocked(filter);
     });
+  }
+
+  /** `purge` under the lock: stages 2 onwards. */
+  async #purgeLocked(filter: PurgeFilter | null): Promise<PurgeResult> {
+    const resumed = await this.#readJsonFile(
+      FILES.purgeProgress,
+      PurgeProgressSchema,
+    );
+    const totals = emptyCompaction();
+    let resumedFilterSaved = false;
+    if (resumed?.stage === "filter_saved") {
+      // Stopped around saving its filter: save it (if it was not), then
+      // the sweep below finishes the purge. A path filter needs a usable
+      // key, as when it was first requested.
+      if (resumed.filter.project_path_prefix !== undefined) {
+        await this.#assertPathMatchable();
+      }
+      resumedFilterSaved = await this.#saveFilter(resumed.filter);
+    } else if (resumed !== null) {
+      addCounts(totals, await this.#finishPurge(resumed));
+    }
+
+    // Stage 2: persist the filter before anything is removed. Progress,
+    // holding the filter, is recorded first, so an interruption anywhere
+    // is reported by status and finished by `purge --resume`.
+    const state = await this.#readPurgeState();
+    let filterAdded = false;
+    if (filter !== null && !containsFilter(state.filters, filter)) {
+      if (filter.project_path_prefix !== undefined) {
+        await this.#assertPathMatchable();
+      }
+      await this.#writeJsonFile(FILES.purgeProgress, {
+        filter,
+        schema_version: 1,
+        stage: "filter_saved",
+      });
+      await this.#checkpoint("purge:progress-recorded");
+      await this.#saveFilter(filter);
+      filterAdded = true;
+      await this.#checkpoint("purge:filter-appended");
+    }
+
+    // Stage 3 onwards: sweep every saved filter.
+    addCounts(totals, await this.#finishPurge(null));
+    return {
+      ...totals,
+      filter_added: filterAdded || resumedFilterSaved,
+      filters: (await this.readPurgeFilters()).length,
+      resumed_from: resumed?.stage ?? null,
+    };
   }
 
   /**
