@@ -381,6 +381,9 @@ export class ConversationIngestService {
    * `unresolved` and `unregistered` cwds are resolved again each run; the
    * utterances already stored for one that now resolves take its new kind,
    * or are dropped when `excludeProjects` names the repository it became.
+   * Stored records know a cwd only by its case-folded prefix HMACs, so cwds
+   * that differ only in case and do not resolve alike are left pending:
+   * relabelling one would relabel (or drop) the other's utterances too.
    */
   async #reresolvePending(
     session: ConversationIngestSession,
@@ -388,30 +391,56 @@ export class ConversationIngestService {
     key: ConversationKey,
     config: ConversationDistillationConfig,
   ): Promise<void> {
-    const before = resolver.cache.entries;
-    const updates = new Map<string, ProjectUpdate>();
+    const entries = resolver.cache.entries;
+    const groups = new Map<
+      string,
+      {
+        readonly cwd: string;
+        readonly previous: (typeof entries)[string];
+        readonly resolved: ResolvedConversationProject;
+      }[]
+    >();
     for (const cwd of resolver.pendingCwds()) {
-      const previous = before[cwd]!;
+      // `reresolve` replaces the entry, so this one stays as it was.
+      const previous = entries[cwd]!;
       const resolved = await resolver.reresolve(cwd);
-      if (
-        resolved.kind === previous.kind &&
-        resolved.name_with_owner === previous.name_with_owner
-      ) {
-        continue;
-      }
       const projectKey = projectKeyOf(cwd, key);
       if (projectKey !== null) {
-        updates.set(projectKey, {
-          ...resolved,
-          from: {
-            kind: previous.kind,
-            name_with_owner: previous.name_with_owner,
-          },
-        });
+        pushTo(groups, projectKey, { cwd, previous, resolved });
       }
+    }
+    const updates = new Map<string, ProjectUpdate>();
+    for (const [projectKey, group] of groups) {
+      const [first] = group as [(typeof group)[number]];
+      const agree = group.every(
+        (member) =>
+          sameProject(member.previous, first.previous) &&
+          sameProject(member.resolved, first.resolved),
+      );
+      if (!agree) {
+        for (const member of group) entries[member.cwd] = member.previous;
+        continue;
+      }
+      if (sameProject(first.resolved, first.previous)) continue;
+      updates.set(projectKey, {
+        ...first.resolved,
+        from: {
+          kind: first.previous.kind,
+          name_with_owner: first.previous.name_with_owner,
+        },
+      });
     }
     await session.updateProjects(updates, config.excludeProjects);
   }
+}
+
+function sameProject(
+  left: Pick<ResolvedConversationProject, "kind" | "name_with_owner">,
+  right: Pick<ResolvedConversationProject, "kind" | "name_with_owner">,
+): boolean {
+  return (
+    left.kind === right.kind && left.name_with_owner === right.name_with_owner
+  );
 }
 
 interface RunOptions {

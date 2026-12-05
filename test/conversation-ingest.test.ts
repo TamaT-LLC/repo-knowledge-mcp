@@ -39,6 +39,7 @@ import {
 import { claudeCodeSourceAdapter } from "../src/conversation-source-claude-code.js";
 import { codexSourceAdapter } from "../src/conversation-source-codex.js";
 import type { ConversationSourceAdapter } from "../src/conversation-source.js";
+import type { ConversationGitReader } from "../src/conversation-project-resolver.js";
 import { ConversationStore } from "../src/conversation-store.js";
 import { inspectConversationStore } from "../src/doctor/checks-conversations.js";
 import { DoctorReportBuilder } from "../src/doctor/report-builder.js";
@@ -1402,5 +1403,56 @@ describe("ingest-conversations", () => {
     expect(await setup.storedUtterances()).toMatchObject([
       { project: { kind: "repository", repo_id: "R_a" } },
     ]);
+  });
+
+  it("leaves pending cwds that differ only in case and resolve apart", async () => {
+    const setup = await fixture();
+    await setup.writeConfig({ excludeProjects: ["octo/b"] });
+    const upper = join(setup.root, "Case");
+    const lower = join(setup.root, "case");
+    await mkdir(upper);
+    await mkdir(lower);
+    for (const [cwd, text] of [
+      [upper, "違う、大文字の発言"],
+      [lower, "違う、小文字の発言"],
+    ] as const) {
+      const session = id();
+      await writeLines(claudeSessionPath(setup, cwd, session), [
+        ...exchange(cwd, session, 0, text),
+      ]);
+    }
+    // git cannot answer at first, so both are held as unresolved.
+    const silent: ConversationGitReader = {
+      readMainWorktree: async () => null,
+      readOriginName: async () => {
+        throw new Error("git did not answer");
+      },
+    };
+    await setup.service({ git: silent }).ingest();
+    expect(await setup.storedUtterances()).toMatchObject([
+      { project: { kind: "unresolved" } },
+      { project: { kind: "unresolved" } },
+    ]);
+    const service = setup.service({
+      git: tableGit({ origins: { [upper]: "octo/a", [lower]: "octo/b" } }),
+      repositories: async () => [
+        repository("R_a", "octo/a"),
+        repository("R_b", "octo/b"),
+      ],
+    });
+    await service.ingest();
+    // Stored records cannot tell the two apart: neither is relabelled, and
+    // the exclusion of one removes neither.
+    const stored = await setup.storedUtterances();
+    expect(stored.map((record) => [record.text, record.project.kind])).toEqual(
+      expect.arrayContaining([
+        ["違う、大文字の発言", "unresolved"],
+        ["違う、小文字の発言", "unresolved"],
+      ]),
+    );
+    expect(stored).toHaveLength(2);
+    // They stay pending, so a later run still looks at them.
+    await service.ingest();
+    expect(await setup.storedUtterances()).toHaveLength(2);
   });
 });
