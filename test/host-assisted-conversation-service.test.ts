@@ -925,6 +925,44 @@ describe("host-assisted conversation distillation", () => {
     });
   });
 
+  it("rejects a global candidate naming the project of a sent utterance a looser policy would now cut", async () => {
+    const globalConfig = config({
+      hostAssisted: {
+        allowConversationContentTransmission: true,
+        allowGlobalStore: true,
+        enabled: true,
+      },
+    });
+    const denied = ["R_secret"];
+    const context = await setup({ config: globalConfig, denied });
+    const long = (marker: string) => `${ASK} ${marker} ${"あ".repeat(2_000)}`;
+    // The same repository checked out under another directory name.
+    const other = { ...APP, raw_path: "/home/tester/work/legacyclone" };
+    await save([
+      draft({ project: other, text: long("app-1") }),
+      draft({ text: long("app-2") }),
+      draft({ text: long("app-3") }),
+      draft({ project: DENIED, text: long("secret-1") }),
+      draft({ project: DENIED, text: long("secret-2") }),
+    ]);
+    await distill(context);
+    const prepared = await context.service.prepare({
+      target: { kind: "global" },
+    });
+    if (prepared.state !== "prepared") throw new Error("not prepared");
+    const job = prepared.jobs[0] as ConversationExtractJob;
+    expect(job.utterances.some((u) => u.text.includes("app-1 "))).toBe(true);
+    const cited = job.utterances.find((u) => u.text.includes("app-2 "))!;
+    // Allowed again: the oldest, from legacyclone, is now cut for length.
+    denied.length = 0;
+    await expect(
+      extract(context, job, {
+        candidates: [candidate([cited.id], { detail: "Seen in legacyclone." })],
+        skip_reason: null,
+      }),
+    ).rejects.toMatchObject({ code: "CONVERSATION_OUTPUT_INVALID" });
+  });
+
   it("refuses an extract lease another server process prepared, and still replays", async () => {
     const context = await setup();
     const job = await preparedJob(context);
