@@ -83,6 +83,7 @@ const FILES = Object.freeze({
   purgeProgress: "purge-progress.json",
   resetPending: "reset-pending.json",
   routeCache: "route-cache.json",
+  transmission: "transmission-stats.json",
   utterances: "utterances.jsonl",
 });
 
@@ -96,6 +97,7 @@ const ATOMICALLY_WRITTEN_FILES: ReadonlySet<string> = new Set([
   FILES.purgeProgress,
   FILES.resetPending,
   FILES.routeCache,
+  FILES.transmission,
   FILES.utterances,
 ]);
 
@@ -532,6 +534,16 @@ const COMPACTION_TARGETS: readonly CompactionTarget[] = [
  * lock, so purge and reset-key (and job creation, in a later phase) can
  * never deadlock.
  */
+const TransmissionTotalsSchema = z.strictObject({
+  host_assisted: z.number().int().nonnegative(),
+  provider: z.number().int().nonnegative(),
+});
+
+/** Conversation content characters sent, by route (`conversations status`). */
+export type TransmissionTotals = z.infer<typeof TransmissionTotalsSchema>;
+
+const NO_TRANSMISSION: TransmissionTotals = { host_assisted: 0, provider: 0 };
+
 export class ConversationStore {
   readonly directory: string;
   readonly #checkpoint: NonNullable<ConversationStoreOptions["checkpoint"]>;
@@ -613,6 +625,37 @@ export class ConversationStore {
   /** The user's purge conditions (not the identities of linked copies). */
   async readPurgeFilters(): Promise<PurgeFilter[]> {
     return (await this.#readPurgeState()).filters;
+  }
+
+  /** Characters of conversation content sent so far, by route. */
+  async readTransmissionTotals(): Promise<TransmissionTotals> {
+    if (!(await this.#directoryExists())) return { ...NO_TRANSMISSION };
+    return (
+      (await this.#readJsonFile(
+        FILES.transmission,
+        TransmissionTotalsSchema,
+      )) ?? {
+        ...NO_TRANSMISSION,
+      }
+    );
+  }
+
+  /**
+   * Adds characters sent on a route. Takes `.lock`, so a caller must not
+   * hold a store writer lock (lock order: `.lock`, then a store).
+   */
+  async recordTransmission(
+    route: keyof TransmissionTotals,
+    characters: number,
+  ): Promise<void> {
+    if (characters === 0) return;
+    await this.#withLock(async () => {
+      const totals = await this.readTransmissionTotals();
+      await this.#writeJsonFile(FILES.transmission, {
+        ...totals,
+        [route]: totals[route] + characters,
+      });
+    });
   }
 
   /** Every record in `utterances.jsonl` (an incomplete last line is ignored). */
