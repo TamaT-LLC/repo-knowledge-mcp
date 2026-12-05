@@ -200,6 +200,23 @@ describe("cluster assignment", () => {
     );
   });
 
+  it("keeps an unclosed code fence from hiding the next utterance of its episode", () => {
+    const [fenced, plain] = [
+      utterance({ session_id: "s1" }),
+      utterance({ session_id: "s1" }),
+    ]
+      .sort((left, right) => (left.utterance_id < right.utterance_id ? -1 : 1))
+      .map((record, index) => ({
+        ...record,
+        text: index === 0 ? "```\nnpm run build\nexit 1" : ASK,
+      }));
+    const other = utterance({ session_id: "s2", text: ASK });
+    const { clusters } = assignEpisodes(candidates(fenced!, plain!, other), []);
+    expect([...clusters.values()]).toEqual([
+      [fenced!, plain!, other].map((record) => record.utterance_id).sort(),
+    ]);
+  });
+
   it("breaks a tie between existing clusters by the lower cluster ID", () => {
     const one = utterance({ session_id: "s1", text: ASK });
     const two = utterance({ session_id: "s2", text: ASK });
