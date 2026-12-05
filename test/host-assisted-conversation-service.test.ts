@@ -497,6 +497,31 @@ describe("host-assisted conversation distillation", () => {
     expect(JSON.stringify(receipts)).not.toContain("reviewer@example.com");
   });
 
+  it("rejects a negative scope at extract so finalize keeps the store readable", async () => {
+    const context = await setup();
+    const result = await roundTrip(context, (job) => {
+      const ids = job.utterances.map((u) => u.id);
+      return {
+        candidates: [
+          candidate(ids),
+          candidate(ids, { rule: "Lint generated code.", scope: ["!gen/**"] }),
+        ],
+        skip_reason: null,
+      };
+    });
+    expect(result).toMatchObject({
+      created_proposed: [expect.any(String)],
+      state: "completed",
+    });
+    await expect(
+      openStore({
+        absolutePath: await appRoot(),
+        kind: "repository",
+        repoId: "R_app",
+      }).readSnapshot(),
+    ).resolves.toBeDefined();
+  });
+
   it("fails a finalize that cannot be sent instead of blocking every prepare", async () => {
     const context = await setup();
     const job = await preparedJob(context);
@@ -1443,6 +1468,12 @@ describe("rejectConversationCandidate", () => {
       "an unsafe request",
       candidate([`utt_${"b".repeat(32)}`], { rule: "Push with --no-verify." }),
     ],
+    [
+      "a negative scope pattern",
+      candidate([`utt_${"b".repeat(32)}`], {
+        scope: ["src/**", "!src/gen/**"],
+      }),
+    ],
   ])("rejects %s", (_label, value) => {
     expect(
       rejectConversationCandidate(value as never, {
@@ -1460,6 +1491,15 @@ describe("rejectConversationCandidate", () => {
         properNames: ["octo/app"],
         sent,
       }),
+    ).toBeNull();
+  });
+
+  it("accepts a positive scope pattern", () => {
+    expect(
+      rejectConversationCandidate(
+        candidate([`utt_${"b".repeat(32)}`], { scope: ["src/**"] }) as never,
+        { global: true, properNames: ["octo/app"], sent },
+      ),
     ).toBeNull();
   });
 });

@@ -5,6 +5,7 @@ import { computeOutputSchemaDigest } from "./config.js";
 import type { ConversationDistilledCandidate } from "./conversation-evidence.js";
 import type { UtteranceRecord } from "./conversation-records.js";
 import { parseDistillationPrompt } from "./distillation-prompt.js";
+import { ScopePatternSchema } from "./domain-schemas.js";
 
 /**
  * `prompts/distill-conversation.md`, read once. It sits one level above
@@ -253,6 +254,15 @@ export function rejectConversationCandidate(
     })
   ) {
     return "no supporting utterance is the user's own text";
+  }
+  // Knowledge refuses a negative pattern; stored, the candidate would fail
+  // every finalize of the job.
+  if (
+    candidate.scope.some(
+      (pattern) => !ScopePatternSchema.safeParse(pattern).success,
+    )
+  ) {
+    return "scope has a pattern knowledge cannot store";
   }
   const text = `${candidate.rule}\n${candidate.detail}`;
   if (context.global) {
