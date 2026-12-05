@@ -737,11 +737,12 @@ export class ConversationStore {
   async saveUtterances(
     drafts: readonly UtteranceDraft[],
     config: ConversationDistillationConfig,
-    now: Date = this.#clock(),
+    now?: Date,
   ): Promise<SaveUtterancesResult> {
     return this.#withLock(async () => {
       await this.assertNoResetPending();
-      return this.#saveUtterancesLocked(drafts, config, now);
+      // Read once the lock is held: a wait must not leave the cutoff stale.
+      return this.#saveUtterancesLocked(drafts, config, now ?? this.#clock());
     });
   }
 
