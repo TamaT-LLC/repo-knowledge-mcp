@@ -427,7 +427,9 @@ export function createJobStateMachine<TJob extends JobLifecycle>(
       case types.redistillRequested:
         return 5;
       default:
-        return record.record_type in extraEvents ? 3 : 0;
+        // A subject's own events (a conversation job's abandon) end the
+        // generation: at the same time, every other event of it came first.
+        return record.record_type in extraEvents ? 6 : 0;
     }
   }
 

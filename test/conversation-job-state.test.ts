@@ -183,6 +183,61 @@ describe("conversation job records", () => {
     expect(job).toMatchObject({ last_error: null, state: "pending" });
   });
 
+  it.each<[string, readonly CanonicalJsonlRecord[], CanonicalJsonlRecord]>([
+    [
+      "a lease expiry",
+      [created, leased],
+      event("ConversationDistillJobLeaseExpired", generation, EXPIRY),
+    ],
+    [
+      "a revoked lease",
+      [
+        created,
+        leased,
+        event("ConversationDistillJobAwaitingFinalize", generation, LATER),
+      ],
+      event("ConversationDistillJobLeaseRevoked", generation, EXPIRY),
+    ],
+    [
+      "a retry",
+      [
+        created,
+        leased,
+        event(
+          "ConversationDistillJobFailed",
+          {
+            ...generation,
+            failure_kind: "model",
+            last_error: "model unavailable",
+            next_retry_at: null,
+          },
+          LATER,
+        ),
+      ],
+      event(
+        "ConversationDistillJobRedistillRequested",
+        { ...generation, distillation_key: KEY },
+        EXPIRY,
+      ),
+    ],
+  ])(
+    "fold an abandon recorded at the same time as %s after it, in either order",
+    (_name, before, same) => {
+      const abandon = abandoned("utterances_purged", EXPIRY, 1);
+      for (const records of [
+        [...before, same, abandon],
+        [...before, abandon, same],
+      ]) {
+        expect(reduceConversationDistillJobRecords(records)).toEqual([
+          expect.objectContaining({
+            last_error: "utterances_purged",
+            state: "failed",
+          }),
+        ]);
+      }
+    },
+  );
+
   it("refuse a worker finishing a job after it was abandoned", () => {
     expect(() =>
       reduceConversationDistillJobRecords([
