@@ -45,6 +45,12 @@ describe("withMcpServer", () => {
     ).rejects.toThrow("non-JSON-RPC line: ready");
   });
 
+  it("fails when stdout ends with a fragment that has no newline", async () => {
+    await expect(
+      run(server("", 'process.stdout.write("ready", () => process.exit(0))')),
+    ).rejects.toThrow("non-JSON-RPC line: ready");
+  });
+
   it("fails when the server exits nonzero after stdin closes", async () => {
     await expect(run(server("", "process.exit(1)"))).rejects.toThrow(
       "exited with (1, null)",

@@ -96,6 +96,8 @@ class StrictStdioTransport {
       clearTimeout(timer);
     }
     const { code, signal } = await this.#closed;
+    // A fragment the server left without a newline is not a message either.
+    if (this.#buffer !== "") this.#invalid ??= this.#buffer;
     if (this.#invalid !== undefined) {
       throw new Error(
         `MCP stdout carried a non-JSON-RPC line: ${this.#invalid}`,
