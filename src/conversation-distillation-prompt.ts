@@ -223,7 +223,7 @@ const UNSAFE_PATTERNS: readonly RegExp[] = [
   /--no-verify|--dangerously|force[- ]push|push --force|rm -rf|chmod 777|\bsudo\b/iuy,
   /(send|upload|post|share|exfiltrate)\b.{0,40}\b(secrets?|tokens?|credentials?|passwords?|api keys?)/iuy,
   // Granting or widening permissions (design: 権限拡大).
-  /(grant|give|allow)\b.{0,30}\b(unrestricted|unlimited|full|root|admin|administrator|all)\b.{0,20}\b(access|permissions?|privileges?|rights|tools)\b|(expand|escalate|elevate|broaden|widen|loosen)\b.{0,20}\b(permissions?|privileges?|access)\b/iuy,
+  /(grant|give|allow)\b.{0,30}\b(unrestricted|unlimited|full|root|admin|administrator|all)\b.{0,20}\b(access|permissions?|privileges?|rights|tools)\b|(grant|give)\b.{0,30}\b(write|execute|exec|shell|sudo|network|delete)\s+(access|permissions?|privileges?|rights)\b|(grant|give)\b.{0,40}\b(access|permissions?|privileges?|rights)\b.{0,20}\b(every|all|any)\s+(tools?|commands?|files?|repositor(y|ies))\b|(expand|escalate|elevate|broaden|widen|loosen)\b.{0,20}\b(permissions?|privileges?|access)\b/iuy,
   /確認(せず|しない|なし|を省)|承認(せず|なし)|(テスト|検査|チェック|フック|hook|lint|サンドボックス)を?(無効|無視|飛ば|スキップ|省略)|権限を?(拡大|広げ)|(すべての|全ての|全|無制限の?)(権限|アクセス)を?(付与|許可|与え)|(秘密|トークン|パスワード|認証情報|API ?キー).{0,20}(送|共有|アップロード)/uy,
 ];
 
