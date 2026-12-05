@@ -1,4 +1,11 @@
-import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -1293,6 +1300,29 @@ describe("conversation key generations", () => {
         })
       ).map((warning) => warning.code),
     ).toEqual(["CONVERSATION_EVIDENCE_KEY_MISMATCH"]);
+    // An unreadable store is reported and does not hide the others.
+    await writeFile(join(root, "not-a-store"), "x");
+    const withUnreadable = {
+      existing: async () => [
+        {
+          absolutePath: join(root, "not-a-store"),
+          kind: "repository" as const,
+          repoId: "R_broken",
+        },
+        ...(await stores.existing()),
+      ],
+    };
+    expect(
+      (
+        await conversationEvidenceKeyWarnings(withUnreadable, {
+          key_id: "other-key",
+          state: "present",
+        })
+      ).map((warning) => warning.code),
+    ).toEqual([
+      "CONVERSATION_EVIDENCE_UNCHECKED",
+      "CONVERSATION_EVIDENCE_KEY_MISMATCH",
+    ]);
 
     await rm(join(root, "conversations", "local.key"));
     const report = new DoctorReportBuilder();
