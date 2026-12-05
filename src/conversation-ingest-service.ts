@@ -66,6 +66,10 @@ import {
   type SupersededPair,
   type UtteranceDraft,
 } from "./conversation-store.js";
+import {
+  ConversationJobCoordinator,
+  storageRootJobStores,
+} from "./conversation-job-coordinator.js";
 import { computeByteSha256 } from "./knowledge-document.js";
 import { FileLockTimeoutError } from "./posix-file-lock.js";
 import type { ResolvedRepository } from "./repository-registry.js";
@@ -160,6 +164,21 @@ export class ConversationIngestService {
     this.#now = options.now ?? (() => performance.now());
   }
 
+  /**
+   * A purge that ingest finishes (#updateProjects) runs the same canonical
+   * follow-ups as `conversations purge`: evidence withdrawal and job failure.
+   */
+  #store(): ConversationStore {
+    const storageRoot = this.#options.storageRoot;
+    return new ConversationStore(storageRoot, {
+      clock: this.#clock,
+      followUp: new ConversationJobCoordinator(
+        storageRootJobStores(storageRoot, this.#options.repositories),
+        { now: this.#clock },
+      ),
+    });
+  }
+
   /** The CLI: no interval floor and no deadline. */
   async ingest(
     request: ConversationIngestRequest = {},
@@ -167,9 +186,7 @@ export class ConversationIngestService {
     const dryRun = request.dryRun === true;
     const enabled = await this.#enabledConfig(!dryRun);
     if ("state" in enabled) return enabled;
-    const store = new ConversationStore(this.#options.storageRoot, {
-      clock: this.#clock,
-    });
+    const store = this.#store();
     const run = (session: ConversationIngestSession) =>
       this.#run(session, enabled.config, {
         deadline: null,
@@ -198,9 +215,7 @@ export class ConversationIngestService {
     // Like the CLI, a dry run leaves the config's permissions alone.
     const enabled = await this.#enabledConfig(!dryRun);
     if ("state" in enabled) return enabled;
-    const store = new ConversationStore(this.#options.storageRoot, {
-      clock: this.#clock,
-    });
+    const store = this.#store();
     try {
       return await withResetPendingAsState(() =>
         store.withIngestLock(
