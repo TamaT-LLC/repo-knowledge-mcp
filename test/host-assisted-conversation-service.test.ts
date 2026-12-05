@@ -592,6 +592,69 @@ describe("host-assisted conversation distillation", () => {
     expect(JSON.stringify(result)).not.toContain("denied-marker");
   });
 
+  /** A stored rule whose detail fails the check, as an older version saved it. */
+  async function sensitiveRule(context: Setup) {
+    sensitiveCheck.off = true;
+    await roundTrip(context, (job) => ({
+      candidates: [
+        candidate(
+          job.utterances.map((u) => u.id),
+          { detail: "Mail reviewer@example.com before committing." },
+        ),
+      ],
+      skip_reason: null,
+    }));
+    sensitiveCheck.off = false;
+    now += 3_600_000;
+  }
+
+  it("fails an extract whose existing-knowledge matches cannot be sent", async () => {
+    const context = await setup();
+    await sensitiveRule(context);
+    const job = await preparedJob(context);
+    await expect(
+      extract(context, job, {
+        candidates: [candidate(job.utterances.map((u) => u.id))],
+        skip_reason: null,
+      }),
+    ).rejects.toMatchObject({ code: "SENSITIVE_CONTENT_DETECTED" });
+    const projected = await domain(await appRoot());
+    expect(
+      projected.conversationJobs.find((j) => j.job_id === job.job_id),
+    ).toMatchObject({
+      last_error: "sensitive_content_detected",
+      state: "failed",
+    });
+    expect(
+      projected.conversationSubmissionReceipts.filter(
+        (r) => r.job_id === job.job_id,
+      ),
+    ).toEqual([]);
+  });
+
+  it("fails a finalize resume whose existing-knowledge matches cannot be sent", async () => {
+    const context = await setup();
+    await sensitiveRule(context);
+    const job = await preparedJob(context);
+    // Extracted by a version that did not check the matches.
+    sensitiveCheck.off = true;
+    await extract(context, job, {
+      candidates: [candidate(job.utterances.map((u) => u.id))],
+      skip_reason: null,
+    });
+    sensitiveCheck.off = false;
+    now += 6 * 60_000;
+    const result = await prepareOne(context);
+    expect(result.jobs).toEqual([]);
+    expect(result.blocked_jobs).toEqual([
+      expect.objectContaining({
+        job: expect.objectContaining({ job_id: job.job_id, state: "failed" }),
+        reason: "sensitive_content_detected",
+      }),
+    ]);
+    expect(JSON.stringify(result)).not.toContain("reviewer@example.com");
+  });
+
   it("re-leases an expired extract and refuses the old token", async () => {
     const context = await setup();
     const job = await preparedJob(context);

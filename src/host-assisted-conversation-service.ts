@@ -249,6 +249,8 @@ interface ExtractCommit {
     readonly match_set_digest: string;
     readonly possible_matches: ConversationPossibleMatches;
   } | null;
+  /** Finalize material that cannot be sent; the job failed with it. */
+  readonly sensitive?: SensitiveContentTransmissionError;
   readonly stable?: unknown;
 }
 
@@ -518,6 +520,34 @@ export class HostAssistedConversationService {
             value: { error: outcome.message } as const,
           };
         }
+        const matches =
+          outcome.kind === "candidates"
+            ? resolveConversationPossibleMatches(accepted, view, {
+                memberUtteranceIds: current.member_utterance_ids,
+                storeId: current.store_id,
+              })
+            : null;
+        // Existing knowledge returned as finalize material is checked as a
+        // finalize prepare checks it: the job fails rather than send it.
+        const sensitive =
+          matches === null
+            ? null
+            : sensitiveContentError({
+                candidates: accepted,
+                possible_matches: matches.possible_matches,
+              });
+        if (sensitive !== null) {
+          writer.job("failed", {
+            ...generation,
+            failure_kind: "system",
+            last_error: "sensitive_content_detected",
+            next_retry_at: null,
+          });
+          return {
+            transaction: writer.transaction(),
+            value: { sensitive } as const,
+          };
+        }
         const stable =
           outcome.kind === "skipped"
             ? { skip_reason: outcome.reason, state: "skipped" as const }
@@ -537,19 +567,14 @@ export class HostAssistedConversationService {
           transaction: writer.transaction(),
           value: {
             leaseExpiresAt: current.lease_expires_at!,
-            matches:
-              outcome.kind === "candidates"
-                ? resolveConversationPossibleMatches(accepted, view, {
-                    memberUtteranceIds: current.member_utterance_ids,
-                    storeId: current.store_id,
-                  })
-                : null,
+            matches,
             stable,
           },
         };
       },
       () => this.#conversationView(),
     );
+    if (committed.sensitive !== undefined) throw committed.sensitive;
     if (committed.error !== undefined) {
       throw new HostAssistedConversationError(
         "CONVERSATION_OUTPUT_INVALID",
@@ -906,9 +931,18 @@ export class HostAssistedConversationService {
             : "transmission_denied_by_policy",
       };
     }
+    // Existing knowledge is finalize material too: checked with the
+    // candidates, and exactly what is checked is returned.
+    const matches = resolveConversationPossibleMatches(
+      candidates,
+      await openStore(store).readKnowledgeSearchView(
+        conversationMergeSearchRequests(candidates, job.store_id),
+      ),
+      { memberUtteranceIds: job.member_utterance_ids, storeId: job.store_id },
+    );
     try {
       assertNoSensitiveContent(
-        { candidates },
+        { candidates, possible_matches: matches.possible_matches },
         "conversation_host_assisted_payload",
       );
     } catch (error) {
@@ -935,13 +969,6 @@ export class HostAssistedConversationService {
     if (leased === null) {
       return { job: metadata(job), reason: "lease_expired_during_prepare" };
     }
-    const view = await openStore(store).readKnowledgeSearchView(
-      conversationMergeSearchRequests(candidates, job.store_id),
-    );
-    const matches = resolveConversationPossibleMatches(candidates, view, {
-      memberUtteranceIds: job.member_utterance_ids,
-      storeId: job.store_id,
-    });
     const request = {
       job_id: job.job_id,
       lease_generation: leased.job.lease_generation,
@@ -1319,14 +1346,18 @@ function isLeasable(job: ConversationDistillJob, now: number): boolean {
  * material, or sent again.
  */
 function hasSensitiveContent(candidate: unknown): boolean {
+  return sensitiveContentError({ candidates: [candidate] }) !== null;
+}
+
+/** The refusal for finalize material that cannot be sent, or `null`. */
+function sensitiveContentError(
+  material: unknown,
+): SensitiveContentTransmissionError | null {
   try {
-    assertNoSensitiveContent(
-      { candidates: [candidate] },
-      "conversation_host_assisted_payload",
-    );
-    return false;
+    assertNoSensitiveContent(material, "conversation_host_assisted_payload");
+    return null;
   } catch (error) {
-    if (error instanceof SensitiveContentTransmissionError) return true;
+    if (error instanceof SensitiveContentTransmissionError) return error;
     throw error;
   }
 }

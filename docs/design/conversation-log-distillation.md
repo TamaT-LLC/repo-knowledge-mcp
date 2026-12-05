@@ -636,6 +636,7 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - merge の候補検索は FTS の `literal_terms`（語の OR）で、カテゴリは絞らない。候補ごとに上位 8 件と、job の構成発言がすでに evidence を持つナレッジを返す
 - `contradicts` の新旧は、双方の `supports` の最も新しい時刻で比べる（対象側は PR evidence の `observed_at` も数える）。同時刻は候補が新しくないとみなし、対象に evidence がなければ候補が新しいとみなす。候補が古いか同時刻の場合と、active な対象への提案の場合は、対象に `contradicts` の evidence を付ける
 - extract と finalize の間に保存期間で消えた発言を根拠にした evidence は作らない。`supports` の発言がすべて消えた候補は、ナレッジも変更提案も作らずに捨てる。変更提案の紐付け record には、新しく作った evidence だけでなく、引用した発言の既存の active な evidence も入れる。finalize で削除条件に当たった job は `Obsoleted` にし、receipt を書かない
+- finalize の材料として返す既存ナレッジ（`possible_matches`）も、候補と同じ送信前の機密検査に通す。PR 用の finalize の prepare と同じく、通らなければ返さずに job を `Failed`（system、`sensitive_content_detected`）にする。extract の submit では receipt を書かずに `SENSITIVE_CONTENT_DETECTED` を返し、lease し直した finalize の prepare では `blocked_jobs` に理由を返す
 - lease が切れた finalize を prepare し直すときは、送信の方針をもう一度当てる。候補が引用した発言のどれかを方針が拒否するようになっていれば、候補の一部だけを送ることはせず（候補の集合は extract の receipt に結ばれている）、job を `transmission_denied_by_policy` で failed にする
 - 貼り付けだけの根拠は、`paste` の flag があり修正シグナルがない発言とする
 - 送信した字数は経路ごとに `conversations/transmission-stats.json`（`.lock` の下）に足し、`conversations status` の `transmitted_characters` で示す
