@@ -39,6 +39,21 @@ import { RepositoryRegistry } from "../src/repository-registry.js";
 import { ReviewInboxService } from "../src/review-inbox-service.js";
 import { captureCanonicalStateReadOnly } from "../src/sqlite-projection.js";
 
+/** Lets a test store a candidate as a version without the extract check did. */
+const sensitiveCheck = vi.hoisted(() => ({ off: false }));
+vi.mock("../src/sensitive-content.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../src/sensitive-content.js")>();
+  return {
+    ...actual,
+    assertNoSensitiveContent: (
+      ...args: Parameters<typeof actual.assertNoSensitiveContent>
+    ) => {
+      if (!sensitiveCheck.off) actual.assertNoSensitiveContent(...args);
+    },
+  };
+});
+
 const START = Date.parse("2026-11-20T00:00:00.000Z");
 const ASK = "コミットの前に必ずテストを実行してください";
 const APP = {
@@ -64,6 +79,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  sensitiveCheck.off = false;
   vi.restoreAllMocks();
   await rm(root, { force: true, recursive: true });
 });
@@ -444,9 +460,35 @@ describe("host-assisted conversation distillation", () => {
     );
   });
 
+  it("rejects a candidate with sensitive content at extract and keeps the rest", async () => {
+    const context = await setup();
+    const job = await preparedJob(context);
+    const ids = job.utterances.map((u) => u.id);
+    const extracted = await extract(context, job, {
+      candidates: [
+        candidate(ids),
+        candidate(ids, {
+          detail: "Mail reviewer@example.com before committing.",
+        }),
+      ],
+      skip_reason: null,
+    });
+    expect(extracted).toMatchObject({
+      candidates: [expect.anything()],
+      state: "merge_decision_required",
+      validation_failures: 1,
+    });
+    expect(JSON.stringify(extracted)).not.toContain("reviewer@example.com");
+    const receipts = (await domain(await appRoot()))
+      .conversationSubmissionReceipts;
+    expect(JSON.stringify(receipts)).not.toContain("reviewer@example.com");
+  });
+
   it("fails a finalize that cannot be sent instead of blocking every prepare", async () => {
     const context = await setup();
     const job = await preparedJob(context);
+    // Stored by a version that did not check candidates at extract.
+    sensitiveCheck.off = true;
     await extract(context, job, {
       candidates: [
         candidate(
@@ -456,6 +498,7 @@ describe("host-assisted conversation distillation", () => {
       ],
       skip_reason: null,
     });
+    sensitiveCheck.off = false;
     now += 6 * 60_000;
     const first = await prepareOne(context);
     expect(first.jobs).toEqual([]);

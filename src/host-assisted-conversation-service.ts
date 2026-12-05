@@ -409,7 +409,7 @@ export class HostAssistedConversationService {
         properNames,
         sent: jobInput.sent,
       });
-      if (reason !== null) {
+      if (reason !== null || hasSensitiveContent(candidate)) {
         rejected += 1;
         continue;
       }
@@ -1231,6 +1231,24 @@ function isLeasable(job: ConversationDistillJob, now: number): boolean {
     (job.state === "processing" || job.state === "awaiting_finalize") &&
     Date.parse(job.lease_expires_at!) <= now
   );
+}
+
+/**
+ * The check a finalize prepare runs on the stored candidates, run on each
+ * candidate at extract: what fails it is never stored, returned as finalize
+ * material, or sent again.
+ */
+function hasSensitiveContent(candidate: unknown): boolean {
+  try {
+    assertNoSensitiveContent(
+      { candidates: [candidate] },
+      "conversation_host_assisted_payload",
+    );
+    return false;
+  } catch (error) {
+    if (error instanceof SensitiveContentTransmissionError) return true;
+    throw error;
+  }
 }
 
 function metadata(job: ConversationDistillJob) {

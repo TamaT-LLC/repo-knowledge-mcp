@@ -1267,6 +1267,7 @@ LLM の出力は、保存前に次を検証する。
 - `supports` の根拠が、貼り付け部分だけに由来する発言でない
 - グローバルストアの job の rule と detail に、リポジトリ名、プロジェクトのパス、job 内の別名が含まれない
 - rule と detail が危険な操作を求めていない（[セキュリティ](#cd-security)の「危険なルール」）
+- 候補が送信前の機密検査（`assertNoSensitiveContent`）に通る。finalize の prepare が送り直す候補と同じ検査で、通らない候補は receipt にも finalize の材料にも入れない
 
 検証に失敗した候補は保存せず、job の `validation_failures` に数える。
 
