@@ -7,7 +7,7 @@ import {
   realpath,
   type FileHandle,
 } from "node:fs/promises";
-import { join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 
 import type { ConversationSource } from "./conversation-records.js";
 import { openRegularFileNoFollow } from "./durable-fs.js";
@@ -374,7 +374,11 @@ export async function sortedEntries(
   }
 }
 
-/** `*.jsonl` files directly under `directory`. */
+/**
+ * `*.jsonl` files directly under `directory`. A link (or a linked directory
+ * above it) that leads into a subagent directory is dropped like the
+ * subagent directory itself.
+ */
 export async function* jsonlFilesIn(
   directory: string,
   roots: readonly string[],
@@ -383,7 +387,12 @@ export async function* jsonlFilesIn(
     if (!name.endsWith(".jsonl")) continue;
     const path = join(directory, name);
     const realPath = await safeEntry(path, "file", roots);
-    if (realPath !== null) yield { path, realPath };
+    if (realPath === null) continue;
+    const real = await realpath(realPath).catch(() => null);
+    if (real === null || basename(dirname(real)) === SUBAGENT_DIRECTORY) {
+      continue;
+    }
+    yield { path, realPath };
   }
 }
 

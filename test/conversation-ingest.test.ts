@@ -1528,4 +1528,33 @@ describe("ingest-conversations", () => {
       (await setup.storedUtterances()).map((record) => record.project.kind),
     ).toEqual(["repository", "repository", "repository"]);
   });
+
+  it("does not read a subagent transcript through a symlink", async () => {
+    const setup = await fixture();
+    await setup.writeConfig({});
+    const session = id();
+    const directory = join(
+      setup.home,
+      ".claude",
+      "projects",
+      claudeProjectDirectory(setup.work),
+    );
+    const subagent = await writeLines(
+      join(directory, session, "subagents", "agent-1.jsonl"),
+      exchange(setup.work, session, 0, "違う、委託された発言"),
+    );
+    await symlink(subagent, join(directory, `${id()}.jsonl`));
+    const codexDay = join(setup.home, ".codex", "sessions", "2026", "11", "01");
+    const codexSubagent = await writeLines(
+      join(setup.home, ".codex", "sessions", "subagents", "rollout-1.jsonl"),
+      [
+        codexMetaLine({ cwd: setup.work, sessionId: id(), timestamp: at(0) }),
+        codexUserLine({ text: "違う、委託された発言", timestamp: at(1) }),
+      ],
+    );
+    await mkdir(codexDay, { recursive: true });
+    await symlink(codexSubagent, join(codexDay, "rollout-link.jsonl"));
+    await setup.service().ingest();
+    expect(await setup.storedUtterances()).toEqual([]);
+  });
 });
