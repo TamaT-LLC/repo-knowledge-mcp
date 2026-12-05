@@ -98,10 +98,34 @@ export async function* parseSourceLines(
   }
 }
 
+/**
+ * Whether a listing saw everything it looked for. A directory or entry that
+ * exists but cannot be read clears `complete`; a missing one does not, since
+ * its logs are gone.
+ */
+export interface ListingStatus {
+  complete: boolean;
+}
+
+/** Clears `complete` unless the error says the path does not exist. */
+function noteListingError(status: ListingStatus | undefined, error: unknown) {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (status !== undefined && code !== "ENOENT" && code !== "ENOTDIR") {
+    status.complete = false;
+  }
+}
+
 export interface ConversationSourceAdapter {
   readonly source: ConversationSource;
-  /** Files under `home`; subagent files are dropped by path, never opened. */
-  listFiles(home: string, userHome: string): AsyncIterable<SourceFile>;
+  /**
+   * Files under `home`; subagent files are dropped by path, never opened.
+   * A directory that cannot be read clears `status.complete`.
+   */
+  listFiles(
+    home: string,
+    userHome: string,
+    status?: ListingStatus,
+  ): AsyncIterable<SourceFile>;
   /** Complete lines from `from` on; a torn last line is left for later. */
   read(file: SourceFile, from: number): AsyncIterable<SourceLine>;
 }
@@ -288,11 +312,13 @@ export async function safeEntry(
   path: string,
   kind: "directory" | "file",
   roots: readonly string[],
+  listing?: ListingStatus,
 ): Promise<string | null> {
   let status: Awaited<ReturnType<typeof lstat>>;
   try {
     status = await lstat(path);
-  } catch {
+  } catch (error) {
+    noteListingError(listing, error);
     return null;
   }
   let target = path;
@@ -300,7 +326,8 @@ export async function safeEntry(
     try {
       target = await realpath(path);
       status = await lstat(target);
-    } catch {
+    } catch (error) {
+      noteListingError(listing, error);
       return null;
     }
     if (!roots.some((root) => isInside(root, target))) return null;
@@ -343,10 +370,14 @@ export async function listingRoots(
  * listed file is checked again when it is opened, but that check has the
  * same window without `/proc` (see `openSourceFile`), so contents outside
  * the home can leak too. The design accepts this residual risk.
+ *
+ * A directory that exists but cannot be read, or that was swapped out of the
+ * roots, clears `listing.complete`; one that is gone does not.
  */
 export async function sortedEntries(
   directory: string,
   roots: readonly string[],
+  listing?: ListingStatus,
 ): Promise<string[]> {
   const inside = (path: string | null) =>
     path !== null && roots.some((root) => isInside(root, path));
@@ -357,19 +388,26 @@ export async function sortedEntries(
     );
     try {
       const held = await handlePath(handle);
+      const outside = () => {
+        if (listing !== undefined) listing.complete = false;
+        return [];
+      };
       if (held !== NO_PROC) {
-        return inside(held) ? (await readdir(procPath(handle))).sort() : [];
+        return inside(held)
+          ? (await readdir(procPath(handle))).sort()
+          : outside();
       }
       const opened = await handle.stat();
       const leadsHere = async () =>
         inside(await pathOfSameFile(directory, opened));
-      if (!(await leadsHere())) return [];
+      if (!(await leadsHere())) return outside();
       const names = await readdir(directory);
-      return (await leadsHere()) ? names.sort() : [];
+      return (await leadsHere()) ? names.sort() : outside();
     } finally {
       await handle.close();
     }
-  } catch {
+  } catch (error) {
+    noteListingError(listing, error);
     return [];
   }
 }
@@ -382,13 +420,17 @@ export async function sortedEntries(
 export async function* jsonlFilesIn(
   directory: string,
   roots: readonly string[],
+  listing?: ListingStatus,
 ): AsyncGenerator<{ readonly path: string; readonly realPath: string }> {
-  for (const name of await sortedEntries(directory, roots)) {
+  for (const name of await sortedEntries(directory, roots, listing)) {
     if (!name.endsWith(".jsonl")) continue;
     const path = join(directory, name);
-    const realPath = await safeEntry(path, "file", roots);
+    const realPath = await safeEntry(path, "file", roots, listing);
     if (realPath === null) continue;
-    const real = await realpath(realPath).catch(() => null);
+    const real = await realpath(realPath).catch((error: unknown) => {
+      noteListingError(listing, error);
+      return null;
+    });
     if (real === null || basename(dirname(real)) === SUBAGENT_DIRECTORY) {
       continue;
     }
