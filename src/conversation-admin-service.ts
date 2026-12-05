@@ -257,8 +257,10 @@ export class ConversationAdminService implements ConversationAdminOperations {
         REPO_KNOWLEDGE_CLI_EXIT.failure,
       );
     }
+    // --plan writes nothing, the config file's mode included.
     const { config, present } = await loadConversationDistillationConfig(
       this.#storageRoot,
+      { tightenPermissions: !command.plan },
     );
     const missing = [
       ...(present ? [] : ["conversation-distillation.json"]),

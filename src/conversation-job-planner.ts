@@ -420,6 +420,9 @@ export function planCluster(
     if (same.state !== "failed") return hold("up_to_date", storeId);
     if (isAbandoned(same)) return hold("abandoned", storeId);
     if (retriesExhausted(same)) return hold("retries_exhausted", storeId);
+    // Another store's job of the cluster may still run: the cluster can
+    // move to the global store and back to this key.
+    if (jobs.some(isUnfinished)) return hold("in_progress", storeId);
     return { action: "retry", excluded, job: same, reason: "unfinished_end" };
   }
   // One job at a time per cluster: a running job finishes (or is purged)

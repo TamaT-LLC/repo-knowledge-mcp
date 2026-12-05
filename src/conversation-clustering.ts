@@ -112,7 +112,11 @@ export function normalizeForSimilarity(text: string): string {
 
 /** Character 3-grams of the normalized text, by code point. */
 export function characterTrigrams(text: string): Set<string> {
-  const characters = [...normalizeForSimilarity(text)];
+  return trigramsOfNormalized(normalizeForSimilarity(text));
+}
+
+function trigramsOfNormalized(normalized: string): Set<string> {
+  const characters = [...normalized];
   const grams = new Set<string>();
   for (let index = 0; index + 3 <= characters.length; index += 1) {
     grams.add(characters.slice(index, index + 3).join(""));
@@ -200,11 +204,15 @@ function episodeGrams(
   utteranceIds: readonly string[],
   candidates: ReadonlyMap<string, UtteranceRecord>,
 ): Set<string> {
+  // Each member is normalized on its own, so an unclosed code fence ends
+  // with its utterance instead of removing the members after it.
   const text = utteranceIds
     .map((id) => candidates.get(id)?.text)
     .filter((value) => value !== undefined)
-    .join("\n");
-  return characterTrigrams(text);
+    .map(normalizeForSimilarity)
+    .filter((value) => value !== "")
+    .join(" ");
+  return trigramsOfNormalized(text);
 }
 
 export interface ClusteringResult {
