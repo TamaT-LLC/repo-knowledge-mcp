@@ -1271,7 +1271,7 @@ export class ConversationStore {
     // would find those copies already gone and keep nothing, so a key
     // reset could let one be ingested again. This can also finish an
     // interrupted purge, with this store's follow-ups: the ingest's store
-    // must carry the canonical ones once they exist.
+    // carries the canonical ones (evidence withdrawal, job failure).
     const purge = await this.#effectivePurgeState();
     if (purge.filters.some((filter) => filter.name_with_owner !== undefined)) {
       await this.#purgeLocked(null);

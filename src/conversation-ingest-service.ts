@@ -174,26 +174,18 @@ export class ConversationIngestService {
   }
 
   /**
-   * A purge that ingest finishes (#updateProjects) fails the jobs of the
-   * purged utterances, as `conversations purge` does; otherwise it would
-   * record the stage done and drop the IDs `purge --resume` needs.
+   * A purge that ingest finishes (#updateProjects) runs the same canonical
+   * follow-ups as `conversations purge`: evidence withdrawal and job failure.
    */
   #store(): ConversationStore {
     const storageRoot = this.#options.storageRoot;
-    const coordinator = new ConversationJobCoordinator(
-      storageRootJobStores(storageRoot, this.#options.repositories),
-      { now: this.#clock },
-    );
     return new ConversationStore(storageRoot, {
       accountNames: this.#accountNames,
       clock: this.#clock,
-      followUp: {
-        failJobsFor: (ids) => coordinator.failJobsFor(ids),
-        failJobsNotFromKey: (keyId) => coordinator.failJobsNotFromKey(keyId),
-        // Conversation evidence arrives in PR4b.
-        withdrawEvidenceFor: async () => undefined,
-        withdrawEvidenceNotFromKey: async () => undefined,
-      },
+      followUp: new ConversationJobCoordinator(
+        storageRootJobStores(storageRoot, this.#options.repositories),
+        { now: this.#clock },
+      ),
     });
   }
 
