@@ -34,6 +34,7 @@ import {
   type ConversationFinalizeJob,
 } from "../src/host-assisted-conversation-service.js";
 import { AdminPlaneService } from "../src/admin-plane-service.js";
+import { createConversationDistillationTools } from "../src/host-assisted-conversation-runtime.js";
 import { parseKnowledgeDocument } from "../src/knowledge-document.js";
 import { RepositoryRegistry } from "../src/repository-registry.js";
 import { ReviewInboxService } from "../src/review-inbox-service.js";
@@ -646,6 +647,21 @@ describe("host-assisted conversation distillation", () => {
       ]),
       state: "disabled",
     });
+  });
+
+  it("answers disabled without the settings before resolving a repository", async () => {
+    const resolveRepository = vi.fn(async () => {
+      throw new Error("no default repository");
+    });
+    const tools = createConversationDistillationTools(root, resolveRepository);
+    await expect(tools.prepare({})).resolves.toMatchObject({
+      missing_settings: expect.arrayContaining([
+        "conversation-distillation.json",
+      ]),
+      state: "disabled",
+    });
+    expect(resolveRepository).not.toHaveBeenCalled();
+    expect(await readdir(root)).toEqual([]);
   });
 
   it("M4-AC-014: drops utterances of a repository whose transmission is denied", async () => {

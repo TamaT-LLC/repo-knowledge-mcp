@@ -4,7 +4,7 @@ import { storageRootJobStores } from "./conversation-job-coordinator.js";
 import { ConversationStore } from "./conversation-store.js";
 import {
   HostAssistedConversationService,
-  type ConversationPrepareTarget,
+  type ConversationPrepareTargetInput,
   type PrepareConversationResult,
   type SubmitConversationRequest,
   type SubmitConversationResult,
@@ -53,20 +53,27 @@ export function createConversationDistillationTools(
   });
   return {
     async prepare(input) {
-      let target: ConversationPrepareTarget = { kind: "global" };
-      if (input.store !== "global") {
-        const repository = await resolveRepository({
-          ...(input.repo === undefined ? {} : { repo: input.repo }),
-          ...(input.workspace_path === undefined
-            ? {}
-            : { workspacePath: input.workspace_path }),
-        });
-        target = {
-          absolutePath: repository.absolutePath,
-          kind: "repository",
-          repoId: repository.repoId,
-        };
-      }
+      // Resolved only after the settings check, so a server without the
+      // settings answers disabled instead of a repository error.
+      const target: ConversationPrepareTargetInput =
+        input.store === "global"
+          ? { kind: "global" }
+          : {
+              kind: "repository",
+              resolve: async () => {
+                const repository = await resolveRepository({
+                  ...(input.repo === undefined ? {} : { repo: input.repo }),
+                  ...(input.workspace_path === undefined
+                    ? {}
+                    : { workspacePath: input.workspace_path }),
+                });
+                return {
+                  absolutePath: repository.absolutePath,
+                  kind: "repository",
+                  repoId: repository.repoId,
+                };
+              },
+            };
       return service.prepare({
         ...(input.limit === undefined ? {} : { limit: input.limit }),
         target,
