@@ -622,7 +622,10 @@ class IngestReader {
     totals: SourceTotals,
   ): Promise<void> {
     totals.utterances += 1;
-    const cwd = event.cwd ?? carry.cwd;
+    // History mixes projects line by line: a line names its own cwd or
+    // none. A transcript is one session, whose cwd a line may omit.
+    const cwd =
+      file.origin === "history" ? event.cwd : (event.cwd ?? carry.cwd);
     if (event.cwd !== null) carry.cwd = event.cwd;
     if (event.session_id !== null && file.origin === "transcript") {
       carry.session_id = event.session_id;

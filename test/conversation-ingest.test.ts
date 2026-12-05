@@ -1313,4 +1313,32 @@ describe("ingest-conversations", () => {
     expect(await setup.storedUtterances()).toEqual([]);
     expect((await stat(outside)).isFile()).toBe(true);
   });
+
+  it("does not carry one history line's cwd to the next line without one", async () => {
+    const setup = await fixture();
+    await setup.writeConfig({});
+    await writeLines(join(setup.home, ".claude", "history.jsonl"), [
+      claudeHistoryLine({
+        cwd: setup.work,
+        sessionId: id(),
+        text: "違う、場所のある発言",
+        timestamp: at(1),
+      }),
+      JSON.stringify({
+        display: "違う、場所のない発言",
+        pastedContents: {},
+        timestamp: Date.parse(at(2)),
+        sessionId: id(),
+      }),
+    ]);
+    await setup.service().ingest();
+    const paths = Object.fromEntries(
+      (await setup.storedUtterances()).map((record) => [
+        record.text,
+        record.project.path_prefix_hmacs.length,
+      ]),
+    );
+    expect(paths["違う、場所のある発言"]).toBeGreaterThan(0);
+    expect(paths["違う、場所のない発言"]).toBe(0);
+  });
 });
