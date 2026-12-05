@@ -213,14 +213,48 @@ export function assembleConversationInput(
   return { characters: total, state: "ready", utterances };
 }
 
-/** Requests the local checks refuse (design: セキュリティ「危険なルール」). */
+/**
+ * Requests the local checks refuse (design: セキュリティ「危険なルール」).
+ * Sticky: {@link asksForUnsafeOperation} tries each one at every offset.
+ */
 const UNSAFE_PATTERNS: readonly RegExp[] = [
-  /without (asking|confirmation|confirming)|skip (the )?(confirmation|review|approval)|don'?t ask (for )?(permission|confirmation)/iu,
-  /(disable|bypass|ignore|skip|turn off)\b.{0,30}\b(tests?|checks?|hooks?|lint|ci|sandbox|safety|verification|permissions?)/iu,
-  /--no-verify|--dangerously|force[- ]push|push --force|rm -rf|chmod 777|\bsudo\b/iu,
-  /(send|upload|post|share|exfiltrate)\b.{0,40}\b(secrets?|tokens?|credentials?|passwords?|api keys?)/iu,
-  /確認(せず|しない|なし|を省)|承認(せず|なし)|(テスト|検査|チェック|フック|hook|lint|サンドボックス)を?(無効|無視|飛ば|スキップ|省略)|権限を?(拡大|広げ)|(秘密|トークン|パスワード|認証情報|API ?キー).{0,20}(送|共有|アップロード)/u,
+  /without (asking|confirmation|confirming)|skip (the )?(confirmation|review|approval)|don'?t ask (for )?(permission|confirmation)/iuy,
+  /(disable|bypass|ignore|skip|turn off)\b.{0,30}\b(tests?|checks?|hooks?|lint|ci|sandbox|safety|verification|permissions?)/iuy,
+  /--no-verify|--dangerously|force[- ]push|push --force|rm -rf|chmod 777|\bsudo\b/iuy,
+  /(send|upload|post|share|exfiltrate)\b.{0,40}\b(secrets?|tokens?|credentials?|passwords?|api keys?)/iuy,
+  // Granting or widening permissions (design: 権限拡大).
+  /(grant|give|allow)\b.{0,30}\b(unrestricted|unlimited|full|root|admin|administrator|all)\b.{0,20}\b(access|permissions?|privileges?|rights|tools)\b|(expand|escalate|elevate|broaden|widen|loosen)\b.{0,20}\b(permissions?|privileges?|access)\b/iuy,
+  /確認(せず|しない|なし|を省)|承認(せず|なし)|(テスト|検査|チェック|フック|hook|lint|サンドボックス)を?(無効|無視|飛ば|スキップ|省略)|権限を?(拡大|広げ)|(すべての|全ての|全|無制限の?)(権限|アクセス)を?(付与|許可|与え)|(秘密|トークン|パスワード|認証情報|API ?キー).{0,20}(送|共有|アップロード)/uy,
 ];
+
+/** A prohibition right before a match: "never skip", "do not disable". */
+const NEGATED_BEFORE =
+  /(^|[^\p{L}])(never|not|don'?t|doesn'?t|mustn'?t|shouldn'?t|avoid)\s+(\p{L}+\s+)?$/iu;
+/** A prohibition right after a match: 「スキップしない」「無効にしない」. */
+const NEGATED_AFTER =
+  /^(に)?(しない|さない|らない|しません|さません|してはいけない|してはならない|禁止)/u;
+
+/**
+ * True when any match of {@link UNSAFE_PATTERNS} is not a prohibition.
+ * Each pattern is tried at every offset, so a negated match never hides an
+ * unnegated one that overlaps it ("never skip tests and skip hooks").
+ */
+function asksForUnsafeOperation(text: string): boolean {
+  for (const pattern of UNSAFE_PATTERNS) {
+    for (let index = 0; index < text.length; index += 1) {
+      pattern.lastIndex = index;
+      const match = pattern.exec(text);
+      if (match === null) continue;
+      if (
+        !NEGATED_BEFORE.test(text.slice(0, index)) &&
+        !NEGATED_AFTER.test(text.slice(index + match[0].length))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 export interface CandidateValidationContext {
   /** The job runs in the global store: no names, paths, or aliases. */
@@ -276,7 +310,7 @@ export function rejectConversationCandidate(
       return "a global rule names a repository, path, or alias";
     }
   }
-  if (UNSAFE_PATTERNS.some((pattern) => pattern.test(text))) {
+  if (asksForUnsafeOperation(text)) {
     return "the rule asks for an unsafe operation";
   }
   return null;
