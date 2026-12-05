@@ -262,6 +262,8 @@ interface ExtractCommit {
 
 /** What is sent for a job, rebuilt identically at submit. */
 interface JobInput {
+  /** Members a policy allows now, before the character limit cuts them. */
+  readonly allowed: ReadonlyMap<string, UtteranceRecord>;
   readonly input: ReturnType<typeof assembleConversationInput>;
   /** Members dropped because a policy now refuses them. */
   readonly refused: number;
@@ -464,7 +466,7 @@ export class HostAssistedConversationService {
     const sentKey = leaseKey(request.job_id, request.lease_generation);
     const recorded = this.#sentUtterances.get(sentKey);
     const sent = new Map(
-      [...jobInput.sent].filter(([id]) => recorded?.ids.has(id) === true),
+      [...jobInput.allowed].filter(([id]) => recorded?.ids.has(id) === true),
     );
     const global = job.store_id === GLOBAL_STORE_ID;
     const properNames = [...jobInput.sent.values()].flatMap((record) =>
@@ -1235,6 +1237,7 @@ export class HostAssistedConversationService {
       }
     }
     return {
+      allowed: members,
       input,
       refused,
       refusedIds,

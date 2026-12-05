@@ -887,6 +887,44 @@ describe("host-assisted conversation distillation", () => {
     });
   });
 
+  it("accepts a citation of a sent utterance a looser policy would now cut for length", async () => {
+    const globalConfig = config({
+      hostAssisted: {
+        allowConversationContentTransmission: true,
+        allowGlobalStore: true,
+        enabled: true,
+      },
+    });
+    const denied = ["R_secret"];
+    const context = await setup({ config: globalConfig, denied });
+    const long = (marker: string) => `${ASK} ${marker} ${"あ".repeat(2_000)}`;
+    await save([
+      draft({ text: long("app-1") }),
+      draft({ text: long("app-2") }),
+      draft({ text: long("app-3") }),
+      draft({ project: DENIED, text: long("secret-1") }),
+      draft({ project: DENIED, text: long("secret-2") }),
+    ]);
+    await distill(context);
+    const prepared = await context.service.prepare({
+      target: { kind: "global" },
+    });
+    if (prepared.state !== "prepared") throw new Error("not prepared");
+    const job = prepared.jobs[0] as ConversationExtractJob;
+    const oldest = job.utterances.find((u) => u.text.includes("app-1 "))!;
+    expect(oldest).toBeDefined();
+    // Allowed again: five members no longer fit, and the oldest is cut.
+    denied.length = 0;
+    const extracted = await extract(context, job, {
+      candidates: [candidate([oldest.id])],
+      skip_reason: null,
+    });
+    expect(extracted).toMatchObject({
+      state: "merge_decision_required",
+      validation_failures: 0,
+    });
+  });
+
   it("refuses an extract lease another server process prepared, and still replays", async () => {
     const context = await setup();
     const job = await preparedJob(context);
