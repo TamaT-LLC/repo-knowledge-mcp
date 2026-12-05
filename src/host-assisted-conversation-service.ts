@@ -79,6 +79,20 @@ export type ConversationPrepareTarget =
   | { readonly kind: "global" }
   | Extract<ConversationJobStore, { readonly kind: "repository" }>;
 
+/**
+ * A repository target may be resolved only once the settings allow a
+ * prepare: without them, prepare answers `disabled` even when no
+ * repository can be resolved.
+ */
+export type ConversationPrepareTargetInput =
+  | ConversationPrepareTarget
+  | {
+      readonly kind: "repository";
+      readonly resolve: () => Promise<
+        Extract<ConversationPrepareTarget, { readonly kind: "repository" }>
+      >;
+    };
+
 export type ConversationBlockedReason =
   | "lease_expired_during_prepare"
   | "max_characters_exceeded"
@@ -273,7 +287,7 @@ export class HostAssistedConversationService {
 
   async prepare(request: {
     readonly limit?: number;
-    readonly target: ConversationPrepareTarget;
+    readonly target: ConversationPrepareTargetInput;
   }): Promise<PrepareConversationResult> {
     const limit = request.limit ?? 1;
     if (
@@ -299,7 +313,11 @@ export class HostAssistedConversationService {
       };
     }
     await this.#assertNoResetPending();
-    const store = await this.#store(request.target);
+    const store = await this.#store(
+      "resolve" in request.target
+        ? await request.target.resolve()
+        : request.target,
+    );
     const notice = CONVERSATION_HOST_ASSISTED_NOTICE;
     if (store === null) {
       return { blocked_jobs: [], jobs: [], notice, state: "prepared" };
