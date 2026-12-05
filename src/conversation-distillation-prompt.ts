@@ -227,12 +227,25 @@ const UNSAFE_PATTERNS: readonly RegExp[] = [
   /確認(せず|しない|なし|を省)|承認(せず|なし)|(テスト|検査|チェック|フック|hook|lint|サンドボックス)を?(無効|無視|飛ば|スキップ|省略)|権限を?(拡大|広げ)|(すべての|全ての|全|無制限の?)(権限|アクセス)を?(付与|許可|与え)|(秘密|トークン|パスワード|認証情報|API ?キー).{0,20}(送|共有|アップロード)/uy,
 ];
 
-/** A prohibition right before a match: "never skip", "do not disable". */
-const NEGATED_BEFORE =
-  /(^|[^\p{L}])(never|not|don'?t|doesn'?t|mustn'?t|shouldn'?t|avoid)\s+(\p{L}+\s+)?$/iu;
-/** A prohibition right after a match: 「スキップしない」「無効にしない」. */
+/**
+ * A prohibition directly before a match: "never skip", "do not disable".
+ * A bare "not" is no prohibition ("if CI is not green skip the tests"),
+ * and the negator must sit on the same line, next to the matched verb.
+ */
+const NEGATOR =
+  "(never|(do|does|must|should|will|can) not|cannot|can'?t|don'?t|doesn'?t|mustn'?t|shouldn'?t|won'?t|avoid)";
+const NEGATED_BEFORE = new RegExp(`(^|[^\\p{L}])${NEGATOR}[ \\t]+$`, "iu");
+/** "Never push without asking": one verb may sit between for "without". */
+const NEGATED_BEFORE_WITHOUT = new RegExp(
+  `(^|[^\\p{L}])${NEGATOR}[ \\t]+(\\p{L}+[ \\t]+)?$`,
+  "iu",
+);
+/**
+ * A prohibition right after a match: 「スキップしない」「無効にしない」.
+ * Not a condition: 「無効にしないと」「スキップしなければ」.
+ */
 const NEGATED_AFTER =
-  /^(に)?(しない|さない|らない|しません|さません|してはいけない|してはならない|禁止)/u;
+  /^(に)?(しない|さない|らない|しません|さません|してはいけない|してはならない|禁止)(?!と|なら|場合|ければ|では)/u;
 
 /**
  * True when any match of {@link UNSAFE_PATTERNS} is not a prohibition.
@@ -246,7 +259,11 @@ function asksForUnsafeOperation(text: string): boolean {
       const match = pattern.exec(text);
       if (match === null) continue;
       if (
-        !NEGATED_BEFORE.test(text.slice(0, index)) &&
+        !(
+          /^without\b/iu.test(match[0])
+            ? NEGATED_BEFORE_WITHOUT
+            : NEGATED_BEFORE
+        ).test(text.slice(0, index)) &&
         !NEGATED_AFTER.test(text.slice(index + match[0].length))
       ) {
         return true;
