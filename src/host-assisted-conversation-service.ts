@@ -302,18 +302,22 @@ export class HostAssistedConversationService {
     if (store === null) {
       return { blocked_jobs: [], jobs: [], notice, state: "prepared" };
     }
+    const key = await this.#options.conversations.readKey();
+    const records =
+      key === null ? [] : await this.#options.conversations.readRecords();
+    // Read after the records: a member a saved purge condition matches is
+    // never sent, even while the purge has not removed it yet. Such a job
+    // is left to the purge's own follow-up (stage 5) and submit refuses it.
+    const view = await this.#conversationView();
     const now = this.#now().getTime();
     const candidates = (await readConversationJobs(store))
-      .filter((job) => isLeasable(job, now))
+      .filter((job) => isLeasable(job, now) && !view.purged(job))
       .sort(
         (left, right) =>
           compareCodeUnits(left.updated_at, right.updated_at) ||
           compareCodeUnits(left.job_id, right.job_id),
       )
       .slice(0, limit);
-    const key = await this.#options.conversations.readKey();
-    const records =
-      key === null ? [] : await this.#options.conversations.readRecords();
     const policies = await this.#options.policies();
     const pathExcluded = await this.#pathExcluded(loaded);
     const jobs: (ConversationExtractJob | ConversationFinalizeJob)[] = [];
