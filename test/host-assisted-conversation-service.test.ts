@@ -593,6 +593,34 @@ describe("host-assisted conversation distillation", () => {
     });
   });
 
+  it("M4-AC-014: drops a denied repository's utterances from a global job", async () => {
+    const globalConfig = config({
+      hostAssisted: {
+        allowConversationContentTransmission: true,
+        allowGlobalStore: true,
+        enabled: true,
+      },
+    });
+    const planned = await setup({ config: globalConfig });
+    await save([
+      draft(),
+      draft(),
+      draft({ project: DENIED, text: `${ASK} denied-marker` }),
+      draft({ project: DENIED, text: `${ASK} denied-marker` }),
+    ]);
+    await distill(planned);
+    // Denied after the job was made: prepare checks the policy again.
+    const context = await setup({ config: globalConfig, denied: ["R_secret"] });
+    const prepared = await context.service.prepare({
+      target: { kind: "global" },
+    });
+    if (prepared.state !== "prepared") throw new Error("not prepared");
+    const [job] = prepared.jobs as ConversationExtractJob[];
+    expect(job).toMatchObject({ store: "global" });
+    expect(job!.utterances).toHaveLength(2);
+    expect(JSON.stringify(prepared)).not.toContain("denied-marker");
+  });
+
   it("M4-AC-042: caps a prepare at three jobs", async () => {
     const context = await setup();
     await expect(
