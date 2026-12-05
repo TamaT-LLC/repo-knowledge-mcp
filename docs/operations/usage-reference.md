@@ -771,7 +771,7 @@ MCP client から取り込む場合は `serve --allow-conversation-ingest` で�
 3. 候補が残ると `merge_decision_required` と既存ナレッジの候補が返ります。候補ごとに `different`、`overlaps`、`same`、`contradicts` を決め、`phase: "finalize"` で送ります。新しいルールは常に `proposed` で、active なルールは書き換えず、変更提案（revision proposal）として review に出します。
 4. 同じ `submission_id` の再送は確定済みの結果を返します。submit の前に purge の条件に当たった発言を含む job は、候補を一つも確定せず `superseded_context` で終わります。`reset-key` の途中では prepare と submit を拒否します。
 
-`doctor` と `conversations status` は、鍵がないのに active な会話 evidence がある場合と、別の鍵の世代の evidence がある場合に警告し、`conversations reset-key` を案内します。
+`doctor` と `conversations status` は、鍵がないのに active な会話 evidence がある場合と、別の鍵の世代の evidence がある場合に警告し、`conversations reset-key` を案内します。読めないストアがあると、そのストアを照合できなかったことも警告し、残りのストアは照合を続けます。
 
 ### 多めにマスクされるもの
 

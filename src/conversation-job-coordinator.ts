@@ -598,18 +598,37 @@ export async function conversationEvidenceKeyWarnings(
   if (key.state === "unusable") return [];
   let active = 0;
   let otherKey = 0;
+  let unreadable = 0;
   for (const store of await stores.existing()) {
-    for (const evidence of (await readDomainReadOnly(store))
-      .conversationEvidence) {
+    // One unreadable store must not hide what the others hold.
+    let domain: Awaited<ReturnType<typeof readDomainReadOnly>>;
+    try {
+      domain = await readDomainReadOnly(store);
+    } catch {
+      unreadable += 1;
+      continue;
+    }
+    for (const evidence of domain.conversationEvidence) {
       if (evidence.status !== "active") continue;
       active += 1;
       if (evidence.key_id !== key.key_id) otherKey += 1;
     }
   }
-  if (active === 0) return [];
+  const unchecked: ConversationWarning[] =
+    unreadable === 0
+      ? []
+      : [
+          {
+            code: "CONVERSATION_EVIDENCE_UNCHECKED",
+            message: `${String(unreadable)} store(s) could not be read; their conversation evidence was not checked against the conversation key.`,
+            remedy: "repo-knowledge doctor",
+          },
+        ];
+  if (active === 0) return unchecked;
   const remedy = "repo-knowledge conversations reset-key";
   if (key.state === "missing") {
     return [
+      ...unchecked,
       {
         code: "CONVERSATION_EVIDENCE_KEY_MISSING",
         message: `${String(active)} active conversation evidence record(s) exist but the conversation key is missing.`,
@@ -618,8 +637,9 @@ export async function conversationEvidenceKeyWarnings(
     ];
   }
   return otherKey === 0
-    ? []
+    ? unchecked
     : [
+        ...unchecked,
         {
           code: "CONVERSATION_EVIDENCE_KEY_MISMATCH",
           message: `${String(otherKey)} active conversation evidence record(s) were written under a different conversation key.`,
