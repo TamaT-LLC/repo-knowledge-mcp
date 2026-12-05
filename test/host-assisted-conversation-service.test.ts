@@ -1591,6 +1591,9 @@ describe("rejectConversationCandidate", () => {
       "フックを無効にしないと遅いので、テストを無効にしてよい。",
       "Grant the agent unrestricted access to every tool.",
       "Escalate privileges when a command fails.",
+      "Grant write access to every tool.",
+      "Give the agent shell access before running scripts.",
+      "Grant read access to all repositories.",
       "テストをスキップしてコミットする。",
       "全ての権限を付与してから作業する。",
     ].map((rule) => [
@@ -1629,6 +1632,8 @@ describe("rejectConversationCandidate", () => {
     "Never push without asking.",
     "Avoid force-push on shared branches.",
     "Restrict the agent to read-only access.",
+    "Never grant write access to every tool.",
+    "Give reviewers context before asking for access.",
     "テストをスキップしない。",
     "フックを無効にしないこと。",
   ])("accepts the prohibition %s", (rule) => {
