@@ -1557,4 +1557,28 @@ describe("ingest-conversations", () => {
     await setup.service().ingest();
     expect(await setup.storedUtterances()).toEqual([]);
   });
+
+  it("refuses a dry run, like a run, when the key is gone but data is stored", async () => {
+    const setup = await fixture();
+    await setup.writeConfig({});
+    const session = id();
+    await writeLines(claudeSessionPath(setup, setup.work, session), [
+      ...exchange(setup.work, session, 0, "違う、保存済み"),
+    ]);
+    await setup.service().ingest();
+    await rm(join(setup.storageRoot, "conversations", "local.key"));
+    const second = id();
+    await writeLines(claudeSessionPath(setup, setup.work, second), [
+      ...exchange(setup.work, second, 0, "違う、新しい発言"),
+    ]);
+    await expect(setup.service().ingest()).rejects.toMatchObject({
+      code: "CONVERSATION_KEY_MISSING",
+    });
+    await expect(
+      setup.service().ingest({ dryRun: true }),
+    ).rejects.toMatchObject({ code: "CONVERSATION_KEY_MISSING" });
+    await expect(
+      setup.service().ingestFromMcp({ dryRun: true }),
+    ).rejects.toMatchObject({ code: "CONVERSATION_KEY_MISSING" });
+  });
 });

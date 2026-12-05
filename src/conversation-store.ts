@@ -804,7 +804,7 @@ export class ConversationStore {
       });
     }
     const key =
-      (await this.readKey()) ??
+      (await this.#readKeyForPreview()) ??
       new ConversationKey(generateConversationKeyBytes());
     const plan = await this.#planUtterances(
       drafts,
@@ -994,7 +994,7 @@ export class ConversationStore {
     // match nothing stored, so dedupe and project keys stay in-run.
     const throwaway = new ConversationKey(generateConversationKeyBytes());
     return {
-      key: async () => (await this.readKey()) ?? throwaway,
+      key: async () => (await this.#readKeyForPreview()) ?? throwaway,
       readRecords: () => this.readRecords(),
       readState: async (file, schema) =>
         (await this.#directoryExists())
@@ -1009,6 +1009,17 @@ export class ConversationStore {
       updateProjects: async () => 0,
       writeState: async () => undefined,
     };
+  }
+
+  /**
+   * The key a dry run reads with, or null when a throwaway one may stand
+   * in: only while nothing is stored, as a run would refuse otherwise.
+   */
+  async #readKeyForPreview(): Promise<ConversationKey | null> {
+    const key = await this.readKey();
+    if (key !== null || !(await this.#directoryExists())) return key;
+    if (await this.#hasStoredUtterances()) throw missingKeyWithData();
+    return null;
   }
 
   /**
