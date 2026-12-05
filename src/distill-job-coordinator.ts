@@ -534,7 +534,14 @@ function compareLeaseCandidates(first: DistillJob, second: DistillJob): number {
 
 /** Verifies the persisted lease generation, expiry, and token binding. */
 export function assertCurrentDistillJobLease(
-  job: DistillJob,
+  job: Pick<
+    DistillJob,
+    | "job_id"
+    | "lease_expires_at"
+    | "lease_generation"
+    | "lease_token_hash"
+    | "state"
+  >,
   request: DistillJobLeaseCredentials,
   timestamp: number,
 ): void {

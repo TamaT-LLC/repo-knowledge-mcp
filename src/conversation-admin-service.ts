@@ -149,18 +149,7 @@ export class ConversationAdminService implements ConversationAdminOperations {
         : new ConversationJobCoordinator(this.#jobStores);
     const coordinator = this.#coordinator;
     this.#store = new ConversationStore(storageRoot, {
-      ...(coordinator === undefined
-        ? {}
-        : {
-            followUp: {
-              failJobsFor: (ids) => coordinator.failJobsFor(ids),
-              failJobsNotFromKey: (keyId) =>
-                coordinator.failJobsNotFromKey(keyId),
-              // Conversation evidence arrives in PR4b.
-              withdrawEvidenceFor: async () => undefined,
-              withdrawEvidenceNotFromKey: async () => undefined,
-            },
-          }),
+      ...(coordinator === undefined ? {} : { followUp: coordinator }),
       ...storeOptions,
     });
   }

@@ -8,6 +8,11 @@ import {
 } from "./conversation-clustering.js";
 import type { ConversationDistillationConfig } from "./conversation-config.js";
 import {
+  CONVERSATION_EVIDENCE_EVENTS_FILE,
+  CONVERSATION_RECORD_TYPES,
+  type ConversationEvidence,
+} from "./conversation-evidence.js";
+import {
   type ClusterPlan,
   type ExclusionReason,
   type HoldReason,
@@ -143,8 +148,7 @@ async function isDirectory(path: string): Promise<boolean> {
  * `.lock`, then one store writer lock at a time (design: 同時実行).
  */
 export class ConversationJobCoordinator
-  implements
-    Pick<ConversationCanonicalFollowUp, "failJobsFor" | "failJobsNotFromKey">
+  implements ConversationCanonicalFollowUp
 {
   readonly #now: () => Date;
   readonly #nextEventId: (timestamp: number) => string;
@@ -179,6 +183,61 @@ export class ConversationJobCoordinator
   /** Reset-key stage 3: fails unfinished jobs from an earlier key. */
   async failJobsNotFromKey(keyId: string): Promise<void> {
     await this.#abandon((job) => job.key_id !== keyId, "key_reset");
+  }
+
+  /**
+   * Purge stage 4: withdraws active evidence citing a purged utterance. The
+   * evidence is listed only once the store lock is held, so a submit cannot
+   * add evidence for these utterances between listing and writing.
+   */
+  async withdrawEvidenceFor(utteranceIds: readonly string[]): Promise<void> {
+    const ids = new Set(utteranceIds);
+    await this.#withdraw((evidence) => ids.has(evidence.utterance_id));
+  }
+
+  /** Reset-key stage 3: withdraws active evidence keyed by another key. */
+  async withdrawEvidenceNotFromKey(keyId: string): Promise<void> {
+    await this.#withdraw((evidence) => evidence.key_id !== keyId);
+  }
+
+  async #withdraw(
+    matches: (evidence: ConversationEvidence) => boolean,
+  ): Promise<void> {
+    for (const store of await this.#stores.existing()) {
+      await openStore(store).runLockedMutation((snapshot) => {
+        const time = this.#time(snapshot.domain.conversationJobs);
+        const transactionId = this.#nextTransactionId(time.timestamp);
+        const records = snapshot.domain.conversationEvidence
+          .filter(
+            (evidence) => evidence.status === "active" && matches(evidence),
+          )
+          .map(
+            (evidence): CanonicalJsonlRecord => ({
+              payload: { ...evidence, status: "withdrawn" },
+              record_id: this.#nextEventId(time.timestamp),
+              record_type: CONVERSATION_RECORD_TYPES.evidenceWithdrawn,
+              recorded_at: time.recordedAt,
+              schema_version: 1,
+              transaction_id: transactionId,
+            }),
+          );
+        return {
+          transaction:
+            records.length === 0
+              ? null
+              : {
+                  appendRecords: records.map((record) => ({
+                    record,
+                    targetPath: CONVERSATION_EVIDENCE_EVENTS_FILE,
+                  })),
+                  createdAt: time.recordedAt,
+                  fileWrites: [],
+                  transactionId,
+                },
+          value: undefined,
+        };
+      });
+    }
   }
 
   async #abandon(
