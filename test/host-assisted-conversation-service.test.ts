@@ -621,6 +621,27 @@ describe("host-assisted conversation distillation", () => {
     expect(JSON.stringify(prepared)).not.toContain("denied-marker");
   });
 
+  it("M4-AC-042: cuts a job to 8,000 characters, contexts first, then the oldest utterances", async () => {
+    const context = await setup();
+    // Five stored utterances of 2,000 characters (the stored maximum), each
+    // with a context: 12,500 characters before cutting.
+    const job = await preparedJob(
+      context,
+      [1, 2, 3, 4, 5].map((index) =>
+        draft({
+          assistant_context: "c".repeat(500),
+          text: `${ASK} marker-${String(index)} ${"あ".repeat(2_000)}`,
+        }),
+      ),
+    );
+    expect(job.conversation_content_characters).toBe(8_000);
+    const sent = JSON.stringify(job.utterances);
+    expect(job.utterances).toHaveLength(4);
+    expect(job.utterances.every((u) => u.context === undefined)).toBe(true);
+    expect(sent).not.toContain("marker-1 ");
+    expect(sent).toContain("marker-5 ");
+  });
+
   it("M4-AC-042: caps a prepare at three jobs", async () => {
     const context = await setup();
     await expect(
