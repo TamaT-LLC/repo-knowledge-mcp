@@ -578,6 +578,19 @@ describe("host-assisted conversation distillation", () => {
     ]);
   });
 
+  it("drops a registered repository's utterances an excludeProjects path added later names", async () => {
+    await save([draft(), draft()]);
+    await distill(await setup());
+    const context = await setup({
+      config: config({ excludeProjects: ["/home/tester/work/app"] }),
+    });
+    const result = await prepareOne(context);
+    expect(result.jobs).toEqual([]);
+    expect(result.blocked_jobs).toEqual([
+      expect.objectContaining({ reason: "transmission_denied_by_policy" }),
+    ]);
+  });
+
   it("refuses prepare without the key instead of failing the job", async () => {
     const context = await setup();
     await save([draft(), draft()]);

@@ -1045,12 +1045,13 @@ export class HostAssistedConversationService {
       const record = byId.get(resolveUtteranceId(id, superseded));
       if (record === undefined || members.has(record.utterance_id)) continue;
       const project = record.project;
+      // A path entry applies to every kind, as it does in the planner.
       const allowed =
-        project.kind === "repository"
+        !pathExcluded.has(record.utterance_id) &&
+        (project.kind === "repository"
           ? !policies.isDenied(project.repo_id!) &&
             !policies.isExcluded(project.repo_id!)
-          : project.kind === "no_repository" &&
-            !pathExcluded.has(record.utterance_id);
+          : project.kind === "no_repository");
       if (!allowed) {
         refused += 1;
         continue;
