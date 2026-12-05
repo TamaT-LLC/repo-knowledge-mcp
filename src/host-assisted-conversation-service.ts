@@ -741,8 +741,7 @@ export class HostAssistedConversationService {
 
   async #conversationView(): Promise<ConversationView> {
     const conversations = this.#options.conversations;
-    const pending = await conversations.readResetPending();
-    if (pending !== null) await this.#assertNoResetPending();
+    await this.#assertNoResetPending();
     const filters = await conversations.readEffectivePurgeFilters();
     const matched = new Set(
       filters.length === 0
