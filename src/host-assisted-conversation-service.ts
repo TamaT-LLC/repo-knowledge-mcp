@@ -469,7 +469,18 @@ export class HostAssistedConversationService {
       [...jobInput.allowed].filter(([id]) => recorded?.ids.has(id) === true),
     );
     const global = job.store_id === GLOBAL_STORE_ID;
-    const properNames = [...jobInput.sent.values()].flatMap((record) =>
+    // Names come from everything the lease sent, even what a policy now cuts:
+    // the host saw them, so a global candidate must not repeat them.
+    const named = new Map(jobInput.sent);
+    for (const record of records) {
+      if (
+        record.type === "utterance" &&
+        recorded?.ids.has(record.utterance_id) === true
+      ) {
+        named.set(record.utterance_id, record);
+      }
+    }
+    const properNames = [...named.values()].flatMap((record) =>
       [
         record.project.name_with_owner,
         record.project.name_with_owner?.split("/")[1],
