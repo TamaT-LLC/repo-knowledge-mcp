@@ -624,6 +624,23 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - purge か reset-key が中断している間は、計画も job の作成もしない（`CONVERSATION_PURGE_PENDING`、`CONVERSATION_RESET_PENDING`）。削除しかけの発言から job を作らないためである。purge の 5 段目の完了は `purge-progress.json` に `jobs_failed` として記録してから進捗ファイルを消す
 - 登録簿から外したリポジトリの発言は、ストアがないため `unregistered` と同じに数えて除く
 
+実装（PR4b）では、設計に書いていない点を次のように決めた。
+
+- プロンプトと出力スキーマの digest は実際の値（`conversation-distill-v1`）になり、PR4a の仮の値で作った job は key が変わる
+- 会話用の record は専用の厳密な reducer で読み、PR 用の evidence reducer を通さない。PR 側の自動 stale の判定は、極性を問わず active な会話 evidence が一つでもあるナレッジを stale にしない
+- receipt は `ConversationSubmissionReceipt` として PR 用の receipt と別の表に持つ。依頼の digest は `lease_token` と `finalize_handle` を除いて求め、同じ `submission_id` の再送は確定済みの応答を返す
+- extract の検証は候補ごとに行う。ローカル検証に通らない候補だけを捨て、件数を receipt の `validation_failures` に残す。schema に合わない出力と、すべての候補が棄却された出力は、job の `Failed`（`json_validation`、再試行 1 回）にする
+- extract の応答は、PR 用と同じく finalize の材料（候補、既存ナレッジの候補、`finalize_handle`、`match_set_digest`）も返す。期限が切れた `awaiting_finalize` の job は prepare が finalize の phase として lease し直す
+- `finalize_handle` は、`snap_` ID を前提とする `RuntimeFinalizeContextStore` ではなく、サーバーのプロセス内の表で発行する。サーバーを再起動したら、期限切れを待って prepare からやり直す
+- prepare の時点で送れない job（機密情報の検出、送信の拒否、上限超過など）は、lease して同じ transaction で `Failed`（system）にし、`blocked_jobs` に理由を返す。prepare は送信の方針を毎回確かめ直し、送れる発言が一つも残らなければ `transmission_denied_by_policy` とする
+- merge の候補検索は FTS の `literal_terms`（語の OR）で、カテゴリは絞らない。候補ごとに上位 8 件と、job の構成発言がすでに evidence を持つナレッジを返す
+- `contradicts` の新旧は、双方の `supports` の最も新しい時刻で比べる（対象側は PR evidence の `observed_at` も数える）。同時刻は候補が新しくないとみなし、対象に evidence がなければ候補が新しいとみなす。候補が古いか同時刻の場合と、active な対象への提案の場合は、対象に `contradicts` の evidence を付ける
+- extract と finalize の間に保存期間で消えた発言を根拠にした evidence は作らない。finalize で削除条件に当たった job は `Obsoleted` にし、receipt を書かない
+- 貼り付けだけの根拠は、`paste` の flag があり修正シグナルがない発言とする
+- 送信した字数は経路ごとに `conversations/transmission-stats.json`（`.lock` の下）に足し、`conversations status` の `transmitted_characters` で示す
+- `ingest-conversations` の purge の再実行にも canonical への後続処理（evidence の withdrawn）を渡す。送信の方針（`repoPolicies` と `excludeProjects` の名前）は `distill-conversations` と prepare で同じ関数を使う
+- doctor と `conversations status` の鍵の警告は、登録済みリポジトリと global のストアを書き込まずに読み、`CONVERSATION_EVIDENCE_KEY_MISSING` と `CONVERSATION_EVIDENCE_KEY_MISMATCH` とする。鍵が使えない場合は既存の警告に任せる
+
 #### ConversationEvidence
 
 保存先は `events/conversation_evidence.jsonl` とする。

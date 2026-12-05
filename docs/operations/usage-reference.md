@@ -27,7 +27,7 @@ repository を位置引数と `--repo` の両方で指定しないでくださ�
 | `review [repo]` | 候補と変更提案を一つの TTY session で確認 |
 | `stats [repo]` | JSON 集計。`--bucket total` または `--bucket day --since <iso> --until <iso>` |
 | `export [repo] --bootstrap` | 明示した repository または workspace を含む `get_rules` の呼び出し指示を出力。ルール本文の一括 export は未対応 |
-| `serve` | stdio MCP server を起動。repository は `--repo` または `--workspace` で指定。`--allow-conversation-ingest` で `ingest_conversations` tool を公開 |
+| `serve` | stdio MCP server を起動。repository は `--repo` または `--workspace` で指定。`--allow-conversation-ingest` で `ingest_conversations` tool を、`--allow-conversation-distillation` で `prepare_conversation_distillation` と `submit_conversation_distillation` を公開 |
 | `reindex [repo]` | canonical data から `index.sqlite` を再構築 |
 | `redistill [repo] <selector>` | `--all`、`--author <login>`、`--prompt-version <version>`、`--failed`、`--outdated` の一つで再処理対象を選択 |
 | `reconcile [repo] --write-derived-metadata` | 導出した metadata を明示的に保存 |
@@ -737,7 +737,7 @@ MCP client から取り込む場合は `serve --allow-conversation-ingest` で�
 
 ### 会話ログの蒸留 job
 
-`repo-knowledge distill-conversations` は、取り込んだ発言から蒸留 job を作ります。この段階ではモデルを呼ばず、外部にも送信しません（job の処理は今後の版で追加します）。
+`repo-knowledge distill-conversations` は、取り込んだ発言から蒸留 job を作ります。この段階ではモデルを呼ばず、外部にも送信しません。job は下の [host-assisted での処理](#conversation-host-assisted)で処理します。
 
 1. 同じセッションで 10 分以内（ちょうど 10 分を含む）に続いた発言を一つのエピソードにまとめます。保存済みのエピソードは後から広げないため、`distill-conversations` の実行後に届いた発言は、直前の発言から 10 分以内でも新しいエピソードになります（`--plan` はエピソードを保存しません）。
 2. エピソードの文字 3-gram の Jaccard 係数が 0.35 以上なら同じクラスタに入れます（コード、URL、パス、`[REDACTED]` は比較から除きます）。割り当ては `conversations/episodes.jsonl` に追記し、既存のクラスタは作り直しません。
@@ -753,6 +753,19 @@ MCP client から取り込む場合は `serve --allow-conversation-ingest` で�
 - 入力、マスクと検出器の版、設定から distillation key を求め、同じ key の job は作り直しません。前回の job が失敗していて再試行の上限（JSON 検証の再試行 1 回、または lease 3 回）に達していなければ、その job を再試行に戻します。purge や `reset-key` で失敗にした job は、上限に達していなくても同じ key では再試行しません（入力が変わって key が変われば新しい job を作ります）。
 - `--plan` は何も書き込まずに計画だけを出力します。`--limit` を超えた分と、`--store` や `--repo` の対象外のストアに作る分は `deferred` に数え、次回に回します。
 - 出力はクラスタ ID、job ID、件数だけの JSON で、発言本文、セッション ID、パスは出力しません。job のレコードはストアの `events/conversation_distillation.jsonl` に保存します。セッションはローカルの鍵による HMAC だけを持ちます。プロジェクトは、登録済みリポジトリなら `repo_id`、リポジトリのないディレクトリならパスの HMAC から作ったハッシュ（`prj_` で始まる）を持ち、生のパスは持ちません。
+
+<a id="conversation-host-assisted"></a>
+
+### host-assisted での処理
+
+`repo-knowledge serve --allow-conversation-distillation` で起動した MCP server だけが、`prepare_conversation_distillation` と `submit_conversation_distillation` を公開します。フラグがなければ tool 一覧は変わりません。フラグがあっても、`conversation-distillation.json` で `enabled`、`hostAssisted.enabled`、`hostAssisted.allowConversationContentTransmission`（global ストアには `hostAssisted.allowGlobalStore` も）を有効にしていなければ、prepare は `disabled` と足りない設定を返し、何も送りません。
+
+1. `prepare_conversation_distillation`（`limit` は 1 から 3、既定 3）が job を lease し、マスク済みの発言（設定が有効なら直前のアシスタント発言の文脈も）を返します。1 job の送信量は 8,000 字までで、超える分は古い発言の文脈から、次に古い発言から落とします。送信を拒否したリポジトリ、除外したプロジェクト、未登録のリポジトリの発言は入れません。返した字数は `conversations status` の `transmitted_characters.host_assisted` に加算します。
+2. エージェントが返された instructions と output schema に従って候補を作り、`submit_conversation_distillation`（`phase: "extract"`）で送ります。ローカル検証（返していない発言 ID、文脈だけを根拠にした候補、貼り付けだけの根拠、global での固有名やパス、危険な操作）に通らない候補は捨てます。
+3. 候補が残ると `merge_decision_required` と既存ナレッジの候補が返ります。候補ごとに `different`、`overlaps`、`same`、`contradicts` を決め、`phase: "finalize"` で送ります。新しいルールは常に `proposed` で、active なルールは書き換えず、変更提案（revision proposal）として review に出します。
+4. 同じ `submission_id` の再送は確定済みの結果を返します。submit の前に purge の条件に当たった発言を含む job は、候補を一つも確定せず `superseded_context` で終わります。`reset-key` の途中では prepare と submit を拒否します。
+
+`doctor` と `conversations status` は、鍵がないのに active な会話 evidence がある場合と、別の鍵の世代の evidence がある場合に警告し、`conversations reset-key` を案内します。
 
 ### 多めにマスクされるもの
 
