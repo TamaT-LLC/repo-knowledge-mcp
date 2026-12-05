@@ -485,6 +485,12 @@ function registerConversationDistillation(
       };
     } catch (error) {
       const mapped = mapMutationError(error);
+      // The shared lease rules name prepare_distillation, which cannot
+      // lease a conversation job.
+      const nextAction =
+        mapped.code === "STALE_LEASE" || mapped.code === "INVALID_LEASE_TOKEN"
+          ? "Call prepare_conversation_distillation again to acquire the current lease."
+          : mapped.next_action;
       return {
         content: [
           {
@@ -492,9 +498,7 @@ function registerConversationDistillation(
             text: [
               `### ${mapped.code}`,
               mapped.message,
-              ...(mapped.next_action
-                ? [`Next action: ${mapped.next_action}`]
-                : []),
+              ...(nextAction ? [`Next action: ${nextAction}`] : []),
             ].join("\n\n"),
           },
         ],

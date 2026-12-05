@@ -578,7 +578,12 @@ describe("host-assisted conversation distillation", () => {
     });
     await expect(
       extract(context, job, { candidates: [], skip_reason: "one_off_request" }),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({
+      code: "STALE_LEASE",
+      message: expect.stringContaining(
+        "call prepare_conversation_distillation again",
+      ),
+    });
     await expect(
       extract(context, resumed, {
         candidates: [],

@@ -11,6 +11,7 @@ import {
   type KnowledgeMutationServiceResolver,
   type KnowledgeReadServiceResolver,
 } from "../src/experimental.js";
+import { DistillJobCoordinatorError } from "../src/distill-job-coordinator.js";
 import type { ConversationDistillationTools } from "../src/host-assisted-conversation-runtime.js";
 import { HostAssistedConversationError } from "../src/host-assisted-conversation-service.js";
 import { parseStdioEntryArguments } from "../src/stdio-entry.js";
@@ -198,6 +199,32 @@ describe("conversation distillation MCP tools", () => {
     });
     expect(toolResult(reply)).toMatchObject({ isError: true });
     expect(toolText(reply)).toContain("CONVERSATION_SUBMISSION_REUSED");
+  });
+
+  it("names the conversation prepare tool for a stale lease", async () => {
+    const tools = {
+      prepare: vi.fn(),
+      submit: vi.fn(async () => {
+        throw new DistillJobCoordinatorError(
+          "STALE_LEASE",
+          "job job-1 no longer owns this lease generation; call prepare_conversation_distillation again",
+        );
+      }),
+    } as unknown as ConversationDistillationTools;
+    const client = await connect(tools);
+    const reply = await callTool(client, "submit_conversation_distillation", {
+      job_id: "job-1",
+      lease_generation: 1,
+      lease_token: "token",
+      output: {},
+      phase: "extract",
+      submission_id: "sub-1",
+    });
+    expect(toolResult(reply)).toMatchObject({ isError: true });
+    expect(toolText(reply)).toContain(
+      "Next action: Call prepare_conversation_distillation again",
+    );
+    expect(toolText(reply)).not.toContain("prepare_distillation");
   });
 });
 
