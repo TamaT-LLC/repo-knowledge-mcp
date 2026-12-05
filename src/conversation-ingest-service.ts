@@ -15,6 +15,7 @@ import {
   type CheckpointsFile,
   type FileCarry,
   type FileCheckpoint,
+  type RouteCacheFile,
   type SourceTotals,
 } from "./conversation-checkpoint-store.js";
 import {
@@ -48,6 +49,7 @@ import { codexSourceAdapter } from "./conversation-source-codex.js";
 import {
   HEAD_BYTES,
   digestHead,
+  readHead,
   type ConversationSourceAdapter,
   type RawConversationEvent,
   type SourceFile,
@@ -64,6 +66,7 @@ import {
   type SupersededPair,
   type UtteranceDraft,
 } from "./conversation-store.js";
+import { computeByteSha256 } from "./knowledge-document.js";
 import { FileLockTimeoutError } from "./posix-file-lock.js";
 import type { ResolvedRepository } from "./repository-registry.js";
 
@@ -292,7 +295,13 @@ export class ConversationIngestService {
       repositories: await this.#options.repositories(),
       workspaceMappings: await this.#options.workspaceMappings(),
     });
-    await this.#reresolvePending(session, resolver, key, config);
+    const held = await this.#reresolvePending(
+      session,
+      resolver,
+      key,
+      config,
+      options,
+    );
     const reader = new IngestReader({
       checkpoints,
       config,
@@ -346,6 +355,12 @@ export class ConversationIngestService {
         ),
       );
     }
+    // Held cwds stay pending even when a new turn resolved them just now:
+    // their stored utterances are still to be relabelled.
+    Object.assign(resolver.cache.entries, held);
+    // Before the save: stored records hold only path HMACs, so a cwd left
+    // out of the cache by a stopped run could never be re-resolved.
+    await session.writeState("routeCache", resolver.cache);
     const saved = await session.saveUtterances(drafts, config, now);
     const pairs: SupersededPair[] = [...reader.repairs];
     selected.forEach((candidate, index) => {
@@ -364,7 +379,6 @@ export class ConversationIngestService {
       "checkpoints",
       reader.finish(this.#clock().toISOString(), config),
     );
-    await session.writeState("routeCache", resolver.cache);
     return {
       counts: reader.counts(),
       dry_run: options.dryRun,
@@ -377,37 +391,86 @@ export class ConversationIngestService {
    * `unresolved` and `unregistered` cwds are resolved again each run; the
    * utterances already stored for one that now resolves take its new kind,
    * or are dropped when `excludeProjects` names the repository it became.
+   * Stored records know a cwd only by its case-folded prefix HMACs, so cwds
+   * that differ only in case and do not resolve alike are left pending:
+   * relabelling one would relabel (or drop) the other's utterances too.
+   * At the deadline the rest are left pending for the next run, with any
+   * group not looked at in full. Returns the held cwds' pending entries,
+   * to be put back before the cache is saved.
    */
   async #reresolvePending(
     session: ConversationIngestSession,
     resolver: ConversationProjectResolver,
     key: ConversationKey,
     config: ConversationDistillationConfig,
-  ): Promise<void> {
-    const before = resolver.cache.entries;
-    const updates = new Map<string, ProjectUpdate>();
+    options: RunOptions,
+  ): Promise<RouteCacheFile["entries"]> {
+    const entries = resolver.cache.entries;
+    const held: RouteCacheFile["entries"] = {};
+    const groups = new Map<
+      string,
+      {
+        readonly cwd: string;
+        readonly previous: (typeof entries)[string];
+        /** Null when the deadline came first. */
+        readonly resolved: ResolvedConversationProject | null;
+      }[]
+    >();
     for (const cwd of resolver.pendingCwds()) {
-      const previous = before[cwd]!;
-      const resolved = await resolver.reresolve(cwd);
-      if (
-        resolved.kind === previous.kind &&
-        resolved.name_with_owner === previous.name_with_owner
-      ) {
-        continue;
-      }
+      // `reresolve` replaces the entry, so this one stays as it was.
+      const previous = entries[cwd]!;
+      const resolved = pastDeadline(options, this.#now)
+        ? null
+        : await resolver.reresolve(cwd);
       const projectKey = projectKeyOf(cwd, key);
       if (projectKey !== null) {
-        updates.set(projectKey, {
-          ...resolved,
-          from: {
-            kind: previous.kind,
-            name_with_owner: previous.name_with_owner,
-          },
-        });
+        pushTo(groups, projectKey, { cwd, previous, resolved });
       }
     }
+    const updates = new Map<string, ProjectUpdate>();
+    for (const [projectKey, group] of groups) {
+      const [first] = group as [(typeof group)[number]];
+      const resolved = first.resolved;
+      const agree =
+        resolved !== null &&
+        group.every(
+          (member) =>
+            member.resolved !== null &&
+            sameProject(member.previous, first.previous) &&
+            sameProject(member.resolved, resolved),
+        );
+      if (!agree) {
+        for (const member of group) {
+          entries[member.cwd] = member.previous;
+          held[member.cwd] = member.previous;
+        }
+        continue;
+      }
+      if (sameProject(resolved, first.previous)) continue;
+      updates.set(projectKey, {
+        ...resolved,
+        from: {
+          kind: first.previous.kind,
+          name_with_owner: first.previous.name_with_owner,
+        },
+      });
+    }
     await session.updateProjects(updates, config.excludeProjects);
+    return held;
   }
+}
+
+function pastDeadline(options: RunOptions, now: () => number): boolean {
+  return options.deadline !== null && now() >= options.deadline;
+}
+
+function sameProject(
+  left: Pick<ResolvedConversationProject, "kind" | "name_with_owner">,
+  right: Pick<ResolvedConversationProject, "kind" | "name_with_owner">,
+): boolean {
+  return (
+    left.kind === right.kind && left.name_with_owner === right.name_with_owner
+  );
 }
 
 interface RunOptions {
@@ -516,6 +579,8 @@ class IngestReader {
           }
         : { ...previous, carry: { ...previous.carry } };
     const totals = this.#run[file.source];
+    // The head as it was before reading, to check the head digest against.
+    const headBefore = await readHead(file, HEAD_BYTES).catch(() => null);
     const source = adapter
       .read(file, checkpoint.offset)
       [Symbol.asyncIterator]();
@@ -569,9 +634,7 @@ class IngestReader {
     this.#checkpoints.files[file.path] = {
       ...checkpoint,
       head_digest:
-        headLength === 0
-          ? ""
-          : ((await digestHead(file, headLength).catch(() => null)) ?? ""),
+        headLength === 0 ? "" : await headDigest(file, headLength, headBefore),
       head_length: headLength,
       mtime_ms: status.mtimeMs,
       // A file read part way is never "unchanged": its size is recorded as
@@ -582,9 +645,7 @@ class IngestReader {
   }
 
   #pastDeadline(): boolean {
-    return (
-      this.#options.deadline !== null && this.#now() >= this.#options.deadline
-    );
+    return pastDeadline(this.#options, this.#now);
   }
 
   #event(
@@ -622,7 +683,10 @@ class IngestReader {
     totals: SourceTotals,
   ): Promise<void> {
     totals.utterances += 1;
-    const cwd = event.cwd ?? carry.cwd;
+    // History mixes projects line by line: a line names its own cwd or
+    // none. A transcript is one session, whose cwd a line may omit.
+    const cwd =
+      file.origin === "history" ? event.cwd : (event.cwd ?? carry.cwd);
     if (event.cwd !== null) carry.cwd = event.cwd;
     if (event.session_id !== null && file.origin === "transcript") {
       carry.session_id = event.session_id;
@@ -1111,6 +1175,26 @@ async function resumeOffset(
     if (head !== previous.head_digest) return 0;
   }
   return previous.offset;
+}
+
+/**
+ * The digest of the head just read, when it agrees with the head as it was
+ * before reading, as far as both reach. Otherwise the file was rewritten in
+ * place around the read, the offset may count bytes it no longer holds, and
+ * the empty digest (which never matches) makes the next run start over.
+ */
+async function headDigest(
+  file: SourceFile,
+  length: number,
+  before: Buffer | null,
+): Promise<string> {
+  if (before === null) return "";
+  const after = await readHead(file, length).catch(() => null);
+  if (after?.length !== length) return "";
+  const overlap = Math.min(before.length, length);
+  return before.subarray(0, overlap).equals(after.subarray(0, overlap))
+    ? computeByteSha256(after)
+    : "";
 }
 
 /** Realpaths and `X-SELF` per cwd, computed once per run. */
