@@ -444,6 +444,38 @@ describe("host-assisted conversation distillation", () => {
     );
   });
 
+  it("fails a finalize that cannot be sent instead of blocking every prepare", async () => {
+    const context = await setup();
+    const job = await preparedJob(context);
+    await extract(context, job, {
+      candidates: [
+        candidate(
+          job.utterances.map((u) => u.id),
+          { detail: "Mail reviewer@example.com before committing." },
+        ),
+      ],
+      skip_reason: null,
+    });
+    now += 6 * 60_000;
+    const first = await prepareOne(context);
+    expect(first.jobs).toEqual([]);
+    expect(first.blocked_jobs).toEqual([
+      expect.objectContaining({
+        job: expect.objectContaining({ state: "failed" }),
+        reason: "sensitive_content_detected",
+      }),
+    ]);
+    expect((await domain(await appRoot())).conversationJobs[0]).toMatchObject({
+      last_error: "sensitive_content_detected",
+      state: "failed",
+    });
+    now += 6 * 60_000;
+    expect(await prepareOne(context)).toMatchObject({
+      blocked_jobs: [],
+      jobs: [],
+    });
+  });
+
   it("re-leases an expired extract and refuses the old token", async () => {
     const context = await setup();
     const job = await preparedJob(context);
