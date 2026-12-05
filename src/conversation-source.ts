@@ -7,7 +7,7 @@ import {
   realpath,
   type FileHandle,
 } from "node:fs/promises";
-import { join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 
 import type { ConversationSource } from "./conversation-records.js";
 import { openRegularFileNoFollow } from "./durable-fs.js";
@@ -260,12 +260,20 @@ export async function digestHead(
   file: SourceFile,
   length: number,
 ): Promise<string | null> {
+  const head = await readHead(file, length);
+  return head.length < length ? null : computeByteSha256(head);
+}
+
+/** Up to the first `length` bytes; fewer when the file is shorter. */
+export async function readHead(
+  file: SourceFile,
+  length: number,
+): Promise<Buffer> {
   const handle = await openSourceFile(file);
   try {
     const buffer = Buffer.alloc(length);
     const { bytesRead } = await handle.read(buffer, 0, length, 0);
-    if (bytesRead < length) return null;
-    return computeByteSha256(buffer);
+    return buffer.subarray(0, bytesRead);
   } finally {
     await handle.close();
   }
@@ -331,8 +339,10 @@ export async function listingRoots(
  * through its handle, so the names come from the directory that was
  * checked. Without `/proc` it is listed by path between two checks that
  * the path still leads, inside the roots, to the opened directory. A
- * directory swapped out and back between them can still leak names, but
- * not contents: each listed file is checked again when it is opened.
+ * directory swapped out and back between them can still leak names; each
+ * listed file is checked again when it is opened, but that check has the
+ * same window without `/proc` (see `openSourceFile`), so contents outside
+ * the home can leak too. The design accepts this residual risk.
  */
 export async function sortedEntries(
   directory: string,
@@ -364,7 +374,11 @@ export async function sortedEntries(
   }
 }
 
-/** `*.jsonl` files directly under `directory`. */
+/**
+ * `*.jsonl` files directly under `directory`. A link (or a linked directory
+ * above it) that leads into a subagent directory is dropped like the
+ * subagent directory itself.
+ */
 export async function* jsonlFilesIn(
   directory: string,
   roots: readonly string[],
@@ -373,7 +387,12 @@ export async function* jsonlFilesIn(
     if (!name.endsWith(".jsonl")) continue;
     const path = join(directory, name);
     const realPath = await safeEntry(path, "file", roots);
-    if (realPath !== null) yield { path, realPath };
+    if (realPath === null) continue;
+    const real = await realpath(realPath).catch(() => null);
+    if (real === null || basename(dirname(real)) === SUBAGENT_DIRECTORY) {
+      continue;
+    }
+    yield { path, realPath };
   }
 }
 
