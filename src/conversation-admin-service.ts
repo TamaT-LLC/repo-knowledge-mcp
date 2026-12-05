@@ -15,6 +15,7 @@ import {
   type ConversationJobStores,
   type ConversationStoreScope,
   type DistillConversationsReport,
+  conversationEvidenceKeyWarnings,
   readConversationJobs,
   storageRootJobStores,
 } from "./conversation-job-coordinator.js";
@@ -133,18 +134,7 @@ export class ConversationAdminService implements ConversationAdminOperations {
         : new ConversationJobCoordinator(this.#jobStores);
     const coordinator = this.#coordinator;
     this.#store = new ConversationStore(storageRoot, {
-      ...(coordinator === undefined
-        ? {}
-        : {
-            followUp: {
-              failJobsFor: (ids) => coordinator.failJobsFor(ids),
-              failJobsNotFromKey: (keyId) =>
-                coordinator.failJobsNotFromKey(keyId),
-              // Conversation evidence arrives in PR4b.
-              withdrawEvidenceFor: async () => undefined,
-              withdrawEvidenceNotFromKey: async () => undefined,
-            },
-          }),
+      ...(coordinator === undefined ? {} : { followUp: coordinator }),
       ...storeOptions,
     });
   }
@@ -157,6 +147,7 @@ export class ConversationAdminService implements ConversationAdminOperations {
     const store = await this.#store
       .status()
       .then((status) => this.#markAmbiguous(status))
+      .then((status) => this.#withEvidenceKeyWarnings(status))
       .catch((error: unknown) => {
         // Store errors and filesystem errors (EACCES, ...) alike.
         const code = (error as { code?: unknown }).code;
@@ -294,14 +285,14 @@ export class ConversationAdminService implements ConversationAdminOperations {
       }
       repoId = match;
     }
-    const denied = resolve(await this.#deniedRepositories());
-    const excluded = resolve(
-      config.excludeProjects.filter((entry) => !entry.startsWith("/")),
+    const policies = await conversationPolicies(
+      this.#storageRoot,
+      repositories,
+      config,
     );
     const report = await this.#coordinator.distill(this.#store, {
       config,
-      isDenied: (id) => denied.has(id),
-      isExcluded: (id) => excluded.has(id),
+      ...policies,
       limit: command.limit,
       plan: command.plan,
       ...(repoId === undefined ? {} : { repoId }),
@@ -310,27 +301,21 @@ export class ConversationAdminService implements ConversationAdminOperations {
     return { ...report, state: "completed" };
   }
 
-  /** Names `repoPolicies` refuses transmission for; none without config.json. */
-  async #deniedRepositories(): Promise<string[]> {
-    let policies: Record<
-      string,
-      { readonly allowCloudTransmission?: boolean | undefined }
-    >;
-    try {
-      policies = (
-        await loadRepoKnowledgeConfig(join(this.#storageRoot, "config.json"))
-      ).repoPolicies;
-    } catch (error) {
-      const cause = (error as { cause?: { code?: unknown } }).cause;
-      if (cause?.code === "ENOENT") return [];
-      throw error;
-    }
-    return Object.entries(policies)
-      .filter(([, policy]) => policy.allowCloudTransmission === false)
-      .map(([name]) => name);
+  /** Job counts by state, read without writing to any store. */
+  /** A store that cannot be read is diagnosed by doctor; status still runs. */
+  async #withEvidenceKeyWarnings(
+    status: ConversationStatus,
+  ): Promise<ConversationStatus> {
+    if (this.#jobStores === undefined) return status;
+    const warnings = await conversationEvidenceKeyWarnings(
+      this.#jobStores,
+      status.key,
+    ).catch(() => []);
+    return warnings.length === 0
+      ? status
+      : { ...status, warnings: [...status.warnings, ...warnings] };
   }
 
-  /** Job counts by state, read without writing to any store. */
   async #jobCounts(): Promise<ConversationJobCounts | null> {
     if (this.#jobStores === undefined) return null;
     const counts: Record<ConversationDistillJob["state"], number> = {
@@ -356,6 +341,51 @@ export class ConversationAdminService implements ConversationAdminOperations {
   resetKey(options: { readonly restart: boolean }): Promise<ResetKeyResult> {
     return this.#store.resetKey(options);
   }
+}
+
+/**
+ * Repositories whose conversations must not be sent: `repoPolicies` denials
+ * (from config.json) and `excludeProjects` name entries, resolved through
+ * the registry's current names and aliases.
+ */
+export async function conversationPolicies(
+  storageRoot: string,
+  repositories: readonly ResolvedRepository[],
+  config: ConversationDistillationConfig,
+): Promise<{
+  readonly isDenied: (repoId: string) => boolean;
+  readonly isExcluded: (repoId: string) => boolean;
+}> {
+  const ids = repoIdsByName(repositories);
+  const resolve = (names: readonly string[]) =>
+    new Set(names.flatMap((name) => [...(ids.get(name.toLowerCase()) ?? [])]));
+  const denied = resolve(await deniedRepositories(storageRoot));
+  const excluded = resolve(
+    config.excludeProjects.filter((entry) => !entry.startsWith("/")),
+  );
+  return {
+    isDenied: (id) => denied.has(id),
+    isExcluded: (id) => excluded.has(id),
+  };
+}
+
+/** Names `repoPolicies` refuses transmission for; none without config.json. */
+async function deniedRepositories(storageRoot: string): Promise<string[]> {
+  let policies: Record<
+    string,
+    { readonly allowCloudTransmission?: boolean | undefined }
+  >;
+  try {
+    policies = (await loadRepoKnowledgeConfig(join(storageRoot, "config.json")))
+      .repoPolicies;
+  } catch (error) {
+    const cause = (error as { cause?: { code?: unknown } }).cause;
+    if (cause?.code === "ENOENT") return [];
+    throw error;
+  }
+  return Object.entries(policies)
+    .filter(([, policy]) => policy.allowCloudTransmission === false)
+    .map(([name]) => name);
 }
 
 export const AMBIGUOUS_NAME_GUIDANCE =

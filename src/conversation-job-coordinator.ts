@@ -9,6 +9,11 @@ import {
 } from "./conversation-clustering.js";
 import type { ConversationDistillationConfig } from "./conversation-config.js";
 import {
+  CONVERSATION_EVIDENCE_EVENTS_FILE,
+  CONVERSATION_RECORD_TYPES,
+  type ConversationEvidence,
+} from "./conversation-evidence.js";
+import {
   CONVERSATION_DISTILL_JOB_TYPES,
   CONVERSATION_DISTILLATION_EVENTS_FILE,
   conversationJobUniqueKey,
@@ -26,8 +31,10 @@ import {
 import type { ConversationKey } from "./conversation-key.js";
 import type {
   ConversationCanonicalFollowUp,
+  ConversationKeyState,
   ConversationPlanningArea,
   ConversationStore,
+  ConversationWarning,
 } from "./conversation-store.js";
 import { GLOBAL_STORE_ID } from "./global-always-return.js";
 import { GlobalStore, openStore, type StoreReference } from "./global-store.js";
@@ -144,8 +151,7 @@ async function isDirectory(path: string): Promise<boolean> {
  * `.lock`, then one store writer lock at a time (design: 同時実行).
  */
 export class ConversationJobCoordinator
-  implements
-    Pick<ConversationCanonicalFollowUp, "failJobsFor" | "failJobsNotFromKey">
+  implements ConversationCanonicalFollowUp
 {
   readonly #now: () => Date;
   readonly #nextEventId: (timestamp: number) => string;
@@ -180,6 +186,61 @@ export class ConversationJobCoordinator
   /** Reset-key stage 3: fails unfinished jobs from an earlier key. */
   async failJobsNotFromKey(keyId: string): Promise<void> {
     await this.#abandon((job) => job.key_id !== keyId, "key_reset");
+  }
+
+  /**
+   * Purge stage 4: withdraws active evidence citing a purged utterance. The
+   * evidence is listed only once the store lock is held, so a submit cannot
+   * add evidence for these utterances between listing and writing.
+   */
+  async withdrawEvidenceFor(utteranceIds: readonly string[]): Promise<void> {
+    const ids = new Set(utteranceIds);
+    await this.#withdraw((evidence) => ids.has(evidence.utterance_id));
+  }
+
+  /** Reset-key stage 3: withdraws active evidence keyed by another key. */
+  async withdrawEvidenceNotFromKey(keyId: string): Promise<void> {
+    await this.#withdraw((evidence) => evidence.key_id !== keyId);
+  }
+
+  async #withdraw(
+    matches: (evidence: ConversationEvidence) => boolean,
+  ): Promise<void> {
+    for (const store of await this.#stores.existing()) {
+      await openStore(store).runLockedMutation((snapshot) => {
+        const time = this.#time(snapshot.domain.conversationJobs);
+        const transactionId = this.#nextTransactionId(time.timestamp);
+        const records = snapshot.domain.conversationEvidence
+          .filter(
+            (evidence) => evidence.status === "active" && matches(evidence),
+          )
+          .map(
+            (evidence): CanonicalJsonlRecord => ({
+              payload: { ...evidence, status: "withdrawn" },
+              record_id: this.#nextEventId(time.timestamp),
+              record_type: CONVERSATION_RECORD_TYPES.evidenceWithdrawn,
+              recorded_at: time.recordedAt,
+              schema_version: 1,
+              transaction_id: transactionId,
+            }),
+          );
+        return {
+          transaction:
+            records.length === 0
+              ? null
+              : {
+                  appendRecords: records.map((record) => ({
+                    record,
+                    targetPath: CONVERSATION_EVIDENCE_EVENTS_FILE,
+                  })),
+                  createdAt: time.recordedAt,
+                  fileWrites: [],
+                  transactionId,
+                },
+          value: undefined,
+        };
+      });
+    }
   }
 
   async #abandon(
@@ -481,11 +542,78 @@ function transaction(
       };
 }
 
+async function readDomainReadOnly(
+  store: Pick<ConversationJobStore, "absolutePath">,
+) {
+  const capture = await captureCanonicalStateReadOnly(store.absolutePath);
+  return reduceDomainRecords(capture.records.map((entry) => entry.record));
+}
+
 /** Reads a store's conversation jobs without writing to it. */
 export async function readConversationJobs(
   store: Pick<ConversationJobStore, "absolutePath">,
 ): Promise<readonly ConversationDistillJob[]> {
-  const capture = await captureCanonicalStateReadOnly(store.absolutePath);
-  return reduceDomainRecords(capture.records.map((entry) => entry.record))
-    .conversationJobs;
+  return (await readDomainReadOnly(store)).conversationJobs;
+}
+
+/**
+ * Warns when active conversation evidence exists without a key, or was
+ * written under another key (design: 鍵の世代). Reads stores without
+ * writing; an unusable key is already its own warning.
+ */
+export async function conversationEvidenceKeyWarnings(
+  stores: Pick<ConversationJobStores, "existing">,
+  key: ConversationKeyState,
+): Promise<ConversationWarning[]> {
+  if (key.state === "unusable") return [];
+  let active = 0;
+  let otherKey = 0;
+  let unreadable = 0;
+  for (const store of await stores.existing()) {
+    // One unreadable store must not hide what the others hold.
+    let domain: Awaited<ReturnType<typeof readDomainReadOnly>>;
+    try {
+      domain = await readDomainReadOnly(store);
+    } catch {
+      unreadable += 1;
+      continue;
+    }
+    for (const evidence of domain.conversationEvidence) {
+      if (evidence.status !== "active") continue;
+      active += 1;
+      if (evidence.key_id !== key.key_id) otherKey += 1;
+    }
+  }
+  const unchecked: ConversationWarning[] =
+    unreadable === 0
+      ? []
+      : [
+          {
+            code: "CONVERSATION_EVIDENCE_UNCHECKED",
+            message: `${String(unreadable)} store(s) could not be read; their conversation evidence was not checked against the conversation key.`,
+            remedy: "repo-knowledge doctor",
+          },
+        ];
+  if (active === 0) return unchecked;
+  const remedy = "repo-knowledge conversations reset-key";
+  if (key.state === "missing") {
+    return [
+      ...unchecked,
+      {
+        code: "CONVERSATION_EVIDENCE_KEY_MISSING",
+        message: `${String(active)} active conversation evidence record(s) exist but the conversation key is missing.`,
+        remedy,
+      },
+    ];
+  }
+  return otherKey === 0
+    ? unchecked
+    : [
+        ...unchecked,
+        {
+          code: "CONVERSATION_EVIDENCE_KEY_MISMATCH",
+          message: `${String(otherKey)} active conversation evidence record(s) were written under a different conversation key.`,
+          remedy,
+        },
+      ];
 }

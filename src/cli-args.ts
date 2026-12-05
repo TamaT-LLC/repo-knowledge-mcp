@@ -168,7 +168,11 @@ function parseSetup(args: readonly string[]): ParsedCliCommand {
 function parseServe(args: readonly string[]): ParsedCliCommand {
   const parsed = parseOptions(args, {
     ...REPOSITORY_OPTION_DEFINITION,
-    booleans: ["allow-always-return-changes", "allow-conversation-ingest"],
+    booleans: [
+      "allow-always-return-changes",
+      "allow-conversation-distillation",
+      "allow-conversation-ingest",
+    ],
   });
   assertPositionalCount(parsed, 0, 0, "serve");
   return {
@@ -176,6 +180,9 @@ function parseServe(args: readonly string[]): ParsedCliCommand {
     selection: selection(parsed),
     ...(parsed.booleans.has("allow-always-return-changes")
       ? { allowAlwaysReturnChanges: true }
+      : {}),
+    ...(parsed.booleans.has("allow-conversation-distillation")
+      ? { allowConversationDistillation: true }
       : {}),
     ...(parsed.booleans.has("allow-conversation-ingest")
       ? { allowConversationIngest: true }

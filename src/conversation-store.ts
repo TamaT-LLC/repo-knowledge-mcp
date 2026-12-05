@@ -83,6 +83,7 @@ const FILES = Object.freeze({
   purgeProgress: "purge-progress.json",
   resetPending: "reset-pending.json",
   routeCache: "route-cache.json",
+  transmission: "transmission-stats.json",
   utterances: "utterances.jsonl",
 });
 
@@ -96,6 +97,7 @@ const ATOMICALLY_WRITTEN_FILES: ReadonlySet<string> = new Set([
   FILES.purgeProgress,
   FILES.resetPending,
   FILES.routeCache,
+  FILES.transmission,
   FILES.utterances,
 ]);
 
@@ -420,6 +422,8 @@ export interface ConversationStatus {
     } | null;
   };
   readonly reset_pending: ResetPendingState | null;
+  /** Characters of conversation content sent so far, by route. */
+  readonly transmitted_characters: TransmissionTotals;
   readonly utterances: {
     readonly by_source: Readonly<Record<ConversationSource, number>>;
     readonly superseded: number;
@@ -532,6 +536,16 @@ const COMPACTION_TARGETS: readonly CompactionTarget[] = [
  * lock, so purge and reset-key (and job creation, in a later phase) can
  * never deadlock.
  */
+const TransmissionTotalsSchema = z.strictObject({
+  host_assisted: z.number().int().nonnegative(),
+  provider: z.number().int().nonnegative(),
+});
+
+/** Conversation content characters sent, by route (`conversations status`). */
+export type TransmissionTotals = z.infer<typeof TransmissionTotalsSchema>;
+
+const NO_TRANSMISSION: TransmissionTotals = { host_assisted: 0, provider: 0 };
+
 export class ConversationStore {
   readonly directory: string;
   readonly #checkpoint: NonNullable<ConversationStoreOptions["checkpoint"]>;
@@ -613,6 +627,55 @@ export class ConversationStore {
   /** The user's purge conditions (not the identities of linked copies). */
   async readPurgeFilters(): Promise<PurgeFilter[]> {
     return (await this.#readPurgeState()).filters;
+  }
+
+  /**
+   * The saved purge conditions plus the one an interrupted purge recorded
+   * but did not save yet: what ingest honors, and what must never be sent.
+   */
+  async readEffectivePurgeFilters(): Promise<PurgeFilter[]> {
+    return (await this.#effectivePurgeState()).filters;
+  }
+
+  /** Characters of conversation content sent so far, by route. */
+  async readTransmissionTotals(): Promise<TransmissionTotals> {
+    if (!(await this.#directoryExists())) return { ...NO_TRANSMISSION };
+    return (
+      (await this.#readJsonFile(
+        FILES.transmission,
+        TransmissionTotalsSchema,
+      )) ?? {
+        ...NO_TRANSMISSION,
+      }
+    );
+  }
+
+  /**
+   * Adds characters sent on a route. Takes `.lock`, so a caller must not
+   * hold a store writer lock (lock order: `.lock`, then a store).
+   */
+  async recordTransmission(
+    route: keyof TransmissionTotals,
+    characters: number,
+  ): Promise<void> {
+    if (characters === 0) return;
+    await this.#withLock(async () => {
+      const totals = await this.readTransmissionTotals();
+      await this.#writeJsonFile(FILES.transmission, {
+        ...totals,
+        [route]: totals[route] + characters,
+      });
+    });
+  }
+
+  /**
+   * Runs work under `.lock` without writing here, so no ingest, purge, or
+   * reset-key changes the data area (purge conditions included) until it
+   * returns. The work may take store writer locks after this one (lock
+   * order) but must not call a method here that takes `.lock`.
+   */
+  async withDataAreaLock<T>(work: () => Promise<T>): Promise<T> {
+    return this.#withLock(work);
   }
 
   /** Every record in `utterances.jsonl` (an incomplete last line is ignored). */
@@ -1187,7 +1250,7 @@ export class ConversationStore {
     // would find those copies already gone and keep nothing, so a key
     // reset could let one be ingested again. This can also finish an
     // interrupted purge, with this store's follow-ups: the ingest's store
-    // must carry the canonical ones once they exist.
+    // carries the canonical ones (evidence withdrawal, job failure).
     const purge = await this.#effectivePurgeState();
     if (purge.filters.some((filter) => filter.name_with_owner !== undefined)) {
       await this.#purgeLocked(null);
@@ -1457,45 +1520,55 @@ export class ConversationStore {
     const projects: (UtteranceRecord["project"] & { readonly id: string })[] =
       [];
     const supersededIds = new Set<string>();
-    const [key, resetPending, progress, filters, , checkpoints, episodes] =
-      present
-        ? await Promise.all([
-            this.#keyState(),
-            this.readResetPending(),
-            orDamaged<PurgeProgress | "unreadable" | null>(
-              this.#readJsonFile(FILES.purgeProgress, PurgeProgressSchema),
-              "unreadable",
-            ),
-            orDamaged<PurgeFilter[] | null>(this.readPurgeFilters(), null),
-            orDamaged(
-              this.#forEachRecord((record) => {
-                if (record.type === "superseded") {
-                  counts.superseded += 1;
-                  supersededIds.add(record.utterance_id);
-                } else if (record.type === "expired") counts.tombstones += 1;
-                else {
-                  counts.total += 1;
-                  bySource[record.source] += 1;
-                  projects.push({ ...record.project, id: record.utterance_id });
-                }
-              }),
-              undefined,
-            ),
-            orDamaged(
-              this.#readJsonFile(FILES.checkpoints, CheckpointsFileSchema),
-              null,
-            ),
-            orDamaged<EpisodesFileRecord[] | null>(this.readEpisodes(), null),
-          ])
-        : ([
-            { key_id: null, state: "missing" },
-            null,
-            null,
-            [],
+    const [
+      key,
+      resetPending,
+      progress,
+      filters,
+      ,
+      checkpoints,
+      episodes,
+      transmitted,
+    ] = present
+      ? await Promise.all([
+          this.#keyState(),
+          this.readResetPending(),
+          orDamaged<PurgeProgress | "unreadable" | null>(
+            this.#readJsonFile(FILES.purgeProgress, PurgeProgressSchema),
+            "unreadable",
+          ),
+          orDamaged<PurgeFilter[] | null>(this.readPurgeFilters(), null),
+          orDamaged(
+            this.#forEachRecord((record) => {
+              if (record.type === "superseded") {
+                counts.superseded += 1;
+                supersededIds.add(record.utterance_id);
+              } else if (record.type === "expired") counts.tombstones += 1;
+              else {
+                counts.total += 1;
+                bySource[record.source] += 1;
+                projects.push({ ...record.project, id: record.utterance_id });
+              }
+            }),
             undefined,
+          ),
+          orDamaged(
+            this.#readJsonFile(FILES.checkpoints, CheckpointsFileSchema),
             null,
-            [],
-          ] as const);
+          ),
+          orDamaged<EpisodesFileRecord[] | null>(this.readEpisodes(), null),
+          orDamaged(this.readTransmissionTotals(), { ...NO_TRANSMISSION }),
+        ])
+      : ([
+          { key_id: null, state: "missing" },
+          null,
+          null,
+          [],
+          undefined,
+          null,
+          [],
+          { ...NO_TRANSMISSION },
+        ] as const);
     // A history copy linked to its transcript copy is one utterance.
     const tally = new ProjectTally();
     for (const project of projects) {
@@ -1524,6 +1597,7 @@ export class ConversationStore {
             ).size,
       ingest: summarizeIngest(read),
       projects: tally.summary(),
+      transmitted_characters: transmitted,
       warnings: [
         ...status.warnings,
         ...filesWithUnknownFormat(read).map((file) => ({
@@ -2074,7 +2148,10 @@ function buildStatus(
   filters: number | null,
   utterances: ConversationStatus["utterances"],
   damaged: readonly string[],
-): Omit<ConversationStatus, "clusters" | "ingest" | "projects"> {
+): Omit<
+  ConversationStatus,
+  "clusters" | "ingest" | "projects" | "transmitted_characters"
+> {
   const warnings: ConversationWarning[] = damaged.map((file) => ({
     code: "CONVERSATION_DATA_CORRUPT",
     message: `${file} contains a record that does not match its schema; counts may be incomplete.`,

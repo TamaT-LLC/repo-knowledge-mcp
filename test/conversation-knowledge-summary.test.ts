@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -8,6 +10,7 @@ import {
 import {
   buildDomainProjectionSnapshot,
   createDomainId,
+  DomainProjectionError,
   parseKnowledgeDocument,
   serializeKnowledgeDocument,
   type CanonicalJsonlRecord,
@@ -77,19 +80,19 @@ describe("conversationSummary", () => {
         [
           created({
             knowledge_id: id,
-            session_key: "s1",
+            session_key: sessionKey("s1"),
             project_key: "p1",
             observed_at: "2026-03-01T00:00:00.000Z",
           }),
           created({
             knowledge_id: id,
-            session_key: "s2",
+            session_key: sessionKey("s2"),
             project_key: "p1",
             observed_at: "2026-01-15T00:00:00.000Z",
           }),
           created({
             knowledge_id: id,
-            session_key: "s1",
+            session_key: sessionKey("s1"),
             project_key: "p2",
             observed_at: "2026-02-01T00:00:00.000Z",
           }),
@@ -156,91 +159,24 @@ describe("conversationSummary", () => {
     });
   });
 
-  it("excludes evidence with invalid observed_at values from the period and counts", () => {
-    const document = knowledgeDocument({ origin: CONVERSATION_ORIGIN });
-    const id = document.frontmatter.id;
-
-    const summary = conversationSummary(
-      snapshot(
-        [
-          created({
-            knowledge_id: id,
-            session_key: "valid-session",
-            project_key: "valid-project",
-            observed_at: "2026-02-01T00:00:00.000Z",
-          }),
-          ...[
-            "2026-01-01",
-            "2025-12-31T23:59",
-            "2026-13-01T00:00:00Z",
-            "2026-01-01T00:00:00",
-            "not a date",
-            "",
-          ].map((observed_at, index) =>
-            created({
-              knowledge_id: id,
-              session_key: `invalid-session-${index}`,
-              project_key: `invalid-project-${index}`,
-              observed_at,
-            }),
-          ),
-        ],
-        [document],
-      ),
-      document.frontmatter,
-    );
-
-    expect(summary).toMatchObject({
-      session_count: 1,
-      project_count: 1,
-      period: {
-        from: "2026-02-01T00:00:00.000Z",
-        to: "2026-02-01T00:00:00.000Z",
-      },
-    });
-  });
-
-  it("returns a null period when every observed_at value is invalid", () => {
-    const document = knowledgeDocument({ origin: CONVERSATION_ORIGIN });
-
-    const summary = conversationSummary(
-      snapshot(
-        [
-          created({
-            knowledge_id: document.frontmatter.id,
-            observed_at: "2026-01-01",
-          }),
-        ],
-        [document],
-      ),
-      document.frontmatter,
-    );
-
-    expect(summary).toMatchObject({
-      session_count: 0,
-      project_count: 0,
-      period: null,
-    });
-  });
-
   it("drops evidence that a later Superseded or Withdrawn event names", () => {
     const document = knowledgeDocument({ origin: CONVERSATION_ORIGIN });
     const id = document.frontmatter.id;
     const kept = created({
       knowledge_id: id,
-      session_key: "kept",
+      session_key: sessionKey("kept"),
       project_key: "kept",
       observed_at: "2026-02-01T00:00:00.000Z",
     });
     const superseded = created({
       knowledge_id: id,
-      session_key: "superseded",
+      session_key: sessionKey("superseded"),
       project_key: "superseded",
       observed_at: "2026-01-01T00:00:00.000Z",
     });
     const withdrawn = created({
       knowledge_id: id,
-      session_key: "withdrawn",
+      session_key: sessionKey("withdrawn"),
       project_key: "withdrawn",
       observed_at: "2026-03-01T00:00:00.000Z",
     });
@@ -272,8 +208,8 @@ describe("conversationSummary", () => {
   it("returns an empty summary when all supporting evidence was superseded or withdrawn", () => {
     const document = knowledgeDocument({ origin: CONVERSATION_ORIGIN });
     const id = document.frontmatter.id;
-    const first = created({ knowledge_id: id, session_key: "s1" });
-    const second = created({ knowledge_id: id, session_key: "s2" });
+    const first = created({ knowledge_id: id, session_key: sessionKey("s1") });
+    const second = created({ knowledge_id: id, session_key: sessionKey("s2") });
 
     const summary = conversationSummary(
       snapshot(
@@ -295,27 +231,7 @@ describe("conversationSummary", () => {
     });
   });
 
-  it("applies lifecycle events in record order so a re-created evidence counts again", () => {
-    const document = knowledgeDocument({ origin: CONVERSATION_ORIGIN });
-    const evidence = created({ knowledge_id: document.frontmatter.id });
-
-    const summary = conversationSummary(
-      snapshot(
-        [
-          lifecycle("ConversationEvidenceWithdrawn", evidence),
-          evidence,
-          lifecycle("ConversationEvidenceWithdrawn", evidence),
-          evidence,
-        ],
-        [document],
-      ),
-      document.frontmatter,
-    );
-
-    expect(summary.session_count).toBe(1);
-  });
-
-  it("ignores lifecycle events without a string evidence_id", () => {
+  it("keeps withdrawn evidence withdrawn when its creation is repeated", () => {
     const document = knowledgeDocument({ origin: CONVERSATION_ORIGIN });
     const evidence = created({ knowledge_id: document.frontmatter.id });
 
@@ -323,53 +239,31 @@ describe("conversationSummary", () => {
       snapshot(
         [
           evidence,
-          record("ConversationEvidenceWithdrawn", { evidence_id: 42 }),
-          record("ConversationEvidenceSuperseded", {}),
+          lifecycle("ConversationEvidenceWithdrawn", evidence),
+          evidence,
+          lifecycle("ConversationEvidenceWithdrawn", evidence),
         ],
         [document],
       ),
       document.frontmatter,
     );
 
-    expect(summary.session_count).toBe(1);
+    expect(summary.session_count).toBe(0);
   });
 
-  it("only counts active supporting evidence for this knowledge with complete keys", () => {
+  it("only counts active supporting evidence for this knowledge", () => {
     const document = knowledgeDocument({ origin: CONVERSATION_ORIGIN });
     const other = knowledgeDocument({ origin: CONVERSATION_ORIGIN });
     const id = document.frontmatter.id;
-    const base = {
-      knowledge_id: id,
-      polarity: "supports",
-      status: "active",
-      session_key: "s",
-      project_key: "p",
-      observed_at: NOW,
-    };
-    const rejectedVariants: readonly Record<string, unknown>[] = [
-      { ...base, knowledge_id: other.frontmatter.id },
-      { ...base, polarity: "contradicts" },
-      { ...base, status: "superseded" },
-      { ...base, status: "withdrawn" },
-      { ...base, session_key: 1 },
-      { ...base, project_key: null },
-      { ...base, observed_at: Date.parse(NOW) },
-    ];
 
     const summary = conversationSummary(
       snapshot(
         [
-          ...rejectedVariants.map((payload) =>
-            record("ConversationEvidenceCreated", {
-              ...payload,
-              evidence_id: createDomainId("evidence"),
-            }),
-          ),
-          // Missing evidence_id: skipped before any other check.
-          record("ConversationEvidenceCreated", base),
+          created({ knowledge_id: other.frontmatter.id }),
+          created({ knowledge_id: id, polarity: "contradicts" }),
           // Unknown record types on the evidence log are ignored.
           record("ConversationEvidenceRecorded", {
-            ...base,
+            knowledge_id: id,
             evidence_id: createDomainId("evidence"),
           }),
         ],
@@ -385,85 +279,31 @@ describe("conversationSummary", () => {
     });
   });
 
-  it("ignores records outside the conversation evidence log and non-object payloads", () => {
+  it.each([
+    ["a malformed session key", { session_key: "session-1" }],
+    ["a missing evidence id", { evidence_id: undefined }],
+    ["an extra field", { excerpt: "not stored in canonical" }],
+    ["an invalid observed_at", { observed_at: "2026-01-01" }],
+  ])("rejects conversation evidence with %s", (_label, overrides) => {
     const document = knowledgeDocument({ origin: CONVERSATION_ORIGIN });
-    const id = document.frontmatter.id;
-    const valid = created({ knowledge_id: id, session_key: "kept" });
 
-    const summary = conversationSummary(
+    expect(() =>
       snapshot(
-        [
-          valid,
-          {
-            ...created({ knowledge_id: id, session_key: "elsewhere" }),
-            targetPath: "events/other.jsonl",
-          },
-          record("ConversationEvidenceCreated", null),
-          record("ConversationEvidenceCreated", "payload"),
-          record("ConversationEvidenceCreated", [
-            { evidence_id: "ev", knowledge_id: id },
-          ]),
-          // A conflict outside the evidence log does not count either.
-          {
-            ...record("ConversationConflictRecorded", { knowledge_ids: [id] }),
-            targetPath: "events/other.jsonl",
-          },
-        ],
+        [created({ knowledge_id: document.frontmatter.id, ...overrides })],
         [document],
       ),
-      document.frontmatter,
-    );
-
-    expect(summary).toMatchObject({
-      session_count: 1,
-      project_count: 1,
-      has_conflict: false,
-    });
-  });
-
-  it("does not treat a later Created event for the same evidence_id as a second session", () => {
-    const document = knowledgeDocument({ origin: CONVERSATION_ORIGIN });
-    const evidence = created({
-      knowledge_id: document.frontmatter.id,
-      session_key: "first",
-      observed_at: "2026-01-01T00:00:00.000Z",
-    });
-    const replacement = record("ConversationEvidenceCreated", {
-      ...(evidence.record.payload as Record<string, unknown>),
-      session_key: "second",
-      observed_at: "2026-02-01T00:00:00.000Z",
-    });
-
-    const summary = conversationSummary(
-      snapshot([evidence, replacement], [document]),
-      document.frontmatter,
-    );
-
-    expect(summary).toMatchObject({
-      session_count: 1,
-      period: {
-        from: "2026-02-01T00:00:00.000Z",
-        to: "2026-02-01T00:00:00.000Z",
-      },
-    });
+    ).toThrow(DomainProjectionError);
   });
 
   describe("has_conflict", () => {
-    it("is true when a conflict names this knowledge and every named knowledge is live", () => {
+    it("is true when a conflict names this knowledge and both sides are live", () => {
       const document = knowledgeDocument({ origin: CONVERSATION_ORIGIN });
       const proposed = knowledgeDocument({ status: "proposed" });
-      const stale = knowledgeDocument({ status: "stale" });
 
       const summary = conversationSummary(
         snapshot(
-          [
-            conflict([
-              document.frontmatter.id,
-              proposed.frontmatter.id,
-              stale.frontmatter.id,
-            ]),
-          ],
-          [document, proposed, stale],
+          [conflict([document.frontmatter.id, proposed.frontmatter.id])],
+          [document, proposed],
         ),
         document.frontmatter,
       );
@@ -530,25 +370,6 @@ describe("conversationSummary", () => {
       const summary = conversationSummary(
         snapshot(
           [conflict([document.frontmatter.id, createDomainId("knowledge")])],
-          [document],
-        ),
-        document.frontmatter,
-      );
-
-      expect(summary.has_conflict).toBe(false);
-    });
-
-    it("is false when knowledge_ids is not an array", () => {
-      const document = knowledgeDocument({ origin: CONVERSATION_ORIGIN });
-
-      const summary = conversationSummary(
-        snapshot(
-          [
-            record("ConversationConflictRecorded", {
-              knowledge_ids: document.frontmatter.id,
-            }),
-            record("ConversationConflictRecorded", {}),
-          ],
           [document],
         ),
         document.frontmatter,
@@ -625,8 +446,10 @@ describe("conversationSummary", () => {
   it("never exposes evidence or event identifiers in its output", () => {
     const document = knowledgeDocument({ origin: CONVERSATION_ORIGIN });
     const evidence = created({ knowledge_id: document.frontmatter.id });
-    const evidenceId = (evidence.record.payload as { evidence_id: string })
-      .evidence_id;
+    const payload = evidence.record.payload as {
+      evidence_id: string;
+      utterance_id: string;
+    };
 
     const summary = conversationSummary(
       snapshot([evidence], [document]),
@@ -634,9 +457,9 @@ describe("conversationSummary", () => {
     );
 
     const serialized = JSON.stringify(summary);
-    expect(serialized).not.toContain(evidenceId);
+    expect(serialized).not.toContain(payload.evidence_id);
+    expect(serialized).not.toContain(payload.utterance_id);
     expect(serialized).not.toContain(evidence.record.record_id);
-    expect(serialized).not.toContain("utterance");
     expect(Object.keys(summary).sort()).toEqual([
       "enforcement_hint",
       "has_conflict",
@@ -646,6 +469,10 @@ describe("conversationSummary", () => {
     ]);
   });
 });
+
+function sessionKey(name: string): string {
+  return `ses_${createHash("sha256").update(name).digest("hex").slice(0, 32)}`;
+}
 
 function knowledgeDocument(
   overrides: Readonly<Record<string, unknown>> & {
@@ -716,13 +543,17 @@ function created(
 ): ProjectedCanonicalRecord {
   return record("ConversationEvidenceCreated", {
     evidence_id: createDomainId("evidence"),
-    utterance_id: "utterance-private",
-    excerpt: "confidential-snippet",
-    status: "active",
-    polarity: "supports",
-    session_key: "session-1",
+    utterance_id: `utt_${"a".repeat(32)}`,
+    source: "claude-code",
+    session_key: sessionKey("session-1"),
+    session_kind: "real",
+    key_id: "0123456789abcdef",
     project_key: "project-1",
     observed_at: NOW,
+    polarity: "supports",
+    signals: [],
+    human_tier: "human",
+    status: "active",
     ...overrides,
   });
 }
@@ -733,12 +564,21 @@ function lifecycle(
     | "ConversationEvidenceWithdrawn",
   evidence: ProjectedCanonicalRecord,
 ): ProjectedCanonicalRecord {
-  const { evidence_id } = evidence.record.payload as { evidence_id: string };
-  return record(recordType, { evidence_id });
+  return record(recordType, {
+    ...(evidence.record.payload as Record<string, unknown>),
+    status:
+      recordType === "ConversationEvidenceWithdrawn"
+        ? "withdrawn"
+        : "superseded",
+  });
 }
 
 function conflict(knowledgeIds: readonly string[]): ProjectedCanonicalRecord {
   return record("ConversationConflictRecorded", {
-    knowledge_ids: knowledgeIds,
+    conflict_id: `conflict_${createDomainId("event").slice(4)}`,
+    knowledge_ids: [...knowledgeIds].sort(),
+    newer_knowledge_id: knowledgeIds[0],
+    job_id: createDomainId("job"),
+    recorded_at: NOW,
   });
 }

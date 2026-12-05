@@ -118,11 +118,16 @@ interface ProjectionMetaRow {
 }
 
 /** Bump whenever derived table shapes change so stale files rebuild cleanly. */
-export const PROJECTION_SCHEMA_VERSION = "4";
+export const PROJECTION_SCHEMA_VERSION = "5";
 
 const PROJECTION_TABLES = [
   "canonical_records",
+  "conversation_conflicts",
+  "conversation_evidence",
   "conversation_jobs",
+  "conversation_knowledge_counts",
+  "conversation_revision_evidence",
+  "conversation_submission_receipts",
   "distill_jobs",
   "evidence",
   "knowledge",
@@ -567,6 +572,47 @@ function prepareProjectionSchema(database: Database.Database): void {
       payload_json TEXT NOT NULL,
       UNIQUE (store_id, cluster_id, distillation_key)
     );
+    CREATE TABLE IF NOT EXISTS conversation_evidence (
+      evidence_id TEXT PRIMARY KEY,
+      knowledge_id TEXT NOT NULL,
+      utterance_id TEXT NOT NULL,
+      session_key TEXT NOT NULL,
+      project_key TEXT NOT NULL,
+      key_id TEXT NOT NULL,
+      polarity TEXT NOT NULL,
+      human_tier TEXT NOT NULL,
+      status TEXT NOT NULL,
+      observed_at TEXT NOT NULL,
+      payload_json TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS conversation_conflicts (
+      conflict_id TEXT PRIMARY KEY,
+      knowledge_ids_json TEXT NOT NULL,
+      newer_knowledge_id TEXT NOT NULL,
+      job_id TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      payload_json TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS conversation_revision_evidence (
+      proposal_id TEXT NOT NULL,
+      evidence_id TEXT NOT NULL,
+      PRIMARY KEY (proposal_id, evidence_id)
+    );
+    CREATE TABLE IF NOT EXISTS conversation_submission_receipts (
+      receipt_id TEXT PRIMARY KEY,
+      submission_id TEXT NOT NULL UNIQUE,
+      job_id TEXT NOT NULL,
+      phase TEXT NOT NULL,
+      request_sha256 TEXT NOT NULL,
+      committed_at TEXT NOT NULL,
+      payload_json TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS conversation_knowledge_counts (
+      knowledge_id TEXT PRIMARY KEY,
+      session_count INTEGER NOT NULL,
+      project_count INTEGER NOT NULL,
+      payload_json TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS knowledge (
       id TEXT PRIMARY KEY,
       path TEXT NOT NULL UNIQUE,
@@ -745,6 +791,11 @@ function replaceExistingProjection(database: Database.Database): void {
     DELETE FROM thread_removals;
     DELETE FROM distill_jobs;
     DELETE FROM conversation_jobs;
+    DELETE FROM conversation_evidence;
+    DELETE FROM conversation_conflicts;
+    DELETE FROM conversation_revision_evidence;
+    DELETE FROM conversation_submission_receipts;
+    DELETE FROM conversation_knowledge_counts;
     DELETE FROM knowledge;
     DELETE FROM evidence;
     DELETE FROM revision_proposals;
@@ -855,6 +906,7 @@ function replaceDomainProjection(
     (job) => [job.store_id, job.cluster_id],
   );
   writeProjectedKnowledge(database, knowledge);
+  writeConversationRecords(database, domain);
   writeEvidence(database, domain.evidence);
   writeRevisionProposals(database, domain.revisionProposals);
   writeSubmissionReceipts(database, domain.submissionReceipts);
@@ -1077,6 +1129,77 @@ function writeProjectedKnowledge(
   }
 }
 
+/** Conversation evidence, conflicts, links, receipts, and derived counts. */
+function writeConversationRecords(
+  database: Database.Database,
+  domain: DomainProjectionSnapshot,
+): void {
+  const evidence = database.prepare(
+    "INSERT INTO conversation_evidence VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  );
+  for (const value of domain.conversationEvidence) {
+    evidence.run(
+      value.evidence_id,
+      value.knowledge_id,
+      value.utterance_id,
+      value.session_key,
+      value.project_key,
+      value.key_id,
+      value.polarity,
+      value.human_tier,
+      value.status,
+      value.observed_at,
+      JSON.stringify(value),
+    );
+  }
+  const conflict = database.prepare(
+    "INSERT INTO conversation_conflicts VALUES (?, ?, ?, ?, ?, ?)",
+  );
+  for (const value of domain.conversationConflicts) {
+    conflict.run(
+      value.conflict_id,
+      JSON.stringify(value.knowledge_ids),
+      value.newer_knowledge_id,
+      value.job_id,
+      value.recorded_at,
+      JSON.stringify(value),
+    );
+  }
+  const link = database.prepare(
+    "INSERT OR IGNORE INTO conversation_revision_evidence VALUES (?, ?)",
+  );
+  for (const value of domain.conversationRevisionLinks) {
+    for (const evidenceId of value.evidence_ids) {
+      link.run(value.proposal_id, evidenceId);
+    }
+  }
+  const receipt = database.prepare(
+    "INSERT INTO conversation_submission_receipts VALUES (?, ?, ?, ?, ?, ?, ?)",
+  );
+  for (const value of domain.conversationSubmissionReceipts) {
+    receipt.run(
+      value.receipt_id,
+      value.submission_id,
+      value.job_id,
+      value.phase,
+      value.request_sha256,
+      value.committed_at,
+      JSON.stringify(value),
+    );
+  }
+  const counts = database.prepare(
+    "INSERT INTO conversation_knowledge_counts VALUES (?, ?, ?, ?)",
+  );
+  for (const value of domain.conversationCounts) {
+    counts.run(
+      value.knowledge_id,
+      value.session_count,
+      value.project_count,
+      JSON.stringify(value),
+    );
+  }
+}
+
 function writeEvidence(
   database: Database.Database,
   values: DomainProjectionSnapshot["evidence"],
@@ -1270,9 +1393,26 @@ function readDomainProjection(
       database,
       "SELECT payload_json FROM review_comments ORDER BY comment_id",
     ),
+    conversationConflicts: readPayloads(
+      database,
+      "SELECT payload_json FROM conversation_conflicts ORDER BY conflict_id",
+    ),
+    conversationCounts: readPayloads(
+      database,
+      "SELECT payload_json FROM conversation_knowledge_counts ORDER BY knowledge_id",
+    ),
+    conversationEvidence: readPayloads(
+      database,
+      "SELECT payload_json FROM conversation_evidence ORDER BY evidence_id",
+    ),
     conversationJobs: readPayloads(
       database,
       "SELECT payload_json FROM conversation_jobs ORDER BY job_id",
+    ),
+    conversationRevisionLinks: readRevisionLinks(database),
+    conversationSubmissionReceipts: readPayloads(
+      database,
+      "SELECT payload_json FROM conversation_submission_receipts ORDER BY receipt_id",
     ),
     distillJobs: readPayloads(
       database,
@@ -1316,6 +1456,26 @@ function readDomainProjection(
       "SELECT payload_json FROM review_threads ORDER BY repo_id, thread_id",
     ),
   };
+}
+
+function readRevisionLinks(
+  database: Database.Database,
+): DomainProjectionSnapshot["conversationRevisionLinks"] {
+  const rows = database
+    .prepare(
+      "SELECT proposal_id, evidence_id FROM conversation_revision_evidence ORDER BY proposal_id, evidence_id",
+    )
+    .all() as unknown as { evidence_id: string; proposal_id: string }[];
+  const links = new Map<string, string[]>();
+  for (const row of rows) {
+    const list = links.get(row.proposal_id) ?? [];
+    list.push(row.evidence_id);
+    links.set(row.proposal_id, list);
+  }
+  return [...links].map(([proposal_id, evidence_ids]) => ({
+    evidence_ids,
+    proposal_id,
+  }));
 }
 
 function readPayloads<T>(database: Database.Database, sql: string): T[] {

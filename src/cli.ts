@@ -101,6 +101,9 @@ Commands:
   serve --allow-conversation-ingest
                                 Enable the ingest_conversations tool (counts
                                 only; at most once per 15 minutes)
+  serve --allow-conversation-distillation
+                                Enable the prepare/submit_conversation_distillation
+                                tools (sends nothing unless settings allow it)
   conversations status [--json] Show conversation settings and stored counts
                                 (never utterance text)
   conversations purge (--session <id> | --before <iso> | --source <name> |
@@ -357,6 +360,9 @@ async function executeServeCommand(
   await options.serve({
     ...(command.allowAlwaysReturnChanges
       ? { allowAlwaysReturnChanges: true }
+      : {}),
+    ...(command.allowConversationDistillation
+      ? { allowConversationDistillation: true }
       : {}),
     ...(command.allowConversationIngest
       ? { allowConversationIngest: true }

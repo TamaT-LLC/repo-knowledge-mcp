@@ -34,7 +34,7 @@ export const CONVERSATION_DISTILL_JOB_TYPES = {
 } as const;
 
 /** Reasons a model may give for not distilling a conversation cluster. */
-const ConversationSkipReasonSchema = z.enum([
+export const ConversationSkipReasonSchema = z.enum([
   "one_off_request",
   "insufficient_context",
   "not_about_agent_behavior",
