@@ -1597,4 +1597,43 @@ describe("ingest-conversations", () => {
       setup.service().ingestFromMcp({ dryRun: true }),
     ).rejects.toMatchObject({ code: "CONVERSATION_KEY_MISSING" });
   });
+
+  it("remembers a linked copy a re-resolution purge removes, even when also excluded", async () => {
+    const setup = await fixture();
+    await setup.writeConfig({ excludeProjects: ["octo/private"] });
+    await new ConversationStore(setup.storageRoot).purge({
+      name_with_owner: "octo/private",
+    });
+    const gone = "/work-gone/private-app";
+    const session = id();
+    // The history copy names no project, so only its link ties it to the
+    // repository. It is stored first; the transcript copy then supersedes it.
+    await writeLines(join(setup.home, ".claude", "history.jsonl"), [
+      JSON.stringify({
+        display: "違う、消す発言",
+        pastedContents: {},
+        timestamp: Date.parse(at(1)) + 5,
+        sessionId: session,
+      }),
+    ]);
+    await setup.service().ingest();
+    const transcript = await writeLines(
+      claudeSessionPath(setup, gone, session),
+      exchange(gone, session, 0, "違う、消す発言"),
+    );
+    await setup.service().ingest();
+    expect(await setup.storedUtterances()).toHaveLength(2);
+    await setup
+      .service({
+        workspaceMappings: async () => ({ "/work-gone": "octo/private" }),
+      })
+      .ingest();
+    expect(await setup.storedUtterances()).toEqual([]);
+    // After a key reset the transcript is gone and the history copy is read
+    // again on its own: it must still count as purged.
+    await new ConversationStore(setup.storageRoot).resetKey();
+    await rm(transcript);
+    await setup.service().ingest();
+    expect(await setup.storedUtterances()).toEqual([]);
+  });
 });
