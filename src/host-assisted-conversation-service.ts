@@ -54,6 +54,7 @@ import {
   assertCurrentDistillJobLease,
   DEFAULT_DISTILL_JOB_LEASE_DURATION_MS,
   DEFAULT_JSON_VALIDATION_RETRY_DELAY_MS,
+  DistillJobCoordinatorError,
   hashLeaseToken,
 } from "./distill-job-coordinator.js";
 import { GLOBAL_STORE_ID } from "./global-always-return.js";
@@ -727,15 +728,30 @@ export class HostAssistedConversationService {
         `conversation job ${request.job_id} does not exist`,
       );
     }
-    assertCurrentDistillJobLease(
-      job,
-      {
-        job_id: request.job_id,
-        lease_generation: request.lease_generation,
-        lease_token: request.lease_token,
-      },
-      this.#now().getTime(),
-    );
+    try {
+      assertCurrentDistillJobLease(
+        job,
+        {
+          job_id: request.job_id,
+          lease_generation: request.lease_generation,
+          lease_token: request.lease_token,
+        },
+        this.#now().getTime(),
+      );
+    } catch (error) {
+      // The shared check names the PR tool, which cannot lease this job.
+      if (
+        error instanceof DistillJobCoordinatorError &&
+        error.code === "STALE_LEASE"
+      ) {
+        throw new DistillJobCoordinatorError(
+          "STALE_LEASE",
+          `job ${job.job_id} no longer owns this lease generation; call prepare_conversation_distillation again`,
+          { cause: error },
+        );
+      }
+      throw error;
+    }
     return job;
   }
 
