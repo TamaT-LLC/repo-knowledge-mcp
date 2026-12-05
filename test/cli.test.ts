@@ -962,6 +962,210 @@ describe("repo-knowledge CLI", () => {
     expect(current.stderr()).toContain("last contiguous");
   });
 
+  describe("ingest-conversations", () => {
+    const completed = {
+      counts: {
+        by_source: { "claude-code": 1, codex: 0 },
+        excluded_by_reason: {},
+        files_read: 1,
+        lines_read: 2,
+        stored: 1,
+      },
+      dry_run: false,
+      state: "completed",
+      truncated: false,
+    } as const;
+
+    function withIngest(
+      argv: readonly string[],
+      result: Awaited<
+        ReturnType<
+          NonNullable<
+            RunRepoKnowledgeCliOptions["conversationIngest"]
+          >["ingest"]
+        >
+      > = completed,
+    ) {
+      const current = fixture(argv);
+      const ingest = vi.fn<
+        NonNullable<RunRepoKnowledgeCliOptions["conversationIngest"]>["ingest"]
+      >(async () => result);
+      return {
+        ...current,
+        ingest,
+        options: { ...current.options, conversationIngest: { ingest } },
+      };
+    }
+
+    it("parses its options and rejects bad ones", () => {
+      expect(
+        parseRepoKnowledgeCliArguments(["ingest-conversations"], false),
+      ).toEqual({ kind: "ingest-conversations", request: {} });
+      expect(
+        parseRepoKnowledgeCliArguments(
+          [
+            "ingest-conversations",
+            "--dry-run",
+            "--json",
+            "--source",
+            "codex",
+            "--since",
+            "2026-11-01T00:00:00.000Z",
+          ],
+          false,
+        ),
+      ).toEqual({
+        kind: "ingest-conversations",
+        request: {
+          dryRun: true,
+          since: "2026-11-01T00:00:00.000Z",
+          source: "codex",
+        },
+      });
+      for (const argv of [
+        ["ingest-conversations", "--source", "cursor"],
+        ["ingest-conversations", "--since", "yesterday"],
+        ["ingest-conversations", "extra"],
+      ]) {
+        expect(() => parseRepoKnowledgeCliArguments(argv, false)).toThrow(
+          expect.objectContaining({ code: "CLI_ARGUMENT_INVALID" }),
+        );
+      }
+    });
+
+    it("prints counts as JSON and exits 0 when completed or disabled", async () => {
+      const current = withIngest([
+        "ingest-conversations",
+        "--source",
+        "all",
+        "--dry-run",
+      ]);
+      await expect(runRepoKnowledgeCli(current.options)).resolves.toBe(0);
+      expect(current.ingest).toHaveBeenCalledWith({
+        dryRun: true,
+        source: "all",
+      });
+      expect(JSON.parse(current.stdout())).toEqual(completed);
+
+      const disabled = withIngest(["ingest-conversations"], {
+        missing_settings: ["conversation-distillation.json"],
+        state: "disabled",
+      });
+      await expect(runRepoKnowledgeCli(disabled.options)).resolves.toBe(0);
+      expect(JSON.parse(disabled.stdout())).toMatchObject({
+        state: "disabled",
+      });
+    });
+
+    it("exits 1 while a key reset is pending", async () => {
+      const current = withIngest(["ingest-conversations"], {
+        state: "reset_pending",
+      });
+      await expect(runRepoKnowledgeCli(current.options)).resolves.toBe(
+        REPO_KNOWLEDGE_CLI_EXIT.failure,
+      );
+      expect(current.stderr()).toContain("CONVERSATION_RESET_PENDING");
+    });
+
+    it("fails when the runtime has no ingest service", async () => {
+      const current = fixture(["ingest-conversations"]);
+      await expect(runRepoKnowledgeCli(current.options)).resolves.toBe(
+        REPO_KNOWLEDGE_CLI_EXIT.failure,
+      );
+      expect(current.stderr()).toContain("CLI_COMMAND_UNAVAILABLE");
+    });
+
+    it("runs after sync with --ingest-conversations, one JSON line each", async () => {
+      expect(
+        parseRepoKnowledgeCliArguments(
+          ["sync", REPOSITORY, "--ingest-conversations"],
+          false,
+        ),
+      ).toMatchObject({ ingestConversations: true, kind: "sync" });
+      const current = withIngest([
+        "sync",
+        REPOSITORY,
+        "--ingest-conversations",
+      ]);
+      await expect(runRepoKnowledgeCli(current.options)).resolves.toBe(0);
+      const lines = current.stdout().trim().split("\n");
+      expect(lines).toHaveLength(2);
+      expect(JSON.parse(lines[1]!)).toEqual(completed);
+      expect(current.ingest).toHaveBeenCalledWith({});
+
+      const pending = withIngest(
+        ["sync", REPOSITORY, "--ingest-conversations"],
+        {
+          state: "reset_pending",
+        },
+      );
+      await expect(runRepoKnowledgeCli(pending.options)).resolves.toBe(
+        REPO_KNOWLEDGE_CLI_EXIT.failure,
+      );
+
+      const plain = withIngest(["sync", REPOSITORY]);
+      await expect(runRepoKnowledgeCli(plain.options)).resolves.toBe(0);
+      expect(plain.ingest).not.toHaveBeenCalled();
+    });
+
+    it("ingests even when the sync fails, and keeps the sync's result", async () => {
+      const argv = ["sync", REPOSITORY, "--ingest-conversations"];
+      const partial = withIngest(argv);
+      partial.syncRepo.mockResolvedValueOnce({
+        deferred: 0,
+        discovered: 1,
+        failed: 1,
+        failures: [{ message: "fixture failure", pr_number: 2 }],
+        has_more: false,
+        ingested: 0,
+        jobs_created: 0,
+        next_cursor: null,
+        unchanged: 0,
+      });
+      await expect(runRepoKnowledgeCli(partial.options)).resolves.toBe(
+        REPO_KNOWLEDGE_CLI_EXIT.failure,
+      );
+      expect(partial.stderr()).toContain("SYNC_PARTIAL_FAILURE");
+      expect(partial.ingest).toHaveBeenCalledTimes(1);
+
+      // Offline: the sync throws, the local ingest still runs.
+      const offline = withIngest(argv);
+      offline.syncRepo.mockRejectedValueOnce(
+        Object.assign(new Error("GITHUB_UNREACHABLE: offline"), {
+          code: "GITHUB_UNREACHABLE",
+        }),
+      );
+      await expect(runRepoKnowledgeCli(offline.options)).resolves.toBe(
+        REPO_KNOWLEDGE_CLI_EXIT.failure,
+      );
+      expect(offline.ingest).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(offline.stdout())).toEqual(completed);
+      expect(offline.stderr()).toContain("GITHUB_UNREACHABLE");
+
+      // Both fail: the sync's error is the one reported.
+      const both = withIngest(argv);
+      both.syncRepo.mockRejectedValueOnce(
+        Object.assign(new Error("GITHUB_UNREACHABLE: offline"), {
+          code: "GITHUB_UNREACHABLE",
+        }),
+      );
+      both.ingest.mockRejectedValueOnce(new Error("ingest broke"));
+      await expect(runRepoKnowledgeCli(both.options)).resolves.toBe(
+        REPO_KNOWLEDGE_CLI_EXIT.failure,
+      );
+      expect(both.stderr()).toContain("GITHUB_UNREACHABLE");
+      expect(both.stderr()).not.toContain("ingest broke");
+    });
+
+    it("passes --allow-conversation-ingest to serve", async () => {
+      const current = fixture(["serve", "--allow-conversation-ingest"]);
+      await expect(runRepoKnowledgeCli(current.options)).resolves.toBe(0);
+      expect(current.serve).toHaveBeenCalledWith({
+        allowConversationIngest: true,
+      });
+    });
+  });
+
   it("routes stats through the CLI operations resolver with a parsed window", async () => {
     const current = fixture([
       "stats",

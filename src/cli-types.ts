@@ -4,6 +4,10 @@ import type {
 } from "./domain-schemas.js";
 import type { AdminPlaneService } from "./admin-plane-service.js";
 import type { ConversationAdminOperations } from "./conversation-admin-service.js";
+import type {
+  ConversationIngestRequest,
+  ConversationIngestService,
+} from "./conversation-ingest-service.js";
 import type { PurgeCriteria } from "./conversation-records.js";
 import type { RepoKnowledgeDoctorLike } from "./doctor-service.js";
 import type {
@@ -41,6 +45,7 @@ export interface RepoKnowledgeCliIo {
 
 export interface RepoKnowledgeServeRequest {
   readonly allowAlwaysReturnChanges?: boolean;
+  readonly allowConversationIngest?: boolean;
   readonly startupRepo?: string;
   readonly startupWorkspace?: string;
 }
@@ -149,6 +154,8 @@ export interface RunRepoKnowledgeCliOptions {
   readonly argv: readonly string[];
   /** `conversations` subcommands; unavailable when omitted. */
   readonly conversations?: ConversationAdminOperations;
+  /** `ingest-conversations`; unavailable when omitted. */
+  readonly conversationIngest?: Pick<ConversationIngestService, "ingest">;
   readonly doctor: RepoKnowledgeDoctorLike;
   readonly io: RepoKnowledgeCliIo;
   readonly mutationServiceResolver: KnowledgeMutationServiceResolver;
@@ -165,6 +172,10 @@ export interface RunRepoKnowledgeCliOptions {
 export type ParsedCliCommand =
   | { readonly kind: "reindex-global" | "always-return-list" }
   | { readonly kind: "conversations-status" }
+  | {
+      readonly kind: "ingest-conversations";
+      readonly request: ConversationIngestRequest;
+    }
   | {
       /** `null` for `--resume`: finish an interrupted purge only. */
       readonly criteria: PurgeCriteria | null;
@@ -198,10 +209,13 @@ export type ParsedCliCommand =
   | {
       readonly kind: "serve";
       readonly allowAlwaysReturnChanges?: true;
+      readonly allowConversationIngest?: true;
       readonly selection: CliRepositorySelection;
     }
   | {
       readonly kind: "sync";
+      /** Also run `ingest-conversations` after the sync (scheduled runs). */
+      readonly ingestConversations?: true;
       readonly maxPullRequests?: number;
       readonly selection: CliRepositorySelection;
       readonly since?: string;
@@ -210,6 +224,7 @@ export type ParsedCliCommand =
       readonly action: "install" | "print";
       readonly dryRun?: true;
       readonly format?: SyncScheduleFormat;
+      readonly ingestConversations?: true;
       readonly intervalMinutes: number;
       readonly kind: "schedule";
       readonly maxPullRequests?: number;

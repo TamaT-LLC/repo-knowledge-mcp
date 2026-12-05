@@ -1,3 +1,4 @@
+import type { ConversationIngestRequest } from "./conversation-ingest-service.js";
 import type { PurgeCriteria } from "./conversation-records.js";
 import type { TerminalActivityUpdate } from "./terminal-progress.js";
 import type { GuidedSetupPrompt } from "./setup-service.js";
@@ -58,9 +59,12 @@ Commands:
   setup [repo] [--json] [--since <iso> | --all-history]
                                 Configure private storage, repository, privacy,
                                 trust candidates, and the initial sync
-  sync [repo] [--since <iso>] [--max-prs <n>]
-                                Incrementally sync updated pull requests
+  sync [repo] [--since <iso>] [--max-prs <n>] [--ingest-conversations]
+                                Incrementally sync updated pull requests;
+                                --ingest-conversations then runs
+                                ingest-conversations
   schedule install <repo> [--interval <minutes>] [--max-prs <n>] [--dry-run]
+                   [--ingest-conversations]
                                 Run sync for a repository on an OS schedule
                                 (launchd on macOS; prints a crontab line on
                                 Linux and never edits the crontab)
@@ -68,7 +72,7 @@ Commands:
                                 Remove the repository's sync schedule
   schedule status [repo]        List installed sync schedules as JSON
   schedule print <repo> [--format launchd|cron] [--interval <minutes>]
-                     [--max-prs <n>]
+                     [--max-prs <n>] [--ingest-conversations]
                                 Print the launchd plist or crontab line only
   stats [repo] [--bucket <mode>] [--since <iso>] [--until <iso>]
                                 Print versioned machine-readable repository
@@ -93,6 +97,9 @@ Commands:
   always-return list            Show settings, origin, date and rule status
   serve --allow-always-return-changes
                                 Enable the personal rule settings tool
+  serve --allow-conversation-ingest
+                                Enable the ingest_conversations tool (counts
+                                only; at most once per 15 minutes)
   conversations status [--json] Show conversation settings and stored counts
                                 (never utterance text)
   conversations purge (--session <id> | --before <iso> | --source <name> |
@@ -100,6 +107,11 @@ Commands:
                                 Permanently delete stored utterances and keep
                                 the condition so they are never ingested again;
                                 --resume finishes an interrupted purge
+  ingest-conversations [--source claude-code|codex|all] [--since <iso>]
+                       [--dry-run] [--json]
+                                Read enabled local Claude Code and Codex logs
+                                and store masked turns with correction signals
+                                (local only; --dry-run writes nothing)
   conversations reset-key [--yes] [--restart]
                                 Replace the conversation key and discard stored
                                 utterances; --restart starts over when the new
@@ -232,6 +244,8 @@ async function executeCliCommand(
     case "conversations-purge":
     case "conversations-reset-key":
       return executeConversationCommand(command, options);
+    case "ingest-conversations":
+      return executeIngestConversations(command.request, options);
     case "doctor": {
       const result = await options.doctor.run(command.selection);
       writeJson(options.io, result);
@@ -335,6 +349,9 @@ async function executeServeCommand(
     ...(command.allowAlwaysReturnChanges
       ? { allowAlwaysReturnChanges: true }
       : {}),
+    ...(command.allowConversationIngest
+      ? { allowConversationIngest: true }
+      : {}),
     ...(command.selection.repo === undefined
       ? {}
       : { startupRepo: command.selection.repo }),
@@ -382,7 +399,31 @@ async function executeSetupCommand(
   return;
 }
 
+/**
+ * `sync`, then with `--ingest-conversations` the local conversation ingest,
+ * whatever the sync's outcome: it needs no network, so an offline or failed
+ * sync must not starve it. The sync's failure stays the command's result.
+ */
 async function executeSyncCommand(
+  command: Extract<ParsedCliCommand, { readonly kind: "sync" }>,
+  options: RunRepoKnowledgeCliOptions,
+): Promise<number | undefined> {
+  if (command.ingestConversations !== true) {
+    return executeRepositorySync(command, options);
+  }
+  let exit: number | undefined;
+  try {
+    exit = await executeRepositorySync(command, options);
+  } catch (error) {
+    // Ingest still runs; an ingest failure here is secondary to the sync's.
+    await executeIngestConversations({}, options).catch(() => undefined);
+    throw error;
+  }
+  const ingest = await executeIngestConversations({}, options);
+  return exit ?? ingest;
+}
+
+async function executeRepositorySync(
   command: Extract<ParsedCliCommand, { readonly kind: "sync" }>,
   options: RunRepoKnowledgeCliOptions,
 ): Promise<number | undefined> {
@@ -474,6 +515,7 @@ function scheduleSpec(
   >,
 ): SyncScheduleSpec {
   return {
+    ...(command.ingestConversations ? { ingestConversations: true } : {}),
     intervalMinutes: command.intervalMinutes,
     ...(command.maxPullRequests === undefined
       ? {}
@@ -492,6 +534,30 @@ function purgeConfirmation(criteria: PurgeCriteria | null): string {
     .join(", ");
   return `Permanently delete stored conversation utterances matching ${condition}? The condition is kept, so matching utterances are never ingested again.`;
 }
+/**
+ * `ingest-conversations`: JSON counts only. A missing or disabled config is
+ * not an error (scheduled runs stay quiet); a pending key reset is.
+ */
+async function executeIngestConversations(
+  request: ConversationIngestRequest,
+  options: RunRepoKnowledgeCliOptions,
+): Promise<number | undefined> {
+  if (options.conversationIngest === undefined) {
+    throw new RepoKnowledgeCliError(
+      "CLI_COMMAND_UNAVAILABLE",
+      "ingest-conversations is unavailable in this runtime",
+      REPO_KNOWLEDGE_CLI_EXIT.failure,
+    );
+  }
+  const result = await options.conversationIngest.ingest(request);
+  writeJson(options.io, result);
+  if (result.state !== "reset_pending") return;
+  options.io.writeStderr(
+    "CONVERSATION_RESET_PENDING: a key reset is unfinished; run repo-knowledge conversations reset-key\n",
+  );
+  return REPO_KNOWLEDGE_CLI_EXIT.failure;
+}
+
 const RESET_KEY_CONFIRMATION =
   "Replace the conversation key and discard stored utterances, episodes, checkpoints and the route cache? Purge conditions are kept; the next ingest re-reads the sources, so only utterances whose source logs still exist come back.";
 

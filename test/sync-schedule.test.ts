@@ -647,3 +647,50 @@ describe("createProcessSyncScheduleSystem", () => {
     }
   });
 });
+
+describe("schedule --ingest-conversations", () => {
+  it("parses the flag for install and print only", () => {
+    expect(
+      parseRepoKnowledgeCliArguments(
+        ["schedule", "install", REPOSITORY, "--ingest-conversations"],
+        false,
+      ),
+    ).toMatchObject({ action: "install", ingestConversations: true });
+    expect(
+      parseRepoKnowledgeCliArguments(
+        ["schedule", "print", REPOSITORY, "--ingest-conversations"],
+        false,
+      ),
+    ).toMatchObject({ action: "print", ingestConversations: true });
+    expect(() =>
+      parseRepoKnowledgeCliArguments(
+        ["schedule", "uninstall", REPOSITORY, "--ingest-conversations"],
+        false,
+      ),
+    ).toThrow(expect.objectContaining({ code: "CLI_ARGUMENT_INVALID" }));
+  });
+
+  it("adds the flag to the scheduled sync, and only when asked", async () => {
+    const withFlag = cliFixture(
+      [
+        "schedule",
+        "print",
+        REPOSITORY,
+        "--format",
+        "cron",
+        "--ingest-conversations",
+      ],
+      fakeSystem(),
+    );
+    await expect(runRepoKnowledgeCli(withFlag.options)).resolves.toBe(0);
+    expect(withFlag.stdout()).toContain(
+      `sync ${REPOSITORY} --ingest-conversations`,
+    );
+    const without = cliFixture(
+      ["schedule", "print", REPOSITORY, "--format", "cron"],
+      fakeSystem(),
+    );
+    await expect(runRepoKnowledgeCli(without.options)).resolves.toBe(0);
+    expect(without.stdout()).not.toContain("--ingest-conversations");
+  });
+});

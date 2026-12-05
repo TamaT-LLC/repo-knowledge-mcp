@@ -1,4 +1,4 @@
-import { lstat, open, readFile, type FileHandle } from "node:fs/promises";
+import { lstat, open, readFile, stat, type FileHandle } from "node:fs/promises";
 import { constants, type Stats } from "node:fs";
 
 import { CanonicalStoreError } from "./canonical-path-validation.js";
@@ -75,6 +75,15 @@ export async function pathExists(path: string): Promise<boolean> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
+  }
+}
+
+/** Whether `path` is a directory, following links; false on any error. */
+export async function isDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch {
+    return false;
   }
 }
 
