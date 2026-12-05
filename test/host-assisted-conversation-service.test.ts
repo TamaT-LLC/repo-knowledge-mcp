@@ -833,6 +833,86 @@ describe("host-assisted conversation distillation", () => {
     expect(JSON.stringify(prepared)).not.toContain("denied-marker");
   });
 
+  it("accepts only citations of utterances the lease sent, even once a policy allows more", async () => {
+    const globalConfig = config({
+      hostAssisted: {
+        allowConversationContentTransmission: true,
+        allowGlobalStore: true,
+        enabled: true,
+      },
+    });
+    const denied = ["R_secret"];
+    const context = await setup({ config: globalConfig, denied });
+    await save([
+      draft(),
+      draft(),
+      draft({ project: DENIED }),
+      draft({ project: DENIED }),
+    ]);
+    await distill(context);
+    const prepared = await context.service.prepare({
+      target: { kind: "global" },
+    });
+    if (prepared.state !== "prepared") throw new Error("not prepared");
+    const job = prepared.jobs[0] as ConversationExtractJob;
+    expect(job.utterances).toHaveLength(2);
+    const unsent = (await context.conversations.readRecords()).find(
+      (record) =>
+        record.type === "utterance" && record.project.repo_id === "R_secret",
+    )!.utterance_id;
+    // Allowed again after prepare: the recomputed input would include it.
+    denied.length = 0;
+    const extracted = await extract(context, job, {
+      candidates: [
+        candidate(job.utterances.map((u) => u.id)),
+        candidate([unsent], { rule: "Run the linter before committing." }),
+      ],
+      skip_reason: null,
+    });
+    expect(extracted).toMatchObject({
+      candidates: [
+        {
+          candidate: {
+            evidence: job.utterances.map((u) => ({ utterance_id: u.id })),
+          },
+        },
+      ],
+      state: "merge_decision_required",
+      validation_failures: 1,
+    });
+  });
+
+  it("refuses an extract lease another server process prepared, and still replays", async () => {
+    const context = await setup();
+    const job = await preparedJob(context);
+    // The same storage root after a server restart.
+    const restarted = await setup();
+    const request = {
+      job_id: job.job_id,
+      lease_generation: job.lease_generation,
+      lease_token: job.lease_token,
+      output: {
+        candidates: [candidate(job.utterances.map((u) => u.id))],
+        skip_reason: null,
+      },
+      phase: "extract" as const,
+      submission_id: "submit-restart",
+    };
+    await expect(restarted.service.submit(request)).rejects.toMatchObject({
+      code: "STALE_LEASE",
+    });
+    expect((await domain(await appRoot())).conversationJobs[0]).toMatchObject({
+      lease_generation: job.lease_generation,
+      state: "processing",
+    });
+    const committed = await context.service.submit(request);
+    expect(committed).toMatchObject({ state: "merge_decision_required" });
+    await expect(restarted.service.submit(request)).resolves.toMatchObject({
+      candidates: (committed as { candidates: unknown[] }).candidates,
+      state: "merge_decision_required",
+    });
+  });
+
   it("M4-AC-042: cuts a job to 8,000 characters, contexts first, then the oldest utterances", async () => {
     const context = await setup();
     // Five stored utterances of 2,000 characters (the stored maximum), each
