@@ -14,7 +14,7 @@ import {
 } from "node:fs/promises";
 import { statSync } from "node:fs";
 import { Socket } from "node:net";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -130,9 +130,9 @@ function spyAdapters(): {
   const calls: string[] = [];
   const wrap = (adapter: ConversationSourceAdapter) => ({
     source: adapter.source,
-    listFiles(home: string, userHome: string) {
+    listFiles(...args: Parameters<ConversationSourceAdapter["listFiles"]>) {
       calls.push(`list:${adapter.source}`);
-      return adapter.listFiles(home, userHome);
+      return adapter.listFiles(...args);
     },
     read(...args: Parameters<ConversationSourceAdapter["read"]>) {
       calls.push(`read:${args[0].path}`);
@@ -1246,6 +1246,18 @@ describe("ingest-conversations", () => {
       (await store.status()).ingest.sources["claude-code"].checkpoints.files,
     ).toBe(1);
     await rename(`${claudeHome}.away`, claudeHome);
+    // Nor is a project directory under it that cannot be read (here a link
+    // that loops, which fails as root too).
+    const project = dirname(path);
+    const away = join(setup.home, "project.away");
+    await rename(project, away);
+    await symlink(basename(project), project);
+    await service.ingest();
+    expect(
+      (await store.status()).ingest.sources["claude-code"].checkpoints.files,
+    ).toBe(1);
+    await unlink(project);
+    await rename(away, project);
     await unlink(path);
     await service.ingest();
     expect(
