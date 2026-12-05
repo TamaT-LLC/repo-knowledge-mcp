@@ -218,6 +218,7 @@ export interface HostAssistedConversationServiceOptions {
     | "readEffectivePurgeFilters"
     | "readRecords"
     | "recordTransmission"
+    | "withDataAreaLock"
   >;
   readonly leaseDurationMs?: number;
   readonly loadConfig: () => Promise<LoadedConversationConfig>;
@@ -281,7 +282,9 @@ interface ConversationView {
 
 /**
  * `prepare_conversation_distillation` and `submit_conversation_distillation`
- * (design: MCP ツール). Submit takes only the job's store writer lock; the
+ * (design: MCP ツール). Prepare holds the conversation data area's `.lock`
+ * while it decides what is sent and leases it, then the store writer lock
+ * (the documented order). Submit takes only the job's store writer lock; the
  * conversation data area is read under it without `.lock` (design: 同時実行).
  */
 export class HostAssistedConversationService {
@@ -340,11 +343,39 @@ export class HostAssistedConversationService {
     if (store === null) {
       return { blocked_jobs: [], jobs: [], notice, state: "prepared" };
     }
+    // `.lock` is held from reading the purge conditions to the last lease:
+    // a purge saves its condition under it, so none can be saved between
+    // deciding what is sent and leasing it (design: 同時実行).
+    const { blocked, characters, jobs } =
+      await this.#options.conversations.withDataAreaLock(() =>
+        this.#prepareLocked(store, loaded, limit),
+      );
+    // After `.lock` and every store lock are released: this takes `.lock`.
+    await this.#options.conversations.recordTransmission(
+      "host_assisted",
+      characters,
+    );
+    return { blocked_jobs: blocked, jobs, notice, state: "prepared" };
+  }
+
+  /** Prepare under `.lock`: it must not call anything that takes `.lock`. */
+  async #prepareLocked(
+    store: ConversationJobStore,
+    loaded: LoadedConversationConfig,
+    limit: number,
+  ): Promise<{
+    readonly blocked: readonly ConversationBlockedJob[];
+    readonly characters: number;
+    readonly jobs: readonly (
+      | ConversationExtractJob
+      | ConversationFinalizeJob
+    )[];
+  }> {
     const key = await this.#options.conversations.readKey();
     const records = await this.#options.conversations.readRecords();
-    // Read after the records: a member a saved purge condition matches is
-    // never sent, even while the purge has not removed it yet. Such a job
-    // is left to the purge's own follow-up (stage 5) and submit refuses it.
+    // A member a saved purge condition matches is never sent, even while
+    // the purge has not removed it yet. Such a job is left to the purge's
+    // own follow-up (stage 5) and submit refuses it.
     const view = await this.#conversationView();
     const now = this.#now().getTime();
     const candidates = (await readConversationJobs(store))
@@ -388,12 +419,7 @@ export class HostAssistedConversationService {
         }
       }
     }
-    // After every store lock is released: this takes `.lock`.
-    await this.#options.conversations.recordTransmission(
-      "host_assisted",
-      characters,
-    );
-    return { blocked_jobs: blocked, jobs, notice, state: "prepared" };
+    return { blocked, characters, jobs };
   }
 
   async submit(

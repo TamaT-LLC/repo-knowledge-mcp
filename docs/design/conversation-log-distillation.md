@@ -631,6 +631,7 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - receipt は `ConversationSubmissionReceipt` として PR 用の receipt と別の表に持つ。依頼の digest は `lease_token` と `finalize_handle` を除いて求め、同じ `submission_id` の再送は確定済みの応答を返す
 - extract の検証は候補ごとに行う。ローカル検証に通らない候補だけを捨て、件数を receipt の `validation_failures` に残す。schema に合わない出力と、すべての候補が棄却された出力は、job の `Failed`（`json_validation`、再試行 1 回）にする
 - extract の応答は、PR 用と同じく finalize の材料（候補、既存ナレッジの候補、`finalize_handle`、`match_set_digest`）も返す。期限が切れた `awaiting_finalize` の job は prepare が finalize の phase として lease し直す
+- prepare は、削除条件の照合から最後の lease までを会話データ領域の `.lock` の下で行う（[同時実行](#cd-concurrency)）。削除、取り込み、`reset-key` の実行中は、それが終わるまで待つ
 - `finalize_handle` は、`snap_` ID を前提とする `RuntimeFinalizeContextStore` ではなく、サーバーのプロセス内の表で発行する。サーバーを再起動したら、期限切れを待って prepare からやり直す
 - extract の prepare が送った発言 ID は、job と lease の世代ごとにサーバーのプロセス内の表に控える。submit の根拠の照合は、控えた ID のうち今の方針でも送れるものに対して行う。方針は送った発言を減らすことはあっても増やさない。控えがない lease（サーバーを再起動した後など）の extract は `STALE_LEASE` で拒み、期限切れを待って prepare からやり直す。lease の record の schema は PR 用と共有の厳密なもので、旧版が読めなくなるため ID は canonical に書かない
 - prepare の時点で送れない job（機密情報の検出、送信の拒否、上限超過など）は、lease して同じ transaction で `Failed`（system）にし、`blocked_jobs` に理由を返す。prepare は送信の方針を毎回確かめ直し、送れる発言が一つも残らなければ `transmission_denied_by_policy` とする
@@ -1703,6 +1704,7 @@ submit 側も、ストアの writer lock を持った状態で、書き込む ev
 | 取り込み同士、取り込みと削除 | 会話データ領域の `.lock` で直列化する。CLI と MCP の `ingest_conversations` も同じ lock を取る。MCP からの実行が lock を待つ場合は 5 秒で諦めて `rate_limited` を返す |
 | ストアをまたぐ照合 | finalize は job のストアの writer lock だけを取り、相手のストアは lock なしで読む。複数ストアの writer lock を同時に持つ処理はないため、ストア間の lock の順序は問題にならない |
 | job 作成 | 会話データ領域の `.lock` を取ってクラスタを読み、その後に各ストアの writer lock を取って job を追記する。ロックは常にこの順で取る |
+| 蒸留の prepare（host-assisted） | 会話データ領域の `.lock` を持ったまま、削除条件（`purge-filters.json` と `purge-progress.json` の条件）と会話データを読んで送る発言を決め、ストアの writer lock を取って job を lease する。削除は同じ `.lock` の下で条件を保存するため、送る発言を決めてから lease するまでの間に条件が加わることはない。lease の後に保存された条件は、削除の 5 で job を失敗にし、submit の照合でも拒む。送信字数の記録は lock を放してから行う |
 | 蒸留の submit | ストアの writer lock だけを取る。lock を持った状態で `purge-filters.json` と会話データ領域を読み、job の構成発言ごとに、発言か tombstone を引いて削除条件と照合する。どれかが削除条件に一致する場合、または発言も tombstone も見つからない場合（purge 済み）は、submit 全体を受け付けず、候補を一つも確定しない。job は `superseded_context` で終わらせる。作り直しは[再蒸留の条件](#cd-redistill)の「未完了の終了」に従う。削除された発言を見て作られた候補は、別の発言を根拠に挙げていても採用しない。tombstone だけが残り削除条件に一致しない発言（保存期間で消えただけのもの）は削除とみなさず、submit を受け付ける |
 | 削除の evidence 追記 | 会話データ領域の `.lock` を持ったままストアの writer lock を取り、lock の後で対象の evidence を列挙する。job 作成と同じ順序のため、互いに待ち合わない |
 | 鍵の作り直し | 会話データ領域の `.lock` を持ったまま、ストアごとに writer lock を取る。削除と同じ順序とする |

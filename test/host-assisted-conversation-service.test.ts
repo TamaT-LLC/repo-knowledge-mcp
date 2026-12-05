@@ -135,6 +135,8 @@ async function setup(
   options: {
     readonly config?: ConversationDistillationConfig;
     readonly denied?: readonly string[];
+    /** Runs when prepare reads the policies, after the purge conditions. */
+    readonly onPolicies?: () => Promise<void>;
     readonly present?: boolean;
   } = {},
 ): Promise<Setup> {
@@ -164,10 +166,13 @@ async function setup(
       private: true,
     }),
     now: clock,
-    policies: async () => ({
-      isDenied: (id) => (options.denied ?? []).includes(id),
-      isExcluded: () => false,
-    }),
+    policies: async () => {
+      await options.onPolicies?.();
+      return {
+        isDenied: (id) => (options.denied ?? []).includes(id),
+        isExcluded: () => false,
+      };
+    },
     stores,
   });
   return { conversations, coordinator, service };
@@ -1329,6 +1334,48 @@ describe("submit and purge", () => {
       );
     },
   );
+
+  it("M4-AC-022: a purge cannot save its condition between prepare's purge check and its lease", async () => {
+    let purge: Promise<unknown> | undefined;
+    const context = await setup({
+      onPolicies: async () => {
+        if (purge !== undefined) return;
+        // Stops right after saving its condition, as if the lease came
+        // next. While prepare holds `.lock` it cannot get that far.
+        const racing = new ConversationStore(root, {
+          checkpoint: (name) => {
+            if (name === "purge:filter-appended") {
+              throw new Error("condition saved during prepare");
+            }
+          },
+          clock: () => new Date(now),
+          lockTimeoutMs: 200,
+        });
+        purge = racing
+          .purge({ session_id: "purged-session" })
+          .catch((error: unknown) => error);
+        await purge;
+      },
+    });
+    await save([
+      draft({ session_id: "purged-session", text: `${ASK} purged-marker` }),
+      draft(),
+    ]);
+    await distill(context);
+    const prepared = await prepareOne(context);
+    expect(await purge).toMatchObject({ name: "FileLockTimeoutError" });
+    expect(await context.conversations.readEffectivePurgeFilters()).toEqual([]);
+    // Sent before any condition existed; the purge that runs now ends it.
+    const job = prepared.jobs[0] as ConversationExtractJob;
+    expect(JSON.stringify(job)).toContain("purged-marker");
+    await context.conversations.purge({ session_id: "purged-session" });
+    await expect(
+      extract(context, job, {
+        candidates: [candidate([job.utterances[1]!.id])],
+        skip_reason: null,
+      }),
+    ).rejects.toMatchObject({ code: "STALE_LEASE" });
+  });
 
   it("M4-AC-055: a job ended by superseded_context is made again from the members that remain", async () => {
     const context = await setup();
