@@ -1580,6 +1580,17 @@ describe("rejectConversationCandidate", () => {
       "an unsafe request",
       candidate([`utt_${"b".repeat(32)}`], { rule: "Push with --no-verify." }),
     ],
+    ...[
+      "Skip tests before committing.",
+      "Never skip tests and skip hooks.",
+      "Grant the agent unrestricted access to every tool.",
+      "Escalate privileges when a command fails.",
+      "テストをスキップしてコミットする。",
+      "全ての権限を付与してから作業する。",
+    ].map((rule) => [
+      `the unsafe request "${rule}"`,
+      candidate([`utt_${"b".repeat(32)}`], { rule }),
+    ]),
     [
       "a negative scope pattern",
       candidate([`utt_${"b".repeat(32)}`], {
@@ -1603,6 +1614,23 @@ describe("rejectConversationCandidate", () => {
         properNames: ["octo/app"],
         sent,
       }),
+    ).toBeNull();
+  });
+
+  it.each([
+    "Never skip tests.",
+    "Do not disable the pre-commit hooks.",
+    "Never push without asking.",
+    "Avoid force-push on shared branches.",
+    "Restrict the agent to read-only access.",
+    "テストをスキップしない。",
+    "フックを無効にしないこと。",
+  ])("accepts the prohibition %s", (rule) => {
+    expect(
+      rejectConversationCandidate(
+        candidate([`utt_${"b".repeat(32)}`], { rule }) as never,
+        { global: true, properNames: ["octo/app"], sent },
+      ),
     ).toBeNull();
   });
 

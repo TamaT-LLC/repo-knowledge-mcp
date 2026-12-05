@@ -1267,7 +1267,7 @@ LLM の出力は、保存前に次を検証する。
 - `evidence.utterance_id` が job の入力の発言に含まれる。文脈には ID がないため、文脈だけに由来する候補は根拠を挙げられず棄却される
 - `supports` の根拠が、貼り付け部分だけに由来する発言でない
 - グローバルストアの job の rule と detail に、リポジトリ名、プロジェクトのパス、job 内の別名が含まれない
-- rule と detail が危険な操作を求めていない（[セキュリティ](#cd-security)の「危険なルール」）
+- rule と detail が危険な操作を求めていない（[セキュリティ](#cd-security)の「危険なルール」）。権限の付与と拡大も含む。直前の否定（「Never skip tests」「Do not disable hooks」）か直後の否定（「テストをスキップしない」）で禁じている場合は、安全機構を保つ指示として通す。同じ文にある否定されていない一致は棄却する
 - `scope` に否定のパターン（`!` で始まるもの）がない。ナレッジの projection は否定のパターンを受け付けないため、保存するとストアが読めなくなる
 - 候補が送信前の機密検査（`assertNoSensitiveContent`）に通る。finalize の prepare が送り直す候補と同じ検査で、通らない候補は receipt にも finalize の材料にも入れない
 
