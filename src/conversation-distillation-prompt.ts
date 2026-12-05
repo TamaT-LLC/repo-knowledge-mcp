@@ -2,10 +2,7 @@ import { readFileSync } from "node:fs";
 
 import { compareCodeUnits } from "./canonical.js";
 import { computeOutputSchemaDigest } from "./config.js";
-import type {
-  ConversationDistilledCandidate,
-  ConversationExtractCandidate,
-} from "./conversation-evidence.js";
+import type { ConversationDistilledCandidate } from "./conversation-evidence.js";
 import type { UtteranceRecord } from "./conversation-records.js";
 import { parseDistillationPrompt } from "./distillation-prompt.js";
 
@@ -20,8 +17,6 @@ const PROMPT = parseDistillationPrompt(
 export const CONVERSATION_PROMPT_VERSION = PROMPT.promptVersion;
 export const CONVERSATION_PROMPT_DIGEST = PROMPT.promptDigest;
 export const CONVERSATION_PROMPT_INSTRUCTIONS = PROMPT.instructions;
-
-export const CONVERSATION_OUTPUT_SCHEMA_VERSION = "conversation-distill-v1";
 
 const UTTERANCE_ID_PATTERN = "^utt_[a-f0-9]{32}$";
 
@@ -275,15 +270,6 @@ export function rejectConversationCandidate(
     return "the rule asks for an unsafe operation";
   }
   return null;
-}
-
-/** Candidate IDs are bound in submission order. */
-export function candidateSetDigestInput(
-  candidates: readonly ConversationExtractCandidate[],
-): readonly ConversationExtractCandidate[] {
-  return [...candidates].sort((left, right) =>
-    compareCodeUnits(left.candidate_id, right.candidate_id),
-  );
 }
 
 function deepFreeze<T>(value: T): T {
