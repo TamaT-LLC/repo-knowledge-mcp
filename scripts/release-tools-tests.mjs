@@ -53,6 +53,7 @@ test("package artifact paths use an explicit release allowlist", () => {
     "README.md",
     "SECURITY.md",
     "package.json",
+    "prompts/distill-conversation.md",
     "prompts/distill.md",
     "dist/bin.js",
     "dist/domain-schemas.d.ts",

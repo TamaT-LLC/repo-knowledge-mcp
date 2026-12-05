@@ -443,6 +443,8 @@ export interface ConversationStatus {
     } | null;
   };
   readonly reset_pending: ResetPendingState | null;
+  /** Characters of conversation content sent so far, by route. */
+  readonly transmitted_characters: TransmissionTotals;
   readonly utterances: {
     readonly by_source: Readonly<Record<ConversationSource, number>>;
     readonly superseded: number;
@@ -1589,65 +1591,75 @@ export class ConversationStore {
     const projects: (UtteranceRecord["project"] & { readonly id: string })[] =
       [];
     const supersededIds = new Set<string>();
-    const [key, resetPending, progress, filters, , checkpoints, episodes] =
-      present
-        ? await Promise.all([
-            this.#keyState(),
-            this.readResetPending(),
-            orDamaged<PurgeProgress | "unreadable" | null>(
-              this.#readJsonFile(FILES.purgeProgress, PurgeProgressSchema),
-              "unreadable",
-            ),
-            orDamaged<PurgeFilter[] | null>(this.readPurgeFilters(), null),
-            orDamaged(
-              this.#forEachRecord((record) => {
-                if (record.type === "superseded") {
-                  counts.superseded += 1;
-                  supersededIds.add(record.utterance_id);
-                } else if (record.type === "expired") counts.tombstones += 1;
-                else {
-                  counts.total += 1;
-                  bySource[record.source] += 1;
-                  projects.push({ ...record.project, id: record.utterance_id });
-                }
-              }),
-              undefined,
-            ),
-            orDamaged(
-              this.#readJsonFile(FILES.checkpoints, CheckpointsFileSchema),
-              null,
-            ),
-            orDamaged<EpisodesFileRecord[] | null>(
-              this.readEpisodes().catch((error: unknown) => {
-                // Not a regular file, or not readable: refused as on every
-                // read, but only the cluster count is lost, not the rest of
-                // status.
-                const code = (error as { code?: unknown }).code;
-                if (
-                  error instanceof ConversationStoreError &&
-                  code === "CONVERSATION_DATA_PATH_UNSAFE"
-                ) {
-                  episodesUnreadable = "unsafe";
-                  return null;
-                }
-                if (code === "EACCES" || code === "EPERM") {
-                  episodesUnreadable = "denied";
-                  return null;
-                }
-                throw error;
-              }),
-              null,
-            ),
-          ])
-        : ([
-            { key_id: null, state: "missing" },
-            null,
-            null,
-            [],
+    const [
+      key,
+      resetPending,
+      progress,
+      filters,
+      ,
+      checkpoints,
+      episodes,
+      transmitted,
+    ] = present
+      ? await Promise.all([
+          this.#keyState(),
+          this.readResetPending(),
+          orDamaged<PurgeProgress | "unreadable" | null>(
+            this.#readJsonFile(FILES.purgeProgress, PurgeProgressSchema),
+            "unreadable",
+          ),
+          orDamaged<PurgeFilter[] | null>(this.readPurgeFilters(), null),
+          orDamaged(
+            this.#forEachRecord((record) => {
+              if (record.type === "superseded") {
+                counts.superseded += 1;
+                supersededIds.add(record.utterance_id);
+              } else if (record.type === "expired") counts.tombstones += 1;
+              else {
+                counts.total += 1;
+                bySource[record.source] += 1;
+                projects.push({ ...record.project, id: record.utterance_id });
+              }
+            }),
             undefined,
+          ),
+          orDamaged(
+            this.#readJsonFile(FILES.checkpoints, CheckpointsFileSchema),
             null,
-            [],
-          ] as const);
+          ),
+          orDamaged<EpisodesFileRecord[] | null>(
+            this.readEpisodes().catch((error: unknown) => {
+              // Not a regular file, or not readable: refused as on every
+              // read, but only the cluster count is lost, not the rest of
+              // status.
+              const code = (error as { code?: unknown }).code;
+              if (
+                error instanceof ConversationStoreError &&
+                code === "CONVERSATION_DATA_PATH_UNSAFE"
+              ) {
+                episodesUnreadable = "unsafe";
+                return null;
+              }
+              if (code === "EACCES" || code === "EPERM") {
+                episodesUnreadable = "denied";
+                return null;
+              }
+              throw error;
+            }),
+            null,
+          ),
+          orDamaged(this.readTransmissionTotals(), { ...NO_TRANSMISSION }),
+        ])
+      : ([
+          { key_id: null, state: "missing" },
+          null,
+          null,
+          [],
+          undefined,
+          null,
+          [],
+          { ...NO_TRANSMISSION },
+        ] as const);
     // A history copy linked to its transcript copy is one utterance.
     const tally = new ProjectTally();
     for (const project of projects) {
@@ -1676,6 +1688,7 @@ export class ConversationStore {
             ).size,
       ingest: summarizeIngest(read),
       projects: tally.summary(),
+      transmitted_characters: transmitted,
       warnings: [
         ...status.warnings,
         ...(episodesUnreadable === "unsafe"
@@ -2269,7 +2282,10 @@ function buildStatus(
   filters: number | null,
   utterances: ConversationStatus["utterances"],
   damaged: readonly string[],
-): Omit<ConversationStatus, "clusters" | "ingest" | "projects"> {
+): Omit<
+  ConversationStatus,
+  "clusters" | "ingest" | "projects" | "transmitted_characters"
+> {
   const warnings: ConversationWarning[] = damaged.map((file) => ({
     code: "CONVERSATION_DATA_CORRUPT",
     message: `${file} contains a record that does not match its schema; counts may be incomplete.`,

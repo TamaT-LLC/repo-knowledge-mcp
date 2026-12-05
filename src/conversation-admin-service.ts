@@ -15,6 +15,7 @@ import {
   type ConversationJobStore,
   type ConversationJobStores,
   type ConversationStoreScope,
+  conversationEvidenceKeyWarnings,
   type DistillConversationsReport,
   readConversationJobs,
   storageRootJobStores,
@@ -162,6 +163,7 @@ export class ConversationAdminService implements ConversationAdminOperations {
     const store = await this.#store
       .status()
       .then((status) => this.#markAmbiguous(status))
+      .then((status) => this.#withEvidenceKeyWarnings(status))
       .catch((error: unknown) => {
         // Store errors and filesystem errors (EACCES, ...) alike.
         const code = (error as { code?: unknown }).code;
@@ -315,6 +317,20 @@ export class ConversationAdminService implements ConversationAdminOperations {
       scope: repoId === undefined ? command.scope : "repository",
     });
     return { ...report, state: "completed" };
+  }
+
+  /** A store that cannot be read is diagnosed by doctor; status still runs. */
+  async #withEvidenceKeyWarnings(
+    status: ConversationStatus,
+  ): Promise<ConversationStatus> {
+    if (this.#jobStores === undefined) return status;
+    const warnings = await conversationEvidenceKeyWarnings(
+      this.#jobStores,
+      status.key,
+    ).catch(() => []);
+    return warnings.length === 0
+      ? status
+      : { ...status, warnings: [...status.warnings, ...warnings] };
   }
 
   /** Job counts by state, read without writing to any store. */

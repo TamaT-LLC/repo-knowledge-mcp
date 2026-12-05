@@ -30,14 +30,19 @@ import {
 import type { ConversationKey } from "./conversation-key.js";
 import type {
   ConversationCanonicalFollowUp,
+  ConversationKeyState,
   ConversationPlanningArea,
   ConversationStore,
+  ConversationWarning,
 } from "./conversation-store.js";
 import { reduceDomainRecords } from "./domain-projection.js";
 import { GLOBAL_STORE_ID } from "./global-always-return.js";
 import { GlobalStore, openStore, type StoreReference } from "./global-store.js";
 import { createDomainId } from "./ids.js";
-import { readCanonicalJsonlReadOnly } from "./sqlite-projection.js";
+import {
+  captureCanonicalStateReadOnly,
+  readCanonicalJsonlReadOnly,
+} from "./sqlite-projection.js";
 
 /** Jobs created or retried per run unless `--limit` says otherwise. */
 export const DEFAULT_CONVERSATION_JOB_LIMIT = 20;
@@ -558,6 +563,13 @@ function transaction(
       };
 }
 
+async function readDomainReadOnly(
+  store: Pick<ConversationJobStore, "absolutePath">,
+) {
+  const capture = await captureCanonicalStateReadOnly(store.absolutePath);
+  return reduceDomainRecords(capture.records.map((entry) => entry.record));
+}
+
 /**
  * Reads a store's conversation jobs without writing to it, from their own
  * events file only: a damaged knowledge document or other log of the store
@@ -572,4 +584,46 @@ export async function readConversationJobs(
       CONVERSATION_DISTILLATION_EVENTS_FILE,
     ),
   ).conversationJobs;
+}
+
+/**
+ * Warns when active conversation evidence exists without a key, or was
+ * written under another key (design: 鍵の世代). Reads stores without
+ * writing; an unusable key is already its own warning.
+ */
+export async function conversationEvidenceKeyWarnings(
+  stores: Pick<ConversationJobStores, "existing">,
+  key: ConversationKeyState,
+): Promise<ConversationWarning[]> {
+  if (key.state === "unusable") return [];
+  let active = 0;
+  let otherKey = 0;
+  for (const store of await stores.existing()) {
+    for (const evidence of (await readDomainReadOnly(store))
+      .conversationEvidence) {
+      if (evidence.status !== "active") continue;
+      active += 1;
+      if (evidence.key_id !== key.key_id) otherKey += 1;
+    }
+  }
+  if (active === 0) return [];
+  const remedy = "repo-knowledge conversations reset-key";
+  if (key.state === "missing") {
+    return [
+      {
+        code: "CONVERSATION_EVIDENCE_KEY_MISSING",
+        message: `${String(active)} active conversation evidence record(s) exist but the conversation key is missing.`,
+        remedy,
+      },
+    ];
+  }
+  return otherKey === 0
+    ? []
+    : [
+        {
+          code: "CONVERSATION_EVIDENCE_KEY_MISMATCH",
+          message: `${String(otherKey)} active conversation evidence record(s) were written under a different conversation key.`,
+          remedy,
+        },
+      ];
 }
