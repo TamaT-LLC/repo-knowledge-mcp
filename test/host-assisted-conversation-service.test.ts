@@ -368,6 +368,104 @@ describe("host-assisted conversation distillation", () => {
     ).rejects.toMatchObject({ code: "CONVERSATION_SUBMISSION_REUSED" });
   });
 
+  it("replays a committed finalize without writing it again", async () => {
+    const context = await setup();
+    const job = await preparedJob(context);
+    const extractRequest = {
+      job_id: job.job_id,
+      lease_generation: job.lease_generation,
+      lease_token: job.lease_token,
+      output: {
+        candidates: [candidate(job.utterances.map((u) => u.id))],
+        skip_reason: null,
+      },
+      phase: "extract" as const,
+      submission_id: "extract-once",
+    };
+    const extracted = (await context.service.submit(
+      extractRequest,
+    )) as ConversationFinalizeJob;
+    const replayedExtract = await context.service.submit(extractRequest);
+    expect(replayedExtract).toMatchObject({
+      candidates: extracted.candidates,
+      state: "merge_decision_required",
+    });
+    const request = {
+      candidate_set_sha256: extracted.candidate_set_sha256,
+      decisions: extracted.candidates.map((entry) => ({
+        candidate_id: entry.candidate_id,
+        relation: "different",
+      })),
+      finalize_handle: extracted.finalize_handle,
+      job_id: job.job_id,
+      lease_generation: job.lease_generation,
+      lease_token: job.lease_token,
+      match_set_digest: extracted.match_set_digest,
+      phase: "finalize" as const,
+      submission_id: "finalize-once",
+    };
+    const first = await context.service.submit(request);
+    await expect(context.service.submit(request)).resolves.toEqual(first);
+    expect(await readdir(join(await appRoot(), "knowledge"))).toHaveLength(1);
+    expect((await domain(await appRoot())).conversationEvidence).toHaveLength(
+      2,
+    );
+  });
+
+  it("re-leases an expired finalize through prepare and refuses the old lease", async () => {
+    const context = await setup();
+    const job = await preparedJob(context);
+    const extracted = await extract(context, job, {
+      candidates: [candidate(job.utterances.map((u) => u.id))],
+      skip_reason: null,
+    });
+    now += 6 * 60_000;
+    await expect(
+      finalize(context, job, extracted as never, (id) => ({
+        candidate_id: id,
+        relation: "different",
+      })),
+    ).rejects.toThrow();
+    const again = await prepareOne(context);
+    const resumed = again.jobs[0] as ConversationFinalizeJob;
+    expect(resumed).toMatchObject({
+      job_id: job.job_id,
+      lease_generation: job.lease_generation + 1,
+      phase: "finalize",
+    });
+    expect(JSON.stringify(resumed)).not.toContain(ASK);
+    const result = await finalize(context, resumed, resumed, (id) => ({
+      candidate_id: id,
+      relation: "different",
+    }));
+    expect(result).toMatchObject({ state: "completed" });
+    expect((await domain(await appRoot())).conversationJobs[0]!.state).toBe(
+      "done",
+    );
+  });
+
+  it("re-leases an expired extract and refuses the old token", async () => {
+    const context = await setup();
+    const job = await preparedJob(context);
+    now += 6 * 60_000;
+    const again = await prepareOne(context);
+    const resumed = again.jobs[0] as ConversationExtractJob;
+    expect(resumed).toMatchObject({
+      job_id: job.job_id,
+      lease_generation: job.lease_generation + 1,
+      phase: "extract",
+    });
+    await expect(
+      extract(context, job, { candidates: [], skip_reason: "one_off_request" }),
+    ).rejects.toThrow();
+    await expect(
+      extract(context, resumed, {
+        candidates: [],
+        skip_reason: "one_off_request",
+      }),
+    ).resolves.toMatchObject({ state: "skipped" });
+  });
+
   it("M4-AC-035: sends no context when assistantContext is off and rejects a candidate citing a context", async () => {
     const context = await setup({
       config: config({ assistantContext: { enabled: false } }),
