@@ -348,6 +348,9 @@ export class ConversationIngestService {
         ),
       );
     }
+    // Before the save: stored records hold only path HMACs, so a cwd left
+    // out of the cache by a stopped run could never be re-resolved.
+    await session.writeState("routeCache", resolver.cache);
     const saved = await session.saveUtterances(drafts, config, now);
     const pairs: SupersededPair[] = [...reader.repairs];
     selected.forEach((candidate, index) => {
@@ -366,7 +369,6 @@ export class ConversationIngestService {
       "checkpoints",
       reader.finish(this.#clock().toISOString(), config),
     );
-    await session.writeState("routeCache", resolver.cache);
     return {
       counts: reader.counts(),
       dry_run: options.dryRun,

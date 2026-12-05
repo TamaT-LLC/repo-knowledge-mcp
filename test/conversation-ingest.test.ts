@@ -12,6 +12,7 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
+import { statSync } from "node:fs";
 import { Socket } from "node:net";
 import { basename, join } from "node:path";
 
@@ -1368,5 +1369,38 @@ describe("ingest-conversations", () => {
     expect(
       (await setup.storedUtterances()).map((record) => record.text).sort(),
     ).toEqual(["違う、新しい発言 1", "違う、新しい発言 2", "違う、旧い発言"]);
+  });
+
+  it("re-resolves a cwd whose run stopped after saving its utterances", async () => {
+    const setup = await fixture();
+    await setup.writeConfig({});
+    const gone = "/work-gone/app";
+    const session = id();
+    await writeLines(claudeSessionPath(setup, gone, session), [
+      ...exchange(gone, session, 0, "違う、保留の発言"),
+    ]);
+    const log = join(setup.storageRoot, "conversations", "utterances.jsonl");
+    // The run stops at the first clock reading after the save.
+    const clock = () => {
+      if ((statSync(log, { throwIfNoEntry: false })?.size ?? 0) > 0) {
+        throw new Error("stopped after the save");
+      }
+      return new Date();
+    };
+    await expect(setup.service({ clock }).ingest()).rejects.toThrow(
+      "stopped after the save",
+    );
+    expect(await setup.storedUtterances()).toMatchObject([
+      { project: { kind: "unresolved" } },
+    ]);
+    await setup
+      .service({
+        repositories: async () => [repository("R_a", "octo/a")],
+        workspaceMappings: async () => ({ "/work-gone": "octo/a" }),
+      })
+      .ingest();
+    expect(await setup.storedUtterances()).toMatchObject([
+      { project: { kind: "repository", repo_id: "R_a" } },
+    ]);
   });
 });
