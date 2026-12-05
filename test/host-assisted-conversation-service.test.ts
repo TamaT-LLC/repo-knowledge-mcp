@@ -13,8 +13,10 @@ import {
   assembleConversationInput,
   rejectConversationCandidate,
 } from "../src/conversation-distillation-prompt.js";
+import { ConversationAdminService } from "../src/conversation-admin-service.js";
 import {
   ConversationJobCoordinator,
+  conversationEvidenceKeyWarnings,
   storageRootJobStores,
 } from "../src/conversation-job-coordinator.js";
 import type { UtteranceRecord } from "../src/conversation-records.js";
@@ -22,6 +24,8 @@ import {
   ConversationStore,
   type UtteranceDraft,
 } from "../src/conversation-store.js";
+import { inspectConversationStore } from "../src/doctor/checks-conversations.js";
+import { DoctorReportBuilder } from "../src/doctor/report-builder.js";
 import { reduceDomainRecords } from "../src/domain-projection.js";
 import { openStore } from "../src/global-store.js";
 import {
@@ -29,8 +33,10 @@ import {
   type ConversationExtractJob,
   type ConversationFinalizeJob,
 } from "../src/host-assisted-conversation-service.js";
+import { AdminPlaneService } from "../src/admin-plane-service.js";
 import { parseKnowledgeDocument } from "../src/knowledge-document.js";
 import { RepositoryRegistry } from "../src/repository-registry.js";
+import { ReviewInboxService } from "../src/review-inbox-service.js";
 import { captureCanonicalStateReadOnly } from "../src/sqlite-projection.js";
 
 const START = Date.parse("2026-11-20T00:00:00.000Z");
@@ -335,9 +341,9 @@ describe("host-assisted conversation distillation", () => {
       "utf8",
     );
     expect(evidence).not.toContain(ASK);
-    expect(await context.conversations.readTransmissionTotals()).toMatchObject({
-      host_assisted: expect.any(Number),
-    });
+    const status = await context.conversations.status();
+    expect(status.transmitted_characters.host_assisted).toBeGreaterThan(0);
+    expect(status.transmitted_characters.provider).toBe(0);
   });
 
   it("replays a committed submission and refuses a reused submission_id", async () => {
@@ -545,6 +551,24 @@ describe("conversation merge relations", () => {
     expect(snapshot.domain.conversationRevisionLinks).toEqual([
       { evidence_ids: expect.any(Array), proposal_id: proposalId },
     ]);
+    // The review inbox lists the proposal despite its empty evidence_ids.
+    const details = new AdminPlaneService({
+      repo: "octo/app",
+      repoId: "R_app",
+      repository: store,
+    });
+    const inbox = await new ReviewInboxService({
+      details,
+      repo: "octo/app",
+      repoId: "R_app",
+      repository: store,
+    }).list();
+    expect(
+      inbox.items.find((item) => item.proposal_id === proposalId),
+    ).toMatchObject({ kind: "revision_proposal", severity: "must" });
+    await expect(
+      details.getRevisionProposalReview(proposalId!),
+    ).resolves.toBeDefined();
   });
 
   it("rejects a target that was not offered", async () => {
@@ -734,6 +758,39 @@ describe("submit and purge", () => {
     },
   );
 
+  it("M4-AC-055: a job ended by superseded_context is made again from the members that remain", async () => {
+    const context = await setup();
+    const job = await preparedJob(context, [
+      draft({ session_id: "purged-session" }),
+      draft(),
+      draft(),
+    ]);
+    const interrupted = new ConversationStore(root, {
+      checkpoint: (name) => {
+        if (name === "purge:filter-appended") throw new Error("interrupted");
+      },
+      clock: () => new Date(now),
+      followUp: context.coordinator,
+    });
+    await expect(
+      interrupted.purge({ session_id: "purged-session" }),
+    ).rejects.toThrow("interrupted");
+    expect(
+      await extract(context, job, {
+        candidates: [candidate([job.utterances[1]!.id])],
+        skip_reason: null,
+      }),
+    ).toMatchObject({ skip_reason: "superseded_context" });
+    await context.conversations.purge(null);
+    const report = await distill(context);
+    expect(report.jobs).toHaveLength(1);
+    const jobs = (await domain(await appRoot())).conversationJobs;
+    const remade = jobs.find((entry) => entry.job_id !== job.job_id)!;
+    expect(remade).toMatchObject({ state: "pending" });
+    expect(remade.member_utterance_ids).toHaveLength(2);
+    expect(remade.member_utterance_ids).not.toContain(job.utterances[0]!.id);
+  });
+
   it("M4-AC-022: purge stage 4 withdraws the evidence of a submit that finished first", async () => {
     const context = await setup();
     await roundTrip(context, (job) => ({
@@ -793,6 +850,174 @@ describe("submit and purge", () => {
       });
     },
   );
+});
+
+describe("conversation key generations", () => {
+  async function evidenceStatuses() {
+    return (await domain(await appRoot())).conversationEvidence.map(
+      (evidence) => evidence.status,
+    );
+  }
+
+  it("M4-AC-024: doctor and status warn about evidence without the key or under another key", async () => {
+    const context = await setup();
+    await roundTrip(context, (job) => ({
+      candidates: [candidate(job.utterances.map((u) => u.id))],
+      skip_reason: null,
+    }));
+    const stores = storageRootJobStores(root, () =>
+      new RepositoryRegistry(root).listRepositories(),
+    );
+    const key = (await context.conversations.status()).key;
+    expect(await conversationEvidenceKeyWarnings(stores, key)).toEqual([]);
+    expect(
+      (
+        await conversationEvidenceKeyWarnings(stores, {
+          key_id: "other-key",
+          state: "present",
+        })
+      ).map((warning) => warning.code),
+    ).toEqual(["CONVERSATION_EVIDENCE_KEY_MISMATCH"]);
+
+    await rm(join(root, "conversations", "local.key"));
+    const report = new DoctorReportBuilder();
+    await inspectConversationStore(report, root);
+    const [check] = report.build().checks;
+    expect(check).toMatchObject({
+      details: {
+        warnings: expect.arrayContaining(["CONVERSATION_EVIDENCE_KEY_MISSING"]),
+      },
+      status: "warn",
+    });
+    expect(check!.remedy).toContain("conversations reset-key");
+    const status = await new ConversationAdminService(root, {
+      repositories: () => new RepositoryRegistry(root).listRepositories(),
+    }).status();
+    expect(
+      "warnings" in status && status.warnings.map((warning) => warning.code),
+    ).toContain("CONVERSATION_EVIDENCE_KEY_MISSING");
+  });
+
+  it.each([null, "reset-key:stage-2"] as const)(
+    "M4-AC-023 / M4-AC-049: reset-key stage 3 withdraws the old key's evidence (interrupted at %s)",
+    async (stop) => {
+      const context = await setup();
+      await roundTrip(context, (job) => ({
+        candidates: [candidate(job.utterances.map((u) => u.id))],
+        skip_reason: null,
+      }));
+      expect(await evidenceStatuses()).toEqual(["active", "active"]);
+      if (stop !== null) {
+        const interrupted = new ConversationStore(root, {
+          checkpoint: (name) => {
+            if (name === stop) throw new Error("interrupted");
+          },
+          clock: () => new Date(now),
+          followUp: context.coordinator,
+        });
+        await expect(interrupted.resetKey()).rejects.toThrow("interrupted");
+        expect(await evidenceStatuses()).toEqual(["active", "active"]);
+      }
+      await context.conversations.resetKey();
+      expect(await evidenceStatuses()).toEqual(["withdrawn", "withdrawn"]);
+      const status = await context.conversations.status();
+      expect(
+        await conversationEvidenceKeyWarnings(
+          storageRootJobStores(root, () =>
+            new RepositoryRegistry(root).listRepositories(),
+          ),
+          status.key,
+        ),
+      ).toEqual([]);
+    },
+  );
+});
+
+describe("utterance identity", () => {
+  it("M4-AC-033: evidence cites the surviving copy of a superseded utterance", async () => {
+    const context = await setup();
+    const job = await preparedJob(context);
+    const extracted = await extract(context, job, {
+      candidates: [candidate(job.utterances.map((u) => u.id))],
+      skip_reason: null,
+    });
+    // The same message arrives again as a transcript copy, which
+    // supersedes the first copy while the job waits for finalize.
+    const first = job.utterances[0]!.id;
+    await save([
+      draft({
+        session_id: `session-${String(counter - 1)}`,
+        source_message_id: "transcript-copy",
+      }),
+    ]);
+    const copy = (await context.conversations.readRecords()).find(
+      (record) =>
+        record.type === "utterance" &&
+        ![first, job.utterances[1]!.id].includes(record.utterance_id),
+    )!;
+    const copyId = (copy as UtteranceRecord).utterance_id;
+    await context.conversations.saveSuperseded([
+      { superseded_by: copyId, utterance_id: first },
+    ]);
+    await finalize(context, job, extracted as never, (id) => ({
+      candidate_id: id,
+      relation: "different",
+    }));
+    const evidence = (await domain(await appRoot())).conversationEvidence;
+    expect(evidence.map((entry) => entry.utterance_id).sort()).toEqual(
+      [copyId, job.utterances[1]!.id].sort(),
+    );
+    // Two sessions still: the copy does not add one.
+    expect(new Set(evidence.map((entry) => entry.session_key)).size).toBe(2);
+  });
+
+  it("M4-AC-054: an unregistered utterance in a no_repository cluster is not sent", async () => {
+    const context = await setup({
+      config: config({
+        hostAssisted: {
+          allowConversationContentTransmission: true,
+          allowGlobalStore: true,
+          enabled: true,
+        },
+      }),
+    });
+    const scratch = {
+      kind: "no_repository" as const,
+      name_with_owner: null,
+      raw_path: "/home/tester/scratch",
+      repo_id: null,
+    };
+    await save([
+      draft({ project: scratch }),
+      draft({ project: scratch }),
+      draft({ project: { ...scratch, raw_path: "/home/tester/notes" } }),
+      draft({
+        project: {
+          kind: "unregistered",
+          name_with_owner: "octo/elsewhere",
+          raw_path: "/home/tester/work/elsewhere",
+          repo_id: null,
+        },
+        text: `${ASK} unregistered-marker`,
+      }),
+    ]);
+    await distill(context);
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const transmission = vi.spyOn(context.conversations, "recordTransmission");
+    const prepared = await context.service.prepare({
+      target: { kind: "global" },
+    });
+    expect(prepared.state).toBe("prepared");
+    const jobs = (prepared as { jobs: readonly ConversationExtractJob[] }).jobs;
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]!.utterances).toHaveLength(3);
+    expect(JSON.stringify(jobs)).not.toContain("unregistered-marker");
+    expect(transmission).toHaveBeenCalledWith(
+      "host_assisted",
+      jobs[0]!.conversation_content_characters,
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe("assembleConversationInput", () => {

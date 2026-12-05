@@ -15,6 +15,7 @@ import {
   type ConversationJobStores,
   type ConversationStoreScope,
   type DistillConversationsReport,
+  conversationEvidenceKeyWarnings,
   readConversationJobs,
   storageRootJobStores,
 } from "./conversation-job-coordinator.js";
@@ -146,6 +147,7 @@ export class ConversationAdminService implements ConversationAdminOperations {
     const store = await this.#store
       .status()
       .then((status) => this.#markAmbiguous(status))
+      .then((status) => this.#withEvidenceKeyWarnings(status))
       .catch((error: unknown) => {
         // Store errors and filesystem errors (EACCES, ...) alike.
         const code = (error as { code?: unknown }).code;
@@ -300,6 +302,20 @@ export class ConversationAdminService implements ConversationAdminOperations {
   }
 
   /** Job counts by state, read without writing to any store. */
+  /** A store that cannot be read is diagnosed by doctor; status still runs. */
+  async #withEvidenceKeyWarnings(
+    status: ConversationStatus,
+  ): Promise<ConversationStatus> {
+    if (this.#jobStores === undefined) return status;
+    const warnings = await conversationEvidenceKeyWarnings(
+      this.#jobStores,
+      status.key,
+    ).catch(() => []);
+    return warnings.length === 0
+      ? status
+      : { ...status, warnings: [...status.warnings, ...warnings] };
+  }
+
   async #jobCounts(): Promise<ConversationJobCounts | null> {
     if (this.#jobStores === undefined) return null;
     const counts: Record<ConversationDistillJob["state"], number> = {

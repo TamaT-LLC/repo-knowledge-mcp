@@ -1,8 +1,10 @@
 /* global URL, process */
 
 // M4-AC-029: a store written by this tree (conversation job records,
-// projection v4) still opens with the previous release. `dist/` seeds the
-// store from synthetic turns; a fake `gh` resolves the one repository, so
+// conversation evidence, conflicts, revision links, submission receipts, a
+// revision proposal with empty evidence_ids; projection v5) still opens with
+// the previous release. `dist/` seeds the store from synthetic turns through
+// host-assisted distillation; a fake `gh` resolves the one repository, so
 // nothing but the npm install of the pinned release reaches the network.
 
 import { execFile } from "node:child_process";
@@ -41,7 +43,7 @@ try {
   };
   await seed(home);
 
-  // The current CLI first, so the projection on disk is version 4.
+  // The current CLI first, so the projection on disk is version 5.
   const current = join(root, "dist", "bin.js");
   await expectListed(process.execPath, [current], env);
 
@@ -57,7 +59,12 @@ try {
   await rm(temporary, { force: true, recursive: true });
 }
 
-/** One active rule, and one conversation job made the real way. */
+/**
+ * One active rule, then conversation records made the real way: a severity
+ * raise on the rule (evidence, a proposal with empty evidence_ids and its
+ * link), a new proposed rule, a newer contradiction of it (a conflict), and
+ * a purge that withdraws evidence. Every submit leaves a receipt.
+ */
 async function seed(home) {
   const { RepositoryRegistry, serializeKnowledgeDocument } =
     await dist("experimental.js");
@@ -67,6 +74,12 @@ async function seed(home) {
   );
   const { parseConversationDistillationConfig } = await dist(
     "conversation-config.js",
+  );
+  const { CanonicalTransactionStore } = await dist(
+    "canonical-transaction-store.js",
+  );
+  const { HostAssistedConversationService } = await dist(
+    "host-assisted-conversation-service.js",
   );
   const registry = new RepositoryRegistry(home);
   const store = await registry.register({
@@ -98,45 +111,158 @@ async function seed(home) {
 
   const config = parseConversationDistillationConfig({
     enabled: true,
+    hostAssisted: {
+      allowConversationContentTransmission: true,
+      enabled: true,
+    },
     schemaVersion: 1,
   });
-  const conversations = new ConversationStore(home);
-  // Two real sessions: the repository threshold, so one job is created.
-  await conversations.saveUtterances(
-    ["one", "two"].map((session) => ({
-      assistant_context: null,
-      detector_version: "detector-v1",
-      flags: [],
-      human_confidence: "high",
-      human_reasons: [],
-      project: {
-        kind: "repository",
-        name_with_owner: REPOSITORY,
-        raw_path: "/home/tester/work/repository",
-        repo_id: REPO_ID,
-      },
-      session_id: `session-${session}`,
-      session_kind: "real",
-      signals: ["correction_keyword"],
-      source: "claude-code",
-      source_message_id: `message-${session}`,
-      source_origin: "transcript",
-      text: "Write the test before the implementation, every time.",
-      timestamp: NOW,
-    })),
-    config,
-  );
-  const report = await new ConversationJobCoordinator(
-    storageRootJobStores(home, () => registry.listRepositories()),
-  ).distill(conversations, {
-    config,
-    isDenied: () => false,
-    isExcluded: () => false,
-    limit: 20,
-    plan: false,
-    scope: "all",
+  const stores = storageRootJobStores(home, () => registry.listRepositories());
+  const coordinator = new ConversationJobCoordinator(stores);
+  const conversations = new ConversationStore(home, { followUp: coordinator });
+  const service = new HostAssistedConversationService({
+    conversations,
+    loadConfig: async () => ({ config, present: true, private: true }),
+    policies: async () => ({ isDenied: () => false, isExcluded: () => false }),
+    stores,
   });
-  assert(report.jobs.length === 1, "seeding made no conversation job");
+  let submissions = 0;
+  const submit = (job, request) => {
+    submissions += 1;
+    return service.submit({
+      job_id: job.job_id,
+      lease_generation: job.lease_generation,
+      lease_token: job.lease_token,
+      submission_id: `legacy-compat-${submissions}`,
+      ...request,
+    });
+  };
+
+  /** Two real sessions saying `text`: the repository threshold, one job. */
+  const round = async (name, text, timestamp, candidate, decide) => {
+    await conversations.saveUtterances(
+      [1, 2].map((index) => ({
+        assistant_context: null,
+        detector_version: "detector-v1",
+        flags: [],
+        human_confidence: "high",
+        human_reasons: [],
+        project: {
+          kind: "repository",
+          name_with_owner: REPOSITORY,
+          raw_path: "/home/tester/work/repository",
+          repo_id: REPO_ID,
+        },
+        session_id: `session-${name}-${index}`,
+        session_kind: "real",
+        signals: ["correction_keyword"],
+        source: "claude-code",
+        source_message_id: `message-${name}-${index}`,
+        source_origin: "transcript",
+        text,
+        timestamp,
+      })),
+      config,
+    );
+    const report = await coordinator.distill(conversations, {
+      config,
+      isDenied: () => false,
+      isExcluded: () => false,
+      limit: 20,
+      plan: false,
+      scope: "all",
+    });
+    assert(report.jobs.length === 1, `round ${name} made no job`);
+    const prepared = await service.prepare({
+      limit: 1,
+      target: {
+        absolutePath: store.absolutePath,
+        kind: "repository",
+        repoId: REPO_ID,
+      },
+    });
+    const [job] = prepared.jobs ?? [];
+    assert(job?.phase === "extract", `round ${name} prepared no job`);
+    const extracted = await submit(job, {
+      output: {
+        candidates: [
+          {
+            category: "architecture",
+            confidence: 0.8,
+            detail: "Synthetic legacy-compatibility candidate.",
+            enforcement_hint: { kind: "prose", rationale: "Synthetic." },
+            evidence: job.utterances.map((utterance) => ({
+              polarity: "supports",
+              utterance_id: utterance.id,
+            })),
+            scope: [],
+            severity: "should",
+            tags: [],
+            ...candidate,
+          },
+        ],
+        skip_reason: null,
+      },
+      phase: "extract",
+    });
+    assert(
+      extracted.state === "merge_decision_required",
+      `round ${name} extract: ${JSON.stringify(extracted)}`,
+    );
+    const finalized = await submit(job, {
+      candidate_set_sha256: extracted.candidate_set_sha256,
+      decisions: extracted.candidates.map((entry) => ({
+        candidate_id: entry.candidate_id,
+        ...decide,
+      })),
+      finalize_handle: extracted.finalize_handle,
+      match_set_digest: extracted.match_set_digest,
+      phase: "finalize",
+    });
+    assert(
+      finalized.state === "completed",
+      `round ${name} finalize: ${JSON.stringify(finalized)}`,
+    );
+    return finalized;
+  };
+
+  const raised = await round(
+    "raise",
+    "Keep backend boundaries explicit; this matters a lot.",
+    NOW,
+    { rule: "Keep backend boundaries explicit" },
+    { relation: "same", severity_change: "raise", target_id: KNOWLEDGE_ID },
+  );
+  assert(raised.revision_proposals.length === 1, "no severity proposal");
+  const created = await round(
+    "new",
+    "Write the test before the implementation, every time.",
+    NOW,
+    { rule: "Write the test before the implementation" },
+    { relation: "different" },
+  );
+  const [proposed] = created.created_proposed;
+  assert(proposed !== undefined, "no proposed rule");
+  const contradicted = await round(
+    "contradict",
+    "Tests may come after the implementation in spikes.",
+    "2026-08-10T00:00:00.000Z",
+    { rule: "Write the test after the implementation in spikes" },
+    { relation: "contradicts", target_id: proposed },
+  );
+  assert(contradicted.conflicts.length === 1, "no conflict recorded");
+  // Purge stage 4 withdraws the evidence of the severity raise.
+  await conversations.purge({ session_id: "session-raise-1" });
+  const { domain } = await new CanonicalTransactionStore(
+    store.absolutePath,
+  ).readSnapshot();
+  assert(
+    domain.conversationEvidence.some((entry) => entry.status === "withdrawn") &&
+      domain.conversationSubmissionReceipts.length === 6 &&
+      domain.conversationRevisionLinks.length === 1 &&
+      domain.revisionProposals.some((entry) => entry.evidence_ids.length === 0),
+    "seeding missed a conversation record type",
+  );
 }
 
 async function expectListed(command, args, env) {

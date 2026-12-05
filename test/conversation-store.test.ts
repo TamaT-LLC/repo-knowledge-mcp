@@ -2148,6 +2148,7 @@ describe("status", () => {
       key: { key_id: null, state: "missing" },
       purge: { filters: 0, in_progress: null },
       reset_pending: null,
+      transmitted_characters: { host_assisted: 0, provider: 0 },
       utterances: {
         by_source: { "claude-code": 0, codex: 0 },
         superseded: 0,
