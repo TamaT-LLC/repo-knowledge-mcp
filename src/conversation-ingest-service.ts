@@ -558,8 +558,22 @@ class IngestReader {
       return;
     }
     const previous = this.#checkpoints.files[file.path];
-    const start = await resumeOffset(previous, file, status);
+    let start = await resumeOffset(previous, file, status);
     if (start === "unchanged") return;
+    // The head as it was before reading, to check the head digest against.
+    const headBefore = await readHead(file, HEAD_BYTES).catch(() => null);
+    // Rewritten in place since the resume check: start over.
+    if (
+      start > 0 &&
+      previous !== undefined &&
+      previous.head_length > 0 &&
+      (headBefore === null ||
+        headBefore.length < previous.head_length ||
+        computeByteSha256(headBefore.subarray(0, previous.head_length)) !==
+          previous.head_digest)
+    ) {
+      start = 0;
+    }
     const checkpoint: FileCheckpoint =
       start === 0 || previous === undefined
         ? {
@@ -579,8 +593,6 @@ class IngestReader {
           }
         : { ...previous, carry: { ...previous.carry } };
     const totals = this.#run[file.source];
-    // The head as it was before reading, to check the head digest against.
-    const headBefore = await readHead(file, HEAD_BYTES).catch(() => null);
     const source = adapter
       .read(file, checkpoint.offset)
       [Symbol.asyncIterator]();

@@ -1180,18 +1180,22 @@ export class ConversationStore {
     // raw path at save. Removal is the store's own (linked copies included).
     // Run even when nothing changed now: a run stopped between the rewrite
     // and this removal left relabelled utterances that must still go.
+    //
+    // A purge by repository name first: the saved filters are swept again
+    // through the resumable purge, which also keeps the identity of each
+    // copy it removes only through a link. Run after the exclusion, it
+    // would find those copies already gone and keep nothing, so a key
+    // reset could let one be ingested again. This can also finish an
+    // interrupted purge, with this store's follow-ups: the ingest's store
+    // must carry the canonical ones once they exist.
+    const purge = await this.#effectivePurgeState();
+    if (purge.filters.some((filter) => filter.name_with_owner !== undefined)) {
+      await this.#purgeLocked(null);
+    }
     const names = excludeProjects.filter((entry) => !entry.startsWith("/"));
     if (names.length > 0) {
       const { ids } = await this.#matchRecords({ excludeProjects: names });
       if (ids.length > 0) await this.#compact(new Set(ids), null);
-    }
-    // Likewise a purge by repository name: the saved filters are swept
-    // again through the resumable purge, linked copies included. This can
-    // also finish an interrupted purge, with this store's follow-ups: the
-    // ingest's store must carry the canonical ones once they exist.
-    const purge = await this.#effectivePurgeState();
-    if (purge.filters.some((filter) => filter.name_with_owner !== undefined)) {
-      await this.#purgeLocked(null);
     }
     return changed.size;
   }
