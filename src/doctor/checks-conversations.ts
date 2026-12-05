@@ -20,9 +20,10 @@ export async function inspectConversationStore(
   const store = new ConversationStore(storageRoot);
   try {
     const status = await store.status();
-    // Evidence in canonical stores against the key (M4-AC-024); a store that
-    // cannot be read is reported by the store checks, so its "unchecked"
-    // warning (whose remedy is doctor itself) is left out here.
+    // Evidence in canonical stores against the key (M4-AC-024). The store
+    // checks read only the selected repository's store, so a store that
+    // cannot be read is still warned about here, pointing at the per-store
+    // doctor run instead of doctor itself.
     const warnings = [
       ...status.warnings,
       ...(
@@ -32,7 +33,11 @@ export async function inspectConversationStore(
           ),
           status.key,
         ).catch(() => [])
-      ).filter((entry) => entry.code !== "CONVERSATION_EVIDENCE_UNCHECKED"),
+      ).map((entry) =>
+        entry.code === "CONVERSATION_EVIDENCE_UNCHECKED"
+          ? { ...entry, remedy: "repo-knowledge doctor <owner/repository>" }
+          : entry,
+      ),
     ];
     report.add({
       id: "conversations.store",

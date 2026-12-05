@@ -1368,6 +1368,21 @@ describe("conversation key generations", () => {
       status: "warn",
     });
     expect(check!.remedy).toContain("conversations reset-key");
+    // doctor reads only the selected store, so an unreadable store is still
+    // warned about, with the per-store doctor run as its remedy.
+    const app = await appRoot();
+    const [document] = await readdir(join(app, "knowledge"));
+    const documentPath = join(app, "knowledge", document!);
+    const original = await readFile(documentPath);
+    await writeFile(documentPath, "not a knowledge document");
+    const unreadable = new DoctorReportBuilder();
+    await inspectConversationStore(unreadable, root);
+    const [unchecked] = unreadable.build().checks;
+    expect(unchecked!.details).toMatchObject({
+      warnings: expect.arrayContaining(["CONVERSATION_EVIDENCE_UNCHECKED"]),
+    });
+    expect(unchecked!.remedy).toContain("doctor <owner/repository>");
+    await writeFile(documentPath, original);
     const status = await new ConversationAdminService(root, {
       repositories: () => new RepositoryRegistry(root).listRepositories(),
     }).status();
