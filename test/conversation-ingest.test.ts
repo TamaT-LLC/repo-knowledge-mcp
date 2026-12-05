@@ -1513,20 +1513,36 @@ describe("ingest-conversations", () => {
       },
     };
     const repositories = async () => [repository("R_a", "octo/a")];
+    // A new turn in the cwd the deadline leaves out (the last one cached)
+    // resolves it in this run; its older utterance must still be
+    // relabelled later.
+    const cached = Object.keys(
+      JSON.parse(
+        await readFile(
+          join(setup.storageRoot, "conversations", "route-cache.json"),
+          "utf8",
+        ),
+      ).entries,
+    );
+    const left = cached.at(-1)!;
+    const later = id();
+    await writeLines(claudeSessionPath(setup, left, later), [
+      ...exchange(left, later, 30, "違う、新しい発言"),
+    ]);
     await setup
       .service({ git: slow, now: () => time, repositories })
       .ingestFromMcp({});
-    expect(origins).toHaveLength(2);
+    expect(origins.slice(0, 2)).toEqual(cached.slice(0, 2));
     expect(
-      (await setup.storedUtterances()).filter(
-        (record) => record.project.kind === "unresolved",
-      ),
-    ).toHaveLength(1);
+      (await setup.storedUtterances())
+        .filter((record) => record.project.kind === "unresolved")
+        .map((record) => record.text),
+    ).toEqual(["違う、保留の発言"]);
     // The one left over is still pending, and a later run resolves it.
     await setup.service({ git: slow, repositories }).ingest();
     expect(
       (await setup.storedUtterances()).map((record) => record.project.kind),
-    ).toEqual(["repository", "repository", "repository"]);
+    ).toEqual(["repository", "repository", "repository", "repository"]);
   });
 
   it("does not read a subagent transcript through a symlink", async () => {

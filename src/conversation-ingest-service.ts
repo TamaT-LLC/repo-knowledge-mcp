@@ -15,6 +15,7 @@ import {
   type CheckpointsFile,
   type FileCarry,
   type FileCheckpoint,
+  type RouteCacheFile,
   type SourceTotals,
 } from "./conversation-checkpoint-store.js";
 import {
@@ -294,7 +295,13 @@ export class ConversationIngestService {
       repositories: await this.#options.repositories(),
       workspaceMappings: await this.#options.workspaceMappings(),
     });
-    await this.#reresolvePending(session, resolver, key, config, options);
+    const held = await this.#reresolvePending(
+      session,
+      resolver,
+      key,
+      config,
+      options,
+    );
     const reader = new IngestReader({
       checkpoints,
       config,
@@ -348,6 +355,9 @@ export class ConversationIngestService {
         ),
       );
     }
+    // Held cwds stay pending even when a new turn resolved them just now:
+    // their stored utterances are still to be relabelled.
+    Object.assign(resolver.cache.entries, held);
     // Before the save: stored records hold only path HMACs, so a cwd left
     // out of the cache by a stopped run could never be re-resolved.
     await session.writeState("routeCache", resolver.cache);
@@ -385,7 +395,8 @@ export class ConversationIngestService {
    * that differ only in case and do not resolve alike are left pending:
    * relabelling one would relabel (or drop) the other's utterances too.
    * At the deadline the rest are left pending for the next run, with any
-   * group not looked at in full.
+   * group not looked at in full. Returns the held cwds' pending entries,
+   * to be put back before the cache is saved.
    */
   async #reresolvePending(
     session: ConversationIngestSession,
@@ -393,8 +404,9 @@ export class ConversationIngestService {
     key: ConversationKey,
     config: ConversationDistillationConfig,
     options: RunOptions,
-  ): Promise<void> {
+  ): Promise<RouteCacheFile["entries"]> {
     const entries = resolver.cache.entries;
+    const held: RouteCacheFile["entries"] = {};
     const groups = new Map<
       string,
       {
@@ -428,7 +440,10 @@ export class ConversationIngestService {
             sameProject(member.resolved, resolved),
         );
       if (!agree) {
-        for (const member of group) entries[member.cwd] = member.previous;
+        for (const member of group) {
+          entries[member.cwd] = member.previous;
+          held[member.cwd] = member.previous;
+        }
         continue;
       }
       if (sameProject(resolved, first.previous)) continue;
@@ -441,6 +456,7 @@ export class ConversationIngestService {
       });
     }
     await session.updateProjects(updates, config.excludeProjects);
+    return held;
   }
 }
 

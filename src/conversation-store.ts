@@ -1079,7 +1079,9 @@ export class ConversationStore {
       if (ids.length > 0) await this.#compact(new Set(ids), null);
     }
     // Likewise a purge by repository name: the saved filters are swept
-    // again through the resumable purge, linked copies included.
+    // again through the resumable purge, linked copies included. This can
+    // also finish an interrupted purge, with this store's follow-ups: the
+    // ingest's store must carry the canonical ones once they exist.
     const purge = await this.#effectivePurgeState();
     if (purge.filters.some((filter) => filter.name_with_owner !== undefined)) {
       await this.#purgeLocked(null);
