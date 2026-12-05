@@ -665,6 +665,19 @@ describe("host-assisted conversation distillation", () => {
       extract(context, job, { candidates: [], skip_reason: "one_off_request" }),
     ).rejects.toMatchObject({ code: "CONVERSATION_RESET_PENDING" });
   });
+
+  it("M4-AC-023: names --restart when the pending reset's new key is gone", async () => {
+    const context = await setup();
+    vi.spyOn(context.conversations, "readResetPending").mockResolvedValue({
+      completed_stage: 1,
+      key_id: "0123456789abcdef",
+      recoverable: false,
+      unsafe_key: null,
+    } as never);
+    await expect(
+      context.service.prepare({ target: await target() }),
+    ).rejects.toThrow("conversations reset-key --restart");
+  });
 });
 
 describe("conversation merge relations", () => {

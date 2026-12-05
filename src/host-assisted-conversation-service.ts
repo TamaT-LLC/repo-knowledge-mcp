@@ -197,11 +197,11 @@ export class HostAssistedConversationError extends Error {
 export interface HostAssistedConversationServiceOptions {
   readonly conversations: Pick<
     ConversationStore,
+    | "assertNoResetPending"
     | "findMatchingIds"
     | "readKey"
     | "readEffectivePurgeFilters"
     | "readRecords"
-    | "readResetPending"
     | "recordTransmission"
   >;
   readonly leaseDurationMs?: number;
@@ -1086,13 +1086,9 @@ export class HostAssistedConversationService {
     );
   }
 
+  /** The store's own refusal, which names `--restart` when it is needed. */
   async #assertNoResetPending(): Promise<void> {
-    const pending = await this.#options.conversations.readResetPending();
-    if (pending === null) return;
-    throw new ConversationStoreError(
-      "CONVERSATION_RESET_PENDING",
-      "a key reset is unfinished; run repo-knowledge conversations reset-key to finish it",
-    );
+    await this.#options.conversations.assertNoResetPending();
   }
 
   async #store(
