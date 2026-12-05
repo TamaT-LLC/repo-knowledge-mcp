@@ -1482,4 +1482,50 @@ describe("ingest-conversations", () => {
       (await setup.storedUtterances()).map((record) => record.text),
     ).toEqual(["違う、残す方"]);
   });
+
+  it("stops re-resolving pending cwds at the MCP deadline", async () => {
+    const setup = await fixture();
+    await setup.writeConfig({});
+    const cwds = ["one", "two", "three"].map((name) => join(setup.root, name));
+    for (const cwd of cwds) {
+      await mkdir(cwd);
+      const session = id();
+      await writeLines(claudeSessionPath(setup, cwd, session), [
+        ...exchange(cwd, session, 0, "違う、保留の発言"),
+      ]);
+    }
+    const silent: ConversationGitReader = {
+      readMainWorktree: async () => null,
+      readOriginName: async () => {
+        throw new Error("git did not answer");
+      },
+    };
+    await setup.service({ git: silent }).ingest();
+    // Each git answer takes 40 s of the 60 s an MCP run has.
+    let time = 0;
+    const origins: string[] = [];
+    const slow: ConversationGitReader = {
+      readMainWorktree: async () => null,
+      readOriginName: async (path) => {
+        origins.push(path);
+        time += 40_000;
+        return "octo/a";
+      },
+    };
+    const repositories = async () => [repository("R_a", "octo/a")];
+    await setup
+      .service({ git: slow, now: () => time, repositories })
+      .ingestFromMcp({});
+    expect(origins).toHaveLength(2);
+    expect(
+      (await setup.storedUtterances()).filter(
+        (record) => record.project.kind === "unresolved",
+      ),
+    ).toHaveLength(1);
+    // The one left over is still pending, and a later run resolves it.
+    await setup.service({ git: slow, repositories }).ingest();
+    expect(
+      (await setup.storedUtterances()).map((record) => record.project.kind),
+    ).toEqual(["repository", "repository", "repository"]);
+  });
 });

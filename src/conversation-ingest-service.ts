@@ -294,7 +294,7 @@ export class ConversationIngestService {
       repositories: await this.#options.repositories(),
       workspaceMappings: await this.#options.workspaceMappings(),
     });
-    await this.#reresolvePending(session, resolver, key, config);
+    await this.#reresolvePending(session, resolver, key, config, options);
     const reader = new IngestReader({
       checkpoints,
       config,
@@ -384,12 +384,15 @@ export class ConversationIngestService {
    * Stored records know a cwd only by its case-folded prefix HMACs, so cwds
    * that differ only in case and do not resolve alike are left pending:
    * relabelling one would relabel (or drop) the other's utterances too.
+   * At the deadline the rest are left pending for the next run, with any
+   * group not looked at in full.
    */
   async #reresolvePending(
     session: ConversationIngestSession,
     resolver: ConversationProjectResolver,
     key: ConversationKey,
     config: ConversationDistillationConfig,
+    options: RunOptions,
   ): Promise<void> {
     const entries = resolver.cache.entries;
     const groups = new Map<
@@ -397,13 +400,16 @@ export class ConversationIngestService {
       {
         readonly cwd: string;
         readonly previous: (typeof entries)[string];
-        readonly resolved: ResolvedConversationProject;
+        /** Null when the deadline came first. */
+        readonly resolved: ResolvedConversationProject | null;
       }[]
     >();
     for (const cwd of resolver.pendingCwds()) {
       // `reresolve` replaces the entry, so this one stays as it was.
       const previous = entries[cwd]!;
-      const resolved = await resolver.reresolve(cwd);
+      const resolved = pastDeadline(options, this.#now)
+        ? null
+        : await resolver.reresolve(cwd);
       const projectKey = projectKeyOf(cwd, key);
       if (projectKey !== null) {
         pushTo(groups, projectKey, { cwd, previous, resolved });
@@ -412,18 +418,22 @@ export class ConversationIngestService {
     const updates = new Map<string, ProjectUpdate>();
     for (const [projectKey, group] of groups) {
       const [first] = group as [(typeof group)[number]];
-      const agree = group.every(
-        (member) =>
-          sameProject(member.previous, first.previous) &&
-          sameProject(member.resolved, first.resolved),
-      );
+      const resolved = first.resolved;
+      const agree =
+        resolved !== null &&
+        group.every(
+          (member) =>
+            member.resolved !== null &&
+            sameProject(member.previous, first.previous) &&
+            sameProject(member.resolved, resolved),
+        );
       if (!agree) {
         for (const member of group) entries[member.cwd] = member.previous;
         continue;
       }
-      if (sameProject(first.resolved, first.previous)) continue;
+      if (sameProject(resolved, first.previous)) continue;
       updates.set(projectKey, {
-        ...first.resolved,
+        ...resolved,
         from: {
           kind: first.previous.kind,
           name_with_owner: first.previous.name_with_owner,
@@ -432,6 +442,10 @@ export class ConversationIngestService {
     }
     await session.updateProjects(updates, config.excludeProjects);
   }
+}
+
+function pastDeadline(options: RunOptions, now: () => number): boolean {
+  return options.deadline !== null && now() >= options.deadline;
 }
 
 function sameProject(
@@ -615,9 +629,7 @@ class IngestReader {
   }
 
   #pastDeadline(): boolean {
-    return (
-      this.#options.deadline !== null && this.#now() >= this.#options.deadline
-    );
+    return pastDeadline(this.#options, this.#now);
   }
 
   #event(
