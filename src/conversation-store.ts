@@ -629,6 +629,14 @@ export class ConversationStore {
     return (await this.#readPurgeState()).filters;
   }
 
+  /**
+   * The saved purge conditions plus the one an interrupted purge recorded
+   * but did not save yet: what ingest honors, and what must never be sent.
+   */
+  async readEffectivePurgeFilters(): Promise<PurgeFilter[]> {
+    return (await this.#effectivePurgeState()).filters;
+  }
+
   /** Characters of conversation content sent so far, by route. */
   async readTransmissionTotals(): Promise<TransmissionTotals> {
     if (!(await this.#directoryExists())) return { ...NO_TRANSMISSION };

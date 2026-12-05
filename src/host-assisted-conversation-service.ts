@@ -199,7 +199,7 @@ export interface HostAssistedConversationServiceOptions {
     ConversationStore,
     | "findMatchingIds"
     | "readKey"
-    | "readPurgeFilters"
+    | "readEffectivePurgeFilters"
     | "readRecords"
     | "readResetPending"
     | "recordTransmission"
@@ -736,7 +736,7 @@ export class HostAssistedConversationService {
     const conversations = this.#options.conversations;
     const pending = await conversations.readResetPending();
     if (pending !== null) await this.#assertNoResetPending();
-    const filters = await conversations.readPurgeFilters();
+    const filters = await conversations.readEffectivePurgeFilters();
     const matched = new Set(
       filters.length === 0
         ? []

@@ -384,7 +384,7 @@ describe("host-assisted conversation distillation", () => {
     };
     const extracted = (await context.service.submit(
       extractRequest,
-    )) as ConversationFinalizeJob;
+    )) as unknown as ConversationFinalizeJob;
     const replayedExtract = await context.service.submit(extractRequest);
     expect(replayedExtract).toMatchObject({
       candidates: extracted.candidates,
@@ -806,7 +806,11 @@ describe("M4-AC-018: contradicts", () => {
 });
 
 describe("submit and purge", () => {
-  it.each(["purge:filter-appended", "purge:compacted"] as const)(
+  it.each([
+    "purge:progress-recorded",
+    "purge:filter-appended",
+    "purge:compacted",
+  ] as const)(
     "M4-AC-050: rejects the whole submit when one member's purge stopped at %s",
     async (checkpoint) => {
       const context = await setup();
@@ -856,35 +860,40 @@ describe("submit and purge", () => {
     },
   );
 
-  it("M4-AC-022: prepare sends nothing from a job whose member an unfinished purge matches", async () => {
-    const context = await setup();
-    await save([
-      draft({ session_id: "purged-session", text: `${ASK} purged-marker` }),
-      draft(),
-      draft(),
-    ]);
-    await distill(context);
-    const interrupted = new ConversationStore(root, {
-      checkpoint: (name) => {
-        if (name === "purge:filter-appended") throw new Error("interrupted");
-      },
-      clock: () => new Date(now),
-      followUp: context.coordinator,
-    });
-    await expect(
-      interrupted.purge({ session_id: "purged-session" }),
-    ).rejects.toThrow("interrupted");
-    const record = vi.spyOn(context.conversations, "recordTransmission");
-    const prepared = await prepareOne(context);
-    expect(JSON.stringify(prepared)).not.toContain("purged-marker");
-    expect(prepared.jobs).toEqual([]);
-    expect(record).toHaveBeenCalledWith("host_assisted", 0);
-    // The purge's own follow-up ends the job once it is resumed.
-    await context.conversations.purge(null);
-    expect((await domain(await appRoot())).conversationJobs[0]).toMatchObject({
-      state: "failed",
-    });
-  });
+  it.each(["purge:progress-recorded", "purge:filter-appended"] as const)(
+    "M4-AC-022: prepare sends nothing from a job whose member a purge stopped at %s matches",
+    async (checkpoint) => {
+      const context = await setup();
+      await save([
+        draft({ session_id: "purged-session", text: `${ASK} purged-marker` }),
+        draft(),
+        draft(),
+      ]);
+      await distill(context);
+      const interrupted = new ConversationStore(root, {
+        checkpoint: (name) => {
+          if (name === checkpoint) throw new Error("interrupted");
+        },
+        clock: () => new Date(now),
+        followUp: context.coordinator,
+      });
+      await expect(
+        interrupted.purge({ session_id: "purged-session" }),
+      ).rejects.toThrow("interrupted");
+      const record = vi.spyOn(context.conversations, "recordTransmission");
+      const prepared = await prepareOne(context);
+      expect(JSON.stringify(prepared)).not.toContain("purged-marker");
+      expect(prepared.jobs).toEqual([]);
+      expect(record).toHaveBeenCalledWith("host_assisted", 0);
+      // The purge's own follow-up ends the job once it is resumed.
+      await context.conversations.purge(null);
+      expect((await domain(await appRoot())).conversationJobs[0]).toMatchObject(
+        {
+          state: "failed",
+        },
+      );
+    },
+  );
 
   it("M4-AC-055: a job ended by superseded_context is made again from the members that remain", async () => {
     const context = await setup();
