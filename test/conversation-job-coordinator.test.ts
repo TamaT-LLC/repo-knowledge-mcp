@@ -316,6 +316,24 @@ describe("conversation job creation", () => {
   });
 });
 
+describe("a data area without its key", () => {
+  it("refuses to plan stored utterances once local.key is gone", async () => {
+    await register(APP);
+    const { distill } = setup();
+    // A store nothing was ever saved to plans nothing.
+    expect(await distill({ plan: true })).toMatchObject({ jobs: [] });
+    expect(await distill()).toMatchObject({ jobs: [] });
+
+    await save([draft(), draft()]);
+    await rm(join(root, "conversations", "local.key"));
+
+    await expect(distill()).rejects.toThrow("CONVERSATION_KEY_MISSING");
+    await expect(distill({ plan: true })).rejects.toThrow(
+      "CONVERSATION_KEY_MISSING",
+    );
+  });
+});
+
 describe("ending jobs whose inputs are removed", () => {
   it("M4-AC-022: purge stage 5 fails an unfinished job with a purged member", async () => {
     await register(APP);

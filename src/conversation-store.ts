@@ -1062,7 +1062,15 @@ export class ConversationStore {
   ): ConversationPlanningArea {
     return {
       appendEpisodes,
-      key: () => this.readKey(),
+      key: async () => {
+        const key = await this.readKey();
+        // Stored data without its key is damage to report, not an empty
+        // store to plan nothing for.
+        if (key === null && (await this.#hasStoredUtterances())) {
+          throw missingKeyWithData();
+        }
+        return key;
+      },
       readEpisodes: () => this.readEpisodes(),
       readRecords: () => this.readRecords(),
     };
