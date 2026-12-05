@@ -30,6 +30,11 @@ import {
   type ThreadObservation,
 } from "./domain-schemas.js";
 import {
+  CONVERSATION_DISTILL_JOB_RECORD_TYPES,
+  reduceConversationDistillJobRecords,
+  type ConversationDistillJob,
+} from "./conversation-job-state.js";
+import {
   DISTILLATION_JOB_RECORD_TYPES,
   DistillJobStateError,
   reduceDistillationJobRecords,
@@ -90,6 +95,7 @@ export interface ProjectedKnowledgeOutcome extends KnowledgeOutcome {
 
 export interface ReducedDomainProjection {
   readonly comments: readonly CommentObservation[];
+  readonly conversationJobs: readonly ConversationDistillJob[];
   readonly distillJobs: readonly DistillJob[];
   readonly evidence: readonly KnowledgeEvidence[];
   readonly outcomes: readonly ProjectedKnowledgeOutcome[];
@@ -142,6 +148,7 @@ export function reduceDomainRecords(
   const threads = new Map<string, Sequenced<ThreadObservation>>();
   const comments = new Map<string, Sequenced<CommentObservation>>();
   const jobRecords: CanonicalJsonlRecord[] = [];
+  const conversationJobRecords: CanonicalJsonlRecord[] = [];
   const evidence = new Map<string, Sequenced<KnowledgeEvidence>>();
   const proposals = new Map<string, Sequenced<KnowledgeRevisionProposal>>();
   const receipts = new Map<string, Sequenced<SubmissionReceipt>>();
@@ -239,6 +246,10 @@ export function reduceDomainRecords(
       jobRecords.push(record);
       return;
     }
+    if (CONVERSATION_DISTILL_JOB_RECORD_TYPES.has(record.record_type)) {
+      conversationJobRecords.push(record);
+      return;
+    }
     if (EVIDENCE_RECORD_TYPES.has(record.record_type)) {
       const value = parsePayload(record, KnowledgeEvidenceSchema);
       upsertLatest(
@@ -262,23 +273,18 @@ export function reduceDomainRecords(
     }
   });
 
-  let distillJobs: readonly DistillJob[];
-  try {
-    distillJobs = reduceDistillationJobRecords(jobRecords);
-  } catch (error) {
-    if (error instanceof DistillJobStateError) {
-      throw new DomainProjectionError(
-        error.recordId ?? "unknown",
-        error.recordType ?? "DistillJobEvent",
-        error.message,
-        { cause: error },
-      );
-    }
-    throw error;
-  }
+  const distillJobs: readonly DistillJob[] = reduceJobs(
+    () => reduceDistillationJobRecords(jobRecords),
+    "DistillJobEvent",
+  );
+  const conversationJobs = reduceJobs(
+    () => reduceConversationDistillJobRecords(conversationJobRecords),
+    "ConversationDistillJobEvent",
+  );
 
   return {
     comments: sortedValues(comments),
+    conversationJobs,
     distillJobs,
     evidence: sortedValues(evidence),
     outcomes: sortedValues(outcomes),
@@ -289,6 +295,23 @@ export function reduceDomainRecords(
     threadRemovals: sortedValues(threadRemovals),
     threads: sortedValues(threads),
   };
+}
+
+/** Job state errors become projection errors naming the bad record. */
+function reduceJobs<T>(reduce: () => T[], fallbackType: string): T[] {
+  try {
+    return reduce();
+  } catch (error) {
+    if (error instanceof DistillJobStateError) {
+      throw new DomainProjectionError(
+        error.recordId ?? "unknown",
+        error.recordType ?? fallbackType,
+        error.message,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
 }
 
 /** Combines canonical Markdown with event-derived counters and sources. */

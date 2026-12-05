@@ -3,7 +3,10 @@ import type {
   KnowledgeStatus,
 } from "./domain-schemas.js";
 import type { AdminPlaneService } from "./admin-plane-service.js";
-import type { ConversationAdminOperations } from "./conversation-admin-service.js";
+import type {
+  ConversationAdminOperations,
+  DistillConversationsCommand,
+} from "./conversation-admin-service.js";
 import type {
   ConversationIngestRequest,
   ConversationIngestService,
@@ -172,6 +175,10 @@ export interface RunRepoKnowledgeCliOptions {
 export type ParsedCliCommand =
   | { readonly kind: "reindex-global" | "always-return-list" }
   | { readonly kind: "conversations-status" }
+  | {
+      readonly kind: "distill-conversations";
+      readonly request: DistillConversationsCommand;
+    }
   | {
       readonly kind: "ingest-conversations";
       readonly request: ConversationIngestRequest;

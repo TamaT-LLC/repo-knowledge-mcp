@@ -600,9 +600,29 @@ history の行は時刻順に追記されるため、取り込みを分けても
 | `store_id` | job を処理するストア（リポジトリの `repo_id` または `rk:global`） |
 | `cluster_id` | `cl_` + 32 桁 hex。クラスタ作成時の最初のエピソード ID から導出する |
 | `member_utterance_ids` | job 作成時点のクラスタの発言 ID（code unit 順） |
+| `session_keys` | 構成発言のセッションの HMAC（`ses_` + 32 桁 hex、code unit 順） |
+| `project_keys` | 構成発言のプロジェクト（`repository` は `repo_id`、`no_repository` は `prj_` + 32 桁 hex、code unit 順） |
 | `key_id` | 発言 ID を作った鍵の世代 |
 | `distillation_key` | 後述 |
 | lease 関連 | 既存と同じ |
+
+実装（PR4a）では、PR 用 job から次の点を変えた。
+
+- `session_keys` と `project_keys` を job に持たせる。「根拠の追加」（新しいセッションか新しいプロジェクトが加わったか）は最後に `done` で終わった job と比べるが、その job の構成発言は保存期間や削除で会話データ領域から消えることがある。job 自身に数えた対象を残せば、発言が消えた後も比べられる。値は鍵で作った HMAC なので、生のセッション ID やパスは canonical に入らない
+- `ConversationDistillJobAbandoned`（`job_id`、`lease_generation`、`reason`: `utterances_purged` \| `key_reset`）を追加する。purge の 5 段目と reset-key の 3 段目は未完了の job を failed にするが、既存の `Failed` は lease を持つワーカーだけが書けるため、pending の job を failed にできない。この record は lease なしで未完了の job を failed にし、lease を外す。lease を持っていたワーカーはその後 finalize できない。`lease_generation` は job の現在の世代（未リースなら 0）で、record を世代順に並べる reducer で、後の record より前に並ぶようにするために持つ
+- `ConversationDistillJobObsoleted` の理由は `superseded_context` だけとし、置き換え先の key を持たない。会話 job の置き換えは構成発言の削除でだけ起き、置き換え先の job は次の計画で作るため、書く時点では key が決まっていない
+- 「根拠の追加」の比較の基準は、最後に `done` で終わった job ではなく、最後に「根拠を待っている」job とする。`done`、（`superseded_context` 以外の理由で）`skipped`、再試行の上限に達した `failed` のどれかである。モデルが見送ったクラスタに同じセッションの発言が増えただけで、同じ判断をやり直さないためと、上限に達した job が「根拠の追加」で作り直せるようにするためである。purge や reset-key で終えた job、`superseded_context` の job、上限に達していない `failed` の job は「未完了の終了」として扱う
+- 再試行の上限は、既存の上限（JSON 検証の再試行 1 回、`validation_failures` が 2 以上）と、lease の回数（`attempts`）が 3 以上の `failed` とする。`attempts` は lease のたびに増えるので、期限切れの lease も数える。上限に達していない `failed` は、key が同じなら計画のたびに `RedistillRequested` で pending に戻す。purge や reset-key で終えた job は `attempts` にかかわらず上限に達したとみなさない
+- `session_keys` と `project_keys` は、擬似セッションの重複を除いた数える対象から作る。除いた擬似セッションの発言には同じプロジェクトの実セッションの発言があるため、プロジェクトの集合は除く前と同じになる
+- `distill-conversations --limit` の上限は 1000 とする（桁を誤った指定への備え）。`--store` や `--repo` の対象外のストアに作る分は `deferred` に数える
+- 保存期間で発言が期限切れになっても、`episodes.jsonl` の行は残し、残った発言は同じエピソードとクラスタにとどまる。行を消すのは、すべての発言が期限切れになったときだけとする。purge で発言を消した場合は、その発言を含む行を丸ごと消し（PR2 の規則）、残った発言は次の計画で新しいエピソードとして割り当て直すため、別のクラスタに移ることがある
+- distillation key の `detector_version` と `masking_version` は、単一の値ではなく構成発言の値の重複を除いた昇順の配列とする。版の異なる発言が混ざったクラスタでも key が一つに決まり、どれかの版が変われば key も変わる
+- `assistantContext.enabled` が `false` のとき、key の文脈の digest は `null` とする。方針の digest は閾値、人間度の扱い、`assistantContext`（`enabled`、`maxCharacters`）、`sdkAllowlist` を含む
+- プロンプトと出力スキーマの digest は、PR4b でプロンプトと出力スキーマを追加するまで仮の値（`sha256Jcs` の固定値）とする。PR4b で値が変わると、それまでの job はすべて key が変わる
+- `unresolved` の発言は、クラスタには割り当て、job の入力から除く。プロジェクトの解決の表は「クラスタ化と閾値の判定には含めず」とするが、PR4 のテスト（`unresolved` を含む混在クラスタで、それらを除いてから閾値とストアを判定する）はクラスタに入ることを前提にしているため、そちらに合わせた。閾値とストアの判定には含めないので、送信の可否は変わらない。後で解決すれば、同じクラスタのまま次の計画で入力に入る
+- `excludeProjects` に後から加えたプロジェクトの保存済みの発言は、計画の時点で現在の鍵で照合して job の入力から除く（`excluded_project`）
+- purge か reset-key が中断している間は、計画も job の作成もしない（`CONVERSATION_PURGE_PENDING`、`CONVERSATION_RESET_PENDING`）。削除しかけの発言から job を作らないためである。purge の 5 段目の完了は `purge-progress.json` に `jobs_failed` として記録してから進捗ファイルを消す
+- 登録簿から外したリポジトリの発言は、ストアがないため `unregistered` と同じに数えて除く
 
 #### ConversationEvidence
 
@@ -1141,7 +1161,7 @@ LLM が skip 理由（`one_off_request` など）を返して `skipped` にな�
 
 - `failed` で終わり、入力が変わらず key も同じ場合は、新しい job を作らず、既存の job を既存の再試行の仕組み（`attempts` と `next_retry_at`）で再び pending にする。`UNIQUE (store_id, cluster_id, distillation_key)` とは衝突しない
 - `failed` で終わった後に入力が変わり key が変わった場合と、`superseded_context` で終わった場合は、新しい key で新しい job を作る。`superseded_context` は構成発言が削除されたときにだけ起き、入力が必ず変わるため key も変わる
-- 再試行の回数が既存の上限に達した job は、`failed` のまま残し、「根拠の追加」で key が変わるまで作り直さない
+- 再試行の回数が上限に達した job は、`failed` のまま残し、「根拠の追加」で key が変わるまで作り直さない
 新しい job の結果は、merge（手順 9）で前回のナレッジと `same` と判定されて evidence が加わる。
 LLM を使わずにローカルで evidence を加える処理は v1 では行わない。
 
