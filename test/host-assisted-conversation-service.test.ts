@@ -1107,15 +1107,16 @@ describe("submit and purge", () => {
       expect(await readdir(join(await appRoot(), "knowledge"))).toEqual([]);
       // M4-AC-049: the rest of the purge still completes.
       await context.conversations.purge(null);
-      // The skip is read back from disk after a rebuild (generation >= 1).
-      await openStore({
+      // The skip is read back from the rebuilt projection (generation >= 1).
+      const rebuilt = await openStore({
         absolutePath: await appRoot(),
         kind: "repository",
         repoId: "R_app",
       }).reindex();
-      expect((await domain(await appRoot())).conversationJobs[0]).toMatchObject(
-        { lease_generation: 1, state: "skipped" },
-      );
+      expect(rebuilt.domain.conversationJobs[0]).toMatchObject({
+        lease_generation: 1,
+        state: "skipped",
+      });
     },
   );
 
