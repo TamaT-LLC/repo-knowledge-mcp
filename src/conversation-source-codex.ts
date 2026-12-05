@@ -16,6 +16,7 @@ import {
   parseSourceLines,
   safeEntry,
   sortedEntries,
+  type ListingStatus,
   sourceFile,
   type ConversationSourceAdapter,
   type SourceFile,
@@ -37,15 +38,17 @@ const TOOL_OUTPUT_TYPES = [
  */
 export const codexSourceAdapter: ConversationSourceAdapter = {
   source: "codex",
-  async *listFiles(home, userHome) {
+  async *listFiles(home, userHome, status) {
     const roots = await listingRoots(home, userHome);
     const history = join(home, "history.jsonl");
-    const historyReal = await safeEntry(history, "file", roots);
+    const historyReal = await safeEntry(history, "file", roots, status);
     if (historyReal !== null)
       yield file(history, historyReal, "history", roots);
     const sessions = join(home, "sessions");
-    if ((await safeEntry(sessions, "directory", roots)) === null) return;
-    yield* walk(sessions, roots, 0);
+    if ((await safeEntry(sessions, "directory", roots, status)) === null) {
+      return;
+    }
+    yield* walk(sessions, roots, 0, status);
   },
   read(source, from) {
     return parseSourceLines(source, from, {
@@ -62,16 +65,17 @@ async function* walk(
   directory: string,
   roots: readonly string[],
   depth: number,
+  status: ListingStatus | undefined,
 ): AsyncGenerator<SourceFile> {
-  for await (const entry of jsonlFilesIn(directory, roots)) {
+  for await (const entry of jsonlFilesIn(directory, roots, status)) {
     yield file(entry.path, entry.realPath, "transcript", roots);
   }
   if (depth >= MAX_DEPTH) return;
-  for (const name of await sortedEntries(directory, roots)) {
+  for (const name of await sortedEntries(directory, roots, status)) {
     if (name === SUBAGENT_DIRECTORY || name.endsWith(".jsonl")) continue;
     const child = join(directory, name);
-    if ((await safeEntry(child, "directory", roots)) !== null) {
-      yield* walk(child, roots, depth + 1);
+    if ((await safeEntry(child, "directory", roots, status)) !== null) {
+      yield* walk(child, roots, depth + 1, status);
     }
   }
 }
