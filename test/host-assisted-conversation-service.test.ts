@@ -565,6 +565,33 @@ describe("host-assisted conversation distillation", () => {
     });
   });
 
+  it("fails a finalize resume whose candidates cite a repository now denied", async () => {
+    const context = await setup();
+    const job = await preparedJob(context);
+    await extract(context, job, {
+      candidates: [
+        candidate(
+          job.utterances.map((u) => u.id),
+          {
+            rule: "Run the denied-marker suite before committing.",
+          },
+        ),
+      ],
+      skip_reason: null,
+    });
+    now += 6 * 60_000;
+    const denied = await setup({ denied: ["R_app"] });
+    const result = await prepareOne(denied);
+    expect(result.jobs).toEqual([]);
+    expect(result.blocked_jobs).toEqual([
+      expect.objectContaining({
+        job: expect.objectContaining({ state: "failed" }),
+        reason: "transmission_denied_by_policy",
+      }),
+    ]);
+    expect(JSON.stringify(result)).not.toContain("denied-marker");
+  });
+
   it("re-leases an expired extract and refuses the old token", async () => {
     const context = await setup();
     const job = await preparedJob(context);

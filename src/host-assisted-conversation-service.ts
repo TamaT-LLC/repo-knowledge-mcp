@@ -257,6 +257,10 @@ interface JobInput {
   readonly input: ReturnType<typeof assembleConversationInput>;
   /** Members dropped because a policy now refuses them. */
   readonly refused: number;
+  /** IDs of those members, as kept after `superseded` links. */
+  readonly refusedIds: ReadonlySet<string>;
+  /** Follows `superseded` links as the records read for this input do. */
+  readonly resolve: (id: string) => string;
   readonly sent: ReadonlyMap<string, UtteranceRecord>;
 }
 
@@ -352,14 +356,17 @@ export class HostAssistedConversationService {
     const blocked: ConversationBlockedJob[] = [];
     let characters = 0;
     for (const job of candidates) {
+      const jobInput = this.#jobInput(
+        job,
+        records,
+        loaded,
+        policies,
+        pathExcluded,
+      );
       const prepared =
         job.state === "awaiting_finalize"
-          ? await this.#prepareFinalize(store, job)
-          : await this.#prepareExtract(
-              store,
-              job,
-              this.#jobInput(job, records, loaded, policies, pathExcluded),
-            );
+          ? await this.#prepareFinalize(store, job, jobInput)
+          : await this.#prepareExtract(store, job, jobInput);
       if ("reason" in prepared) blocked.push(prepared);
       else {
         jobs.push(prepared);
@@ -870,11 +877,35 @@ export class HostAssistedConversationService {
   async #prepareFinalize(
     store: ConversationJobStore,
     job: ConversationDistillJob,
+    jobInput: JobInput,
   ): Promise<ConversationFinalizeJob | ConversationBlockedJob> {
     const candidates = extractCandidates(
       await openStore(store).readSnapshot(),
       job.job_id,
     );
+    // A policy that now refuses a cited utterance refuses the candidates
+    // drawn from it. The candidate set is bound to the extract receipt, so
+    // the job fails as a whole rather than sending part of it.
+    if (
+      candidates.some((entry) =>
+        entry.candidate.evidence.some((item) =>
+          jobInput.refusedIds.has(jobInput.resolve(item.utterance_id)),
+        ),
+      )
+    ) {
+      const failed = await this.#lease(
+        store,
+        job,
+        "transmission_denied_by_policy",
+      );
+      return {
+        job: metadata(failed?.job ?? job),
+        reason:
+          failed === null
+            ? "lease_expired_during_prepare"
+            : "transmission_denied_by_policy",
+      };
+    }
     try {
       assertNoSensitiveContent(
         { candidates },
@@ -1081,6 +1112,7 @@ export class HostAssistedConversationService {
       }
     }
     const members = new Map<string, UtteranceRecord>();
+    const refusedIds = new Set<string>();
     let refused = 0;
     for (const id of job.member_utterance_ids) {
       const record = byId.get(resolveUtteranceId(id, superseded));
@@ -1095,6 +1127,7 @@ export class HostAssistedConversationService {
           : project.kind === "no_repository");
       if (!allowed) {
         refused += 1;
+        refusedIds.add(record.utterance_id);
         continue;
       }
       members.set(record.utterance_id, record);
@@ -1111,7 +1144,13 @@ export class HostAssistedConversationService {
         sent.set(utterance.id, members.get(utterance.id)!);
       }
     }
-    return { input, refused, sent };
+    return {
+      input,
+      refused,
+      refusedIds,
+      resolve: (id) => resolveUtteranceId(id, superseded),
+      sent,
+    };
   }
 
   async #pathExcluded(
