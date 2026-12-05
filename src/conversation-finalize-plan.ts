@@ -121,15 +121,19 @@ export function planConversationFinalize(
   const appendEvidence = (recordType: string, payload: unknown) =>
     append(recordType, payload, CONVERSATION_EVIDENCE_EVENTS_FILE);
 
-  /** Adds evidence to a knowledge item; returns the new evidence IDs. */
+  /**
+   * Adds evidence to a knowledge item. `added` is what this finalize
+   * created; `cited` also holds the active evidence the citation already had.
+   */
   const addEvidence = (
     knowledgeId: string,
     items: readonly {
       readonly polarity: ConversationEvidence["polarity"];
       readonly utterance_id: string;
     }[],
-  ): string[] => {
-    const ids: string[] = [];
+  ): { readonly added: string[]; readonly cited: string[] } => {
+    const added: string[] = [];
+    const cited: string[] = [];
     for (const item of items) {
       const utteranceId = resolveUtteranceId(
         item.utterance_id,
@@ -143,13 +147,13 @@ export function planConversationFinalize(
         (entry) =>
           entry.knowledge_id === knowledgeId && entry.status === "active",
       );
-      if (
-        existing.some(
-          (entry) =>
-            entry.utterance_id === utteranceId &&
-            entry.polarity === item.polarity,
-        )
-      ) {
+      const same = existing.find(
+        (entry) =>
+          entry.utterance_id === utteranceId &&
+          entry.polarity === item.polarity,
+      );
+      if (same !== undefined) {
+        cited.push(same.evidence_id);
         continue;
       }
       // An older copy of the same utterance (a history copy a transcript
@@ -189,9 +193,10 @@ export function planConversationFinalize(
       });
       appendEvidence(CONVERSATION_RECORD_TYPES.evidenceCreated, payload);
       evidence.push(payload);
-      ids.push(payload.evidence_id);
+      added.push(payload.evidence_id);
+      cited.push(payload.evidence_id);
     }
-    return ids;
+    return { added, cited };
   };
 
   const createKnowledge = (
@@ -286,6 +291,17 @@ export function planConversationFinalize(
     const entry = input.candidates.find(
       (candidate) => candidate.candidate_id === decision.candidate_id,
     )!;
+    // Every supporting utterance expired since extract: nothing is left to
+    // record as evidence, so the candidate is not saved in any form.
+    if (
+      !supportsOf(entry).some((item) =>
+        input.records.has(
+          resolveUtteranceId(item.utterance_id, input.superseded),
+        ),
+      )
+    ) {
+      return;
+    }
     if (decision.relation === "different") {
       createKnowledge(entry, []);
       return;
@@ -299,10 +315,10 @@ export function planConversationFinalize(
       return;
     }
     if (decision.relation === "same") {
-      const added = addEvidence(targetId, entry.candidate.evidence);
+      const { added, cited } = addEvidence(targetId, entry.candidate.evidence);
       merged.push(...added);
       if (decision.severity_change === "raise" && target.severity !== "must") {
-        propose(targetId, { severity: NEXT_SEVERITY[target.severity] }, added);
+        propose(targetId, { severity: NEXT_SEVERITY[target.severity] }, cited);
       }
       return;
     }
@@ -339,17 +355,17 @@ export function planConversationFinalize(
     }));
     if (!candidateIsNewer) {
       // Branch 4: the candidate is older; it only contradicts the target.
-      merged.push(...addEvidence(targetId, opposing));
+      merged.push(...addEvidence(targetId, opposing).added);
       return;
     }
     if (target.status === "active") {
       // Branch 2: never rewrite an active rule; propose the newer one.
-      const added = addEvidence(targetId, opposing);
+      const { added, cited } = addEvidence(targetId, opposing);
       merged.push(...added);
       propose(
         targetId,
         { detail: entry.candidate.detail, rule: entry.candidate.rule },
-        added,
+        cited,
       );
       return;
     }
