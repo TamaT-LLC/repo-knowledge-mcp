@@ -771,7 +771,7 @@ MCP client から取り込む場合は `serve --allow-conversation-ingest` で�
 3. 候補が残ると `merge_decision_required` と既存ナレッジの候補が返ります。候補ごとに `different`、`overlaps`、`same`、`contradicts` を決め、`phase: "finalize"` で送ります。新しいルールは常に `proposed` で、active なルールは書き換えず、変更提案（revision proposal）として review に出します。
 4. 同じ `submission_id` の再送は確定済みの結果を返します。purge の条件に当たった発言を含む job の submit は、どちらの場合も候補を一つも確定しません。purge が条件を保存したが終わっていない間（lease が有効なまま）は、submit が job を `superseded_context` で終わらせます。extract ではこの結果を receipt に残すため再送でも同じ結果が返りますが、finalize では receipt を書かないため、再送は `STALE_LEASE` になります。purge が終わった後は job がすでに failed になっているため、submit は lease の検査で `STALE_LEASE` を返します。`reset-key` の途中では prepare と submit を拒否します。
 
-`doctor` と `conversations status` は、鍵がないのに active な会話 evidence がある場合と、別の鍵の世代の evidence がある場合に警告し、`conversations reset-key` を案内します。読めないストアがあると、そのストアを照合できなかったことも警告し、残りのストアは照合を続けます。
+`doctor` と `conversations status` は、鍵がないのに active な会話 evidence がある場合と、別の鍵の世代の evidence がある場合に警告し、`conversations reset-key` を案内します。読めないストアがあっても残りのストアは照合を続け、`conversations status` はそのストアを照合できなかったことも警告します（`doctor` ではストアの検査が報告します）。
 
 ### 多めにマスクされるもの
 
