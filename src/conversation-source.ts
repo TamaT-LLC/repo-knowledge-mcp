@@ -339,8 +339,10 @@ export async function listingRoots(
  * through its handle, so the names come from the directory that was
  * checked. Without `/proc` it is listed by path between two checks that
  * the path still leads, inside the roots, to the opened directory. A
- * directory swapped out and back between them can still leak names, but
- * not contents: each listed file is checked again when it is opened.
+ * directory swapped out and back between them can still leak names; each
+ * listed file is checked again when it is opened, but that check has the
+ * same window without `/proc` (see `openSourceFile`), so contents outside
+ * the home can leak too. The design accepts this residual risk.
  */
 export async function sortedEntries(
   directory: string,
