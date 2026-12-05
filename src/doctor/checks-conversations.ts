@@ -21,15 +21,18 @@ export async function inspectConversationStore(
   try {
     const status = await store.status();
     // Evidence in canonical stores against the key (M4-AC-024); a store that
-    // cannot be read is reported by the store checks, not here.
+    // cannot be read is reported by the store checks, so its "unchecked"
+    // warning (whose remedy is doctor itself) is left out here.
     const warnings = [
       ...status.warnings,
-      ...(await conversationEvidenceKeyWarnings(
-        storageRootJobStores(storageRoot, () =>
-          new RepositoryRegistry(storageRoot).listRepositories(),
-        ),
-        status.key,
-      ).catch(() => [])),
+      ...(
+        await conversationEvidenceKeyWarnings(
+          storageRootJobStores(storageRoot, () =>
+            new RepositoryRegistry(storageRoot).listRepositories(),
+          ),
+          status.key,
+        ).catch(() => [])
+      ).filter((entry) => entry.code !== "CONVERSATION_EVIDENCE_UNCHECKED"),
     ];
     report.add({
       id: "conversations.store",
