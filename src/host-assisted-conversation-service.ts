@@ -228,6 +228,8 @@ interface FinalizeContext {
 
 interface ExtractCommit {
   readonly error?: string;
+  /** The lease checked under the lock; the finalize handle ends with it. */
+  readonly leaseExpiresAt?: string;
   readonly matches?: {
     readonly match_set_digest: string;
     readonly possible_matches: ConversationPossibleMatches;
@@ -508,6 +510,7 @@ export class HostAssistedConversationService {
         return {
           transaction: writer.transaction(),
           value: {
+            leaseExpiresAt: current.lease_expires_at!,
             matches:
               outcome.kind === "candidates"
                 ? resolveConversationPossibleMatches(accepted, view, {
@@ -537,7 +540,12 @@ export class HostAssistedConversationService {
     }
     return {
       ...stable,
-      ...this.#issueFinalize(request, stable.candidates, committed.matches),
+      ...this.#issueFinalize(
+        request,
+        stable.candidates,
+        committed.matches,
+        committed.leaseExpiresAt!,
+      ),
     };
   }
 
@@ -882,7 +890,12 @@ export class HostAssistedConversationService {
       lease_generation: leased.job.lease_generation,
       lease_token: leased.token,
       phase: "finalize",
-      ...this.#issueFinalize(request, candidates, matches, leased.job),
+      ...this.#issueFinalize(
+        request,
+        candidates,
+        matches,
+        leased.job.lease_expires_at!,
+      ),
     };
   }
 
@@ -963,7 +976,8 @@ export class HostAssistedConversationService {
       readonly match_set_digest: string;
       readonly possible_matches: ConversationPossibleMatches;
     },
-    leased?: ConversationDistillJob,
+    /** The lease bounds the handle: the lease check refuses any later. */
+    expiresAt: string,
   ): FinalizeMaterial {
     const now = this.#now().getTime();
     for (const [hash, context] of this.#finalizeContexts) {
@@ -971,13 +985,6 @@ export class HostAssistedConversationService {
         this.#finalizeContexts.delete(hash);
       }
     }
-    const expiresAt =
-      leased?.lease_expires_at ??
-      new Date(
-        now +
-          (this.#options.leaseDurationMs ??
-            DEFAULT_DISTILL_JOB_LEASE_DURATION_MS),
-      ).toISOString();
     const token = this.#nextToken();
     const candidateSet = candidateSetDigest(candidates);
     this.#finalizeContexts.set(hashToken(token), {
