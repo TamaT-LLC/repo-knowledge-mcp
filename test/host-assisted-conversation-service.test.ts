@@ -428,6 +428,19 @@ describe("host-assisted conversation distillation", () => {
     );
   });
 
+  it("ends the finalize handle an extract issues with the job's lease", async () => {
+    const context = await setup();
+    const job = await preparedJob(context);
+    now += 4 * 60_000;
+    const extracted = await extract(context, job, {
+      candidates: [candidate(job.utterances.map((u) => u.id))],
+      skip_reason: null,
+    });
+    expect(extracted).toMatchObject({
+      finalize_handle: { expires_at: job.expires_at },
+    });
+  });
+
   it("re-leases an expired finalize through prepare and refuses the old lease", async () => {
     const context = await setup();
     const job = await preparedJob(context);
