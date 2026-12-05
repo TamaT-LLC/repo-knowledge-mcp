@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -26,7 +27,6 @@ import {
   type GhRunnerLike,
   type RepoKnowledgeCliIo,
 } from "../src/experimental.js";
-import { WireClient, readTools } from "./support/mcp-test-client.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -150,27 +150,19 @@ describe("default CLI runtime", () => {
     const storageRoot = join(await temporaryDirectory(), "storage");
     const [clientTransport, serverTransport] =
       InMemoryTransport.createLinkedPair();
-    const client = new WireClient(clientTransport);
     const captured = output({ stdinIsTTY: false, stdoutIsTTY: false });
-    await client.start();
+    await expect(
+      runDefaultRepoKnowledgeCli({
+        argv: [],
+        io: captured.io,
+        storageRoot,
+        transport: serverTransport,
+      }),
+    ).resolves.toBe(0);
+    const client = new Client({ name: "cli-runtime-test", version: "1.0.0" });
+    await client.connect(clientTransport);
     try {
-      await expect(
-        runDefaultRepoKnowledgeCli({
-          argv: [],
-          io: captured.io,
-          storageRoot,
-          transport: serverTransport,
-        }),
-      ).resolves.toBe(0);
-      const initialized = await client.request("initialize", {
-        capabilities: {},
-        clientInfo: { name: "cli-runtime-test", version: "1.0.0" },
-        protocolVersion: "2025-11-25",
-      });
-      expect(initialized).not.toHaveProperty("error");
-      await client.notify("notifications/initialized", {});
-
-      const tools = readTools(await client.request("tools/list", {}));
+      const { tools } = await client.listTools();
       expect(tools.map((tool) => tool.name).sort()).toEqual([
         "add_knowledge",
         "get_knowledge",
