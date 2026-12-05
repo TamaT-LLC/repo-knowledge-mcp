@@ -668,6 +668,16 @@ export class ConversationStore {
     });
   }
 
+  /**
+   * Runs work under `.lock` without writing here, so no ingest, purge, or
+   * reset-key changes the data area (purge conditions included) until it
+   * returns. The work may take store writer locks after this one (lock
+   * order) but must not call a method here that takes `.lock`.
+   */
+  async withDataAreaLock<T>(work: () => Promise<T>): Promise<T> {
+    return this.#withLock(work);
+  }
+
   /** Every record in `utterances.jsonl` (an incomplete last line is ignored). */
   async readRecords(): Promise<ConversationDataRecord[]> {
     const records: ConversationDataRecord[] = [];
