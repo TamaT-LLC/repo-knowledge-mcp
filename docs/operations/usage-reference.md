@@ -739,20 +739,20 @@ MCP client から取り込む場合は `serve --allow-conversation-ingest` で�
 
 `repo-knowledge distill-conversations` は、取り込んだ発言から蒸留 job を作ります。この段階ではモデルを呼ばず、外部にも送信しません（job の処理は今後の版で追加します）。
 
-1. 同じセッションで 10 分以内（ちょうど 10 分を含む）に続いた発言を一つのエピソードにまとめます。
+1. 同じセッションで 10 分以内（ちょうど 10 分を含む）に続いた発言を一つのエピソードにまとめます。保存済みのエピソードは後から広げないため、`distill-conversations` の実行後に届いた発言は、直前の発言から 10 分以内でも新しいエピソードになります（`--plan` はエピソードを保存しません）。
 2. エピソードの文字 3-gram の Jaccard 係数が 0.35 以上なら同じクラスタに入れます（コード、URL、パス、`[REDACTED]` は比較から除きます）。割り当ては `conversations/episodes.jsonl` に追記し、既存のクラスタは作り直しません。
 3. 次の閾値を満たすクラスタに job を作ります。
 
 | 保存先 | 条件 |
 | --- | --- |
-| リポジトリのストア | メンバーがすべて同じ登録済みリポジトリで、`thresholds.repository.minSessions`（既定 2）以上のセッション。1 セッションでも「今後は」などの将来への指示と、拒否の直後か繰り返しの指示がそろえば作る |
+| リポジトリのストア | メンバーがすべて同じ登録済みリポジトリで、`thresholds.repository.minSessions`（既定 2）以上のセッション。1 セッションでも「今後は」などの将来への指示と、拒否の直後か繰り返しの指示がそろえば作る。どちらの場合も実セッションの発言が 1 件以上必要で、擬似セッションだけでは作らない |
 | global ストア | `thresholds.global.minProjects`（既定 2）以上のプロジェクトにまたがり `thresholds.global.minSessions`（既定 3）以上のセッション、または全員がリポジトリのないディレクトリで `thresholds.noRepository.minSessions`（既定 3）以上のセッション |
 
 - `unresolved`、`unregistered`、後から `excludeProjects` に加えたプロジェクトの発言、`config.json` の `repoPolicies` で `allowCloudTransmission: false` にしたリポジトリの発言は、job の入力に入れません。
 - 擬似セッション（セッション ID のない history）の発言は、同じプロジェクトの実セッションの発言と 10 分以内なら数えません。
-- 入力、マスクと検出器の版、設定から distillation key を求め、同じ key の job は作り直しません。前回の job が失敗していて再試行の上限（JSON 検証の再試行 1 回、または lease 3 回）に達していなければ、その job を再試行に戻します。
+- 入力、マスクと検出器の版、設定から distillation key を求め、同じ key の job は作り直しません。前回の job が失敗していて再試行の上限（JSON 検証の再試行 1 回、または lease 3 回）に達していなければ、その job を再試行に戻します。purge や `reset-key` で失敗にした job は、上限に達していなくても同じ key では再試行しません（入力が変わって key が変われば新しい job を作ります）。
 - `--plan` は何も書き込まずに計画だけを出力します。`--limit` を超えた分と、`--store` や `--repo` の対象外のストアに作る分は `deferred` に数え、次回に回します。
-- 出力はクラスタ ID、job ID、件数だけの JSON で、発言本文、セッション ID、パスは出力しません。job のレコードはストアの `events/conversation_distillation.jsonl` に保存し、セッションとプロジェクトはローカルの鍵による HMAC だけを持ちます。
+- 出力はクラスタ ID、job ID、件数だけの JSON で、発言本文、セッション ID、パスは出力しません。job のレコードはストアの `events/conversation_distillation.jsonl` に保存します。セッションはローカルの鍵による HMAC だけを持ちます。プロジェクトは、登録済みリポジトリなら `repo_id`、リポジトリのないディレクトリならパスの HMAC から作ったハッシュ（`prj_` で始まる）を持ち、生のパスは持ちません。
 
 ### 多めにマスクされるもの
 
