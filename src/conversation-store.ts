@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { open, readdir, rename, unlink } from "node:fs/promises";
 import { userInfo } from "node:os";
+import { open, readdir, rename, unlink } from "node:fs/promises";
 import { basename, join } from "node:path";
 
 import { z } from "zod";
@@ -54,12 +54,12 @@ import {
   type UtteranceRecord,
 } from "./conversation-records.js";
 import {
-  type ConversationRedactionOptions,
   computeConversationMaskingVersion,
   mergeRedactionCounts,
   redactConversationText,
   truncateMaskedText,
   type ConversationRedactionCount,
+  type ConversationRedactionOptions,
 } from "./conversation-redaction.js";
 import {
   appendDurable,
@@ -1087,7 +1087,15 @@ export class ConversationStore {
   ): ConversationPlanningArea {
     return {
       appendEpisodes,
-      key: () => this.readKey(),
+      key: async () => {
+        const key = await this.readKey();
+        // Stored data without its key is damage to report, not an empty
+        // store to plan nothing for.
+        if (key === null && (await this.#hasStoredUtterances())) {
+          throw missingKeyWithData();
+        }
+        return key;
+      },
       readEpisodes: () => this.readEpisodes(),
       readRecords: () => this.readRecords(),
     };
