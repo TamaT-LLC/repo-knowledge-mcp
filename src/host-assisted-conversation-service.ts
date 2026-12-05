@@ -241,6 +241,11 @@ interface FinalizeContext {
   readonly match_set_digest: string;
 }
 
+interface SentUtterances {
+  readonly expires_at: string;
+  readonly ids: ReadonlySet<string>;
+}
+
 interface ExtractCommit {
   readonly error?: string;
   /** The lease checked under the lock; the finalize handle ends with it. */
@@ -282,6 +287,12 @@ interface ConversationView {
 export class HostAssistedConversationService {
   readonly #options: HostAssistedConversationServiceOptions;
   readonly #finalizeContexts = new Map<string, FinalizeContext>();
+  /**
+   * Utterance IDs each extract lease sent, by job and lease generation.
+   * Kept in the process like finalize handles: after a restart, submit
+   * refuses the lease instead of trusting what it would send now.
+   */
+  readonly #sentUtterances = new Map<string, SentUtterances>();
   readonly #now: () => Date;
   readonly #nextToken: () => string;
 
@@ -422,6 +433,13 @@ export class HostAssistedConversationService {
       await this.#options.policies(),
       await this.#pathExcluded(loaded),
     );
+    // A citation must name an utterance this lease sent that a policy still
+    // allows: a policy may remove from what was sent, never add to it.
+    const sentKey = leaseKey(request.job_id, request.lease_generation);
+    const recorded = this.#sentUtterances.get(sentKey);
+    const sent = new Map(
+      [...jobInput.sent].filter(([id]) => recorded?.ids.has(id) === true),
+    );
     const global = job.store_id === GLOBAL_STORE_ID;
     const properNames = [...jobInput.sent.values()].flatMap((record) =>
       [
@@ -437,7 +455,7 @@ export class HostAssistedConversationService {
       const reason = rejectConversationCandidate(candidate, {
         global,
         properNames,
-        sent: jobInput.sent,
+        sent,
       });
       if (reason !== null || hasSensitiveContent(candidate)) {
         rejected += 1;
@@ -486,6 +504,12 @@ export class HostAssistedConversationService {
           throw new HostAssistedConversationError(
             "CONVERSATION_PHASE_INVALID",
             `job ${current.job_id} is not waiting for extract`,
+          );
+        }
+        if (recorded === undefined) {
+          throw new DistillJobCoordinatorError(
+            "STALE_LEASE",
+            `this server did not prepare lease generation ${String(current.lease_generation)} of job ${current.job_id} (it may have restarted); call prepare_conversation_distillation again after the lease expires`,
           );
         }
         const time = this.#time(snapshot);
@@ -574,6 +598,7 @@ export class HostAssistedConversationService {
       },
       () => this.#conversationView(),
     );
+    this.#sentUtterances.delete(sentKey);
     if (committed.sensitive !== undefined) throw committed.sensitive;
     if (committed.error !== undefined) {
       throw new HostAssistedConversationError(
@@ -884,6 +909,18 @@ export class HostAssistedConversationService {
     if (refusal !== null || input.state !== "ready") {
       return { job: metadata(leased.job), ...refusal! };
     }
+    const expiresAt = leased.job.lease_expires_at!;
+    const now = this.#now().getTime();
+    for (const [key, entry] of this.#sentUtterances) {
+      if (Date.parse(entry.expires_at) <= now) this.#sentUtterances.delete(key);
+    }
+    this.#sentUtterances.set(
+      leaseKey(job.job_id, leased.job.lease_generation),
+      {
+        expires_at: expiresAt,
+        ids: new Set(input.utterances.map((utterance) => utterance.id)),
+      },
+    );
     return {
       cluster_digest: `sha256:${sha256Jcs(input.utterances)}`,
       conversation_content_characters: input.characters,
@@ -1397,6 +1434,10 @@ function candidateSetDigest(
       compareCodeUnits(left.candidate_id, right.candidate_id),
     ),
   );
+}
+
+function leaseKey(jobId: string, leaseGeneration: number): string {
+  return `${jobId}\u0000${String(leaseGeneration)}`;
 }
 
 function hashToken(token: string): string {
