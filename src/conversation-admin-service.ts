@@ -283,40 +283,20 @@ export class ConversationAdminService implements ConversationAdminOperations {
       }
       repoId = match;
     }
-    const denied = resolve(await this.#deniedRepositories());
-    const excluded = resolve(
-      config.excludeProjects.filter((entry) => !entry.startsWith("/")),
+    const policies = await conversationPolicies(
+      this.#storageRoot,
+      repositories,
+      config,
     );
     const report = await this.#coordinator.distill(this.#store, {
       config,
-      isDenied: (id) => denied.has(id),
-      isExcluded: (id) => excluded.has(id),
+      ...policies,
       limit: command.limit,
       plan: command.plan,
       ...(repoId === undefined ? {} : { repoId }),
       scope: repoId === undefined ? command.scope : "repository",
     });
     return { ...report, state: "completed" };
-  }
-
-  /** Names `repoPolicies` refuses transmission for; none without config.json. */
-  async #deniedRepositories(): Promise<string[]> {
-    let policies: Record<
-      string,
-      { readonly allowCloudTransmission?: boolean | undefined }
-    >;
-    try {
-      policies = (
-        await loadRepoKnowledgeConfig(join(this.#storageRoot, "config.json"))
-      ).repoPolicies;
-    } catch (error) {
-      const cause = (error as { cause?: { code?: unknown } }).cause;
-      if (cause?.code === "ENOENT") return [];
-      throw error;
-    }
-    return Object.entries(policies)
-      .filter(([, policy]) => policy.allowCloudTransmission === false)
-      .map(([name]) => name);
   }
 
   /** Job counts by state, read without writing to any store. */
@@ -345,6 +325,51 @@ export class ConversationAdminService implements ConversationAdminOperations {
   resetKey(options: { readonly restart: boolean }): Promise<ResetKeyResult> {
     return this.#store.resetKey(options);
   }
+}
+
+/**
+ * Repositories whose conversations must not be sent: `repoPolicies` denials
+ * (from config.json) and `excludeProjects` name entries, resolved through
+ * the registry's current names and aliases.
+ */
+export async function conversationPolicies(
+  storageRoot: string,
+  repositories: readonly ResolvedRepository[],
+  config: ConversationDistillationConfig,
+): Promise<{
+  readonly isDenied: (repoId: string) => boolean;
+  readonly isExcluded: (repoId: string) => boolean;
+}> {
+  const ids = repoIdsByName(repositories);
+  const resolve = (names: readonly string[]) =>
+    new Set(names.flatMap((name) => [...(ids.get(name.toLowerCase()) ?? [])]));
+  const denied = resolve(await deniedRepositories(storageRoot));
+  const excluded = resolve(
+    config.excludeProjects.filter((entry) => !entry.startsWith("/")),
+  );
+  return {
+    isDenied: (id) => denied.has(id),
+    isExcluded: (id) => excluded.has(id),
+  };
+}
+
+/** Names `repoPolicies` refuses transmission for; none without config.json. */
+async function deniedRepositories(storageRoot: string): Promise<string[]> {
+  let policies: Record<
+    string,
+    { readonly allowCloudTransmission?: boolean | undefined }
+  >;
+  try {
+    policies = (await loadRepoKnowledgeConfig(join(storageRoot, "config.json")))
+      .repoPolicies;
+  } catch (error) {
+    const cause = (error as { cause?: { code?: unknown } }).cause;
+    if (cause?.code === "ENOENT") return [];
+    throw error;
+  }
+  return Object.entries(policies)
+    .filter(([, policy]) => policy.allowCloudTransmission === false)
+    .map(([name]) => name);
 }
 
 export const AMBIGUOUS_NAME_GUIDANCE =
