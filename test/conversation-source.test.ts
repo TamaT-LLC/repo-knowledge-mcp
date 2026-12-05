@@ -219,7 +219,21 @@ describe("conversation source reader", () => {
     expect(await sortedEntries(project, [home])).toEqual(["a.jsonl"]);
     await rename(project, `${project}.old`);
     await symlink(outside, project);
-    expect(await sortedEntries(project, [home])).toEqual([]);
+    const swapped = { complete: true };
+    expect(await sortedEntries(project, [home], swapped)).toEqual([]);
+    expect(swapped.complete).toBe(false);
+  });
+
+  it("marks a listing incomplete for an unreadable directory, not a gone one", async () => {
+    const root = await temporary();
+    const gone = { complete: true };
+    expect(await sortedEntries(join(root, "gone"), [root], gone)).toEqual([]);
+    expect(gone.complete).toBe(true);
+    const loop = join(root, "loop");
+    await symlink("loop", loop);
+    const unreadable = { complete: true };
+    expect(await sortedEntries(loop, [root], unreadable)).toEqual([]);
+    expect(unreadable.complete).toBe(false);
   });
 
   it("generates padded tool lines that stay under the line limit", async () => {
