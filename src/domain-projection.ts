@@ -30,6 +30,14 @@ import {
   type ThreadObservation,
 } from "./domain-schemas.js";
 import {
+  CONVERSATION_EVIDENCE_RECORD_TYPES,
+  ConversationRecordError,
+  conversationEvidenceCounts,
+  reduceConversationRecords,
+  type ConversationEvidenceCounts,
+  type ReducedConversationRecords,
+} from "./conversation-evidence.js";
+import {
   CONVERSATION_DISTILL_JOB_RECORD_TYPES,
   reduceConversationDistillJobRecords,
   type ConversationDistillJob,
@@ -93,7 +101,7 @@ export interface ProjectedKnowledgeOutcome extends KnowledgeOutcome {
   readonly recordId: string;
 }
 
-export interface ReducedDomainProjection {
+export interface ReducedDomainProjection extends ReducedConversationRecords {
   readonly comments: readonly CommentObservation[];
   readonly conversationJobs: readonly ConversationDistillJob[];
   readonly distillJobs: readonly DistillJob[];
@@ -130,6 +138,8 @@ export interface ProjectedKnowledge {
 }
 
 export interface DomainProjectionSnapshot extends ReducedDomainProjection {
+  /** Active `supports` conversation evidence, counted per knowledge item. */
+  readonly conversationCounts: readonly ConversationEvidenceCounts[];
   readonly knowledge: readonly ProjectedKnowledge[];
 }
 
@@ -149,6 +159,7 @@ export function reduceDomainRecords(
   const comments = new Map<string, Sequenced<CommentObservation>>();
   const jobRecords: CanonicalJsonlRecord[] = [];
   const conversationJobRecords: CanonicalJsonlRecord[] = [];
+  const conversationRecords: CanonicalJsonlRecord[] = [];
   const evidence = new Map<string, Sequenced<KnowledgeEvidence>>();
   const proposals = new Map<string, Sequenced<KnowledgeRevisionProposal>>();
   const receipts = new Map<string, Sequenced<SubmissionReceipt>>();
@@ -250,6 +261,11 @@ export function reduceDomainRecords(
       conversationJobRecords.push(record);
       return;
     }
+    // Never the review evidence types: KnowledgeEvidenceSchema would reject them.
+    if (CONVERSATION_EVIDENCE_RECORD_TYPES.has(record.record_type)) {
+      conversationRecords.push(record);
+      return;
+    }
     if (EVIDENCE_RECORD_TYPES.has(record.record_type)) {
       const value = parsePayload(record, KnowledgeEvidenceSchema);
       upsertLatest(
@@ -282,7 +298,21 @@ export function reduceDomainRecords(
     "ConversationDistillJobEvent",
   );
 
+  let conversation: ReducedConversationRecords;
+  try {
+    conversation = reduceConversationRecords(conversationRecords);
+  } catch (error) {
+    if (!(error instanceof ConversationRecordError)) throw error;
+    throw new DomainProjectionError(
+      error.recordId,
+      error.recordType,
+      error.message,
+      { cause: error },
+    );
+  }
+
   return {
+    ...conversation,
     comments: sortedValues(comments),
     conversationJobs,
     distillJobs,
@@ -327,6 +357,12 @@ export function projectKnowledgeDocuments(
     domain.outcomes,
     (item) => item.knowledge_id,
   );
+  const conversationSessions = new Map(
+    conversationEvidenceCounts(domain.conversationEvidence).map((counts) => [
+      counts.knowledge_id,
+      counts.session_count,
+    ]),
+  );
 
   return documents
     .map((document): ProjectedKnowledge => {
@@ -355,9 +391,11 @@ export function projectKnowledgeDocuments(
         createdAt: parsed.data.created_at,
         detail: document.body,
         etag: document.etag,
-        evidenceCount: matchingEvidence.filter(
-          (item) => item.eligible_for_count,
-        ).length,
+        // Review evidence, plus the distinct sessions of active conversation
+        // support (design: projection).
+        evidenceCount:
+          matchingEvidence.filter((item) => item.eligible_for_count).length +
+          (conversationSessions.get(parsed.data.id) ?? 0),
         falsePositiveCount: matchingOutcomes.filter(
           (item) => item.outcome === "false_positive",
         ).length,
@@ -391,6 +429,7 @@ export function buildDomainProjectionSnapshot(
   const domain = reduceDomainRecords(records);
   return {
     ...domain,
+    conversationCounts: conversationEvidenceCounts(domain.conversationEvidence),
     knowledge: projectKnowledgeDocuments(documents, domain),
   };
 }
