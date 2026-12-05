@@ -971,6 +971,7 @@ cwd ごとに次の順で解決し、結果を `route-cache.json` に保存す�
 登録後の取り込みで解決できた発言は、通常の kind に変わる。
 このとき初めて分かったリポジトリ名が `excludeProjects` か保存済みの削除条件の `name_with_owner` に一致する発言は、その場で消す。削除条件は `conversations purge` と同じ再開できる手順で掃き直し、`superseded` で結ばれた発言も消す。
 ただし、保存済みの発言は cwd を大文字小文字を畳み込んだ `path_prefix_hmacs` でしか持たないため、大文字小文字だけが異なる保留中の cwd どうしが別の結果に解決された場合は、どちらの発言も付け替えず保留のままにする（片方の付け替えや除外が、もう片方の発言にも及ぶため）。
+既知の制約: この判定は同じ実行の中でしか働かない。`route-cache.json` を失った後は、片方の cwd にだけ新しい発言があると、その解決結果で両方の保留中の発言を付け替え、除外に一致すれば消す。直すには、大文字小文字を保った HMAC を任意のフィールドとしてレコードに加え、それを持たないレコードは保留のままにする（後続で判断する）。
 
 ### 6. クラスタ化
 
@@ -1601,7 +1602,7 @@ interface ConversationFinalizeJob extends ConversationJobBase {
 
 | command | 内容 | PR |
 | --- | --- | --- |
-| `repo-knowledge ingest-conversations [--source claude-code\|codex\|all] [--since <iso>] [--dry-run] [--json]` | 収集からプロジェクト解決まで。`--dry-run` は保存せずに統計だけを出す | PR3 |
+| `repo-knowledge ingest-conversations [--source claude-code\|codex\|all] [--since <iso>] [--dry-run] [--json]` | 収集からプロジェクト解決まで。`--dry-run` は保存せずに統計だけを出す（件数は、同じ実行での解決し直しによる付け替えと除外を重複の判定に反映しない目安） | PR3 |
 | `repo-knowledge distill-conversations [--store repository\|global\|all] [--repo <owner/name>] [--plan] [--limit <n>] [--group-pending]` | クラスタ化と job 作成。`--plan` は job を作らずに予定だけを出す。Provider の同意がある場合は蒸留まで実行する。`--group-pending` は未ラベルのクラスタが 1 件以上あれば統合の job を作る | PR4a、PR5 |
 | `repo-knowledge conversations status [--json]` | M4-FR-018 の統計。未登録リポジトリと保留中の発言件数、送信字数の累計、常時返却の一覧と操作した側を含む | PR1、PR2、PR3、PR4a |
 | `repo-knowledge conversations purge (--session <id> \| --before <iso> \| --source <name> \| --project <owner/name\|path> \| --resume) [--yes]` | 発言の削除（M4-FR-017）。`--resume` は条件を加えずに中断した purge を最後まで行う | PR2、PR4a、PR4b |
