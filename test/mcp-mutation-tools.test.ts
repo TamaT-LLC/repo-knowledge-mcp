@@ -1,3 +1,4 @@
+import type { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -25,15 +26,13 @@ import {
   type KnowledgeReadServiceResolver,
 } from "../src/experimental.js";
 import {
-  WireClient,
   asRecord,
   callTool,
-  modernParameters,
-  readTools,
-  toolResult,
+  connectClient,
+  listTools,
   toolStructuredContent,
   toolText,
-  type McpParameters,
+  type McpEra,
 } from "./support/mcp-test-client.js";
 
 const KNOWLEDGE_ID = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -45,7 +44,7 @@ const REPOSITORY = "owner/repository";
 const RAW_HASH = "a".repeat(64);
 const PREFIXED_HASH = `sha256:${RAW_HASH}`;
 const handles: Array<{ close(): Promise<void> }> = [];
-const clients: WireClient[] = [];
+const clients: Client[] = [];
 
 afterEach(async () => {
   await Promise.all(handles.splice(0).map(async (handle) => handle.close()));
@@ -59,9 +58,7 @@ describe("MCP mutation tools", () => {
       startupRepo: "startup/repository",
       startupWorkspace: "/workspace/startup",
     });
-    const tools = readTools(
-      await connection.client.request("tools/list", {}),
-    ).filter((tool) =>
+    const tools = (await listTools(connection.client)).filter((tool) =>
       [
         "ingest_pr",
         "sync_repo",
@@ -415,7 +412,7 @@ describe("MCP mutation tools", () => {
       result_observed: true,
     });
 
-    expect(toolResult(replay)).not.toHaveProperty("isError", true);
+    expect(replay).not.toHaveProperty("isError", true);
     expect(toolText(replay)).toContain("no counter changed");
     expect(toolStructuredContent(replay)).toMatchObject({
       ok: true,
@@ -445,7 +442,7 @@ describe("MCP mutation tools", () => {
       repo: REPOSITORY,
     });
 
-    expect(toolResult(response)).not.toHaveProperty("isError", true);
+    expect(response).not.toHaveProperty("isError", true);
     expect(fixture.recordOutcome).toHaveBeenCalledWith(outcomeRequest);
   });
 
@@ -461,7 +458,7 @@ describe("MCP mutation tools", () => {
         outcome: "applied",
         repo: REPOSITORY,
       });
-      expect(toolResult(response)).toMatchObject({ isError: true });
+      expect(response).toMatchObject({ isError: true });
     }
     expect(fixture.resolve).not.toHaveBeenCalled();
     expect(fixture.recordOutcome).not.toHaveBeenCalled();
@@ -508,7 +505,7 @@ describe("MCP mutation tools", () => {
       });
 
     const conflict = await call();
-    expect(toolResult(conflict)).toMatchObject({ isError: true });
+    expect(conflict).toMatchObject({ isError: true });
     expect(
       RecordOutcomeOutputSchema.safeParse(toolStructuredContent(conflict))
         .success,
@@ -553,7 +550,7 @@ describe("MCP mutation tools", () => {
   it("keeps approval and status changes unreachable from MCP schemas", async () => {
     const fixture = createMutationFixture();
     const connection = await connect(fixture.resolver);
-    const tools = readTools(await connection.client.request("tools/list", {}));
+    const tools = await listTools(connection.client);
     const add = tools.find((tool) => tool.name === "add_knowledge")!;
     const update = tools.find((tool) => tool.name === "update_knowledge")!;
     const record = tools.find((tool) => tool.name === "record_outcome")!;
@@ -598,7 +595,7 @@ describe("MCP mutation tools", () => {
       severity: "must",
       status: "active",
     });
-    expect(toolResult(rejected)).toMatchObject({ isError: true });
+    expect(rejected).toMatchObject({ isError: true });
 
     const escalated = await callTool(connection.client, "record_outcome", {
       at: OUTCOME_AT,
@@ -607,7 +604,7 @@ describe("MCP mutation tools", () => {
       outcome: "applied",
       status: "active",
     });
-    expect(toolResult(escalated)).toMatchObject({ isError: true });
+    expect(escalated).toMatchObject({ isError: true });
 
     expect(fixture.resolve).not.toHaveBeenCalled();
     expect(fixture.addKnowledge).not.toHaveBeenCalled();
@@ -656,7 +653,7 @@ describe("MCP mutation tools", () => {
       id: KNOWLEDGE_ID,
       patch: { rule: "stale edit" },
     });
-    expect(toolResult(conflict)).toMatchObject({ isError: true });
+    expect(conflict).toMatchObject({ isError: true });
     expect(
       UpdateKnowledgeOutputSchema.safeParse(toolStructuredContent(conflict))
         .success,
@@ -797,7 +794,7 @@ describe("MCP mutation tools", () => {
       "set_global_always_return",
       { knowledge_id: KNOWLEDGE_ID, enabled: true },
     );
-    expect(toolResult(response)).toMatchObject({ isError: true });
+    expect(response).toMatchObject({ isError: true });
     const text = toolText(response);
     expect(text).toContain("REPOSITORY_UNRESOLVED");
     // The tool takes no repo argument, so its guidance names startup flags.
@@ -887,7 +884,7 @@ describe("MCP mutation tools", () => {
       max_pull_requests: 0,
       repo: REPOSITORY,
     });
-    expect(toolResult(invalid)).toMatchObject({ isError: true });
+    expect(invalid).toMatchObject({ isError: true });
     expect(fixture.syncRepo).toHaveBeenCalledTimes(2);
   });
 
@@ -925,7 +922,7 @@ describe("MCP mutation tools", () => {
       callTool(connection.client, "sync_repo", { repo: REPOSITORY });
 
     const beyond = await call();
-    expect(toolResult(beyond)).toMatchObject({ isError: true });
+    expect(beyond).toMatchObject({ isError: true });
     expect(
       SyncRepoOutputSchema.safeParse(toolStructuredContent(beyond)).success,
     ).toBe(true);
@@ -974,18 +971,13 @@ describe("MCP mutation tools", () => {
   it("calls mutation tools over the 2026-07-28 protocol era", async () => {
     const fixture = createMutationFixture();
     const connection = await connect(fixture.resolver, "modern");
-    const response = await callTool(
-      connection.client,
-      "add_knowledge",
-      {
-        category: "architecture",
-        detail: "Modern protocol mutation",
-        rule: "Use the same factory",
-        scope: [],
-        severity: "should",
-      },
-      connection.parameters,
-    );
+    const response = await callTool(connection.client, "add_knowledge", {
+      category: "architecture",
+      detail: "Modern protocol mutation",
+      rule: "Use the same factory",
+      scope: [],
+      severity: "should",
+    });
 
     expect(
       AddKnowledgeOutputSchema.safeParse(toolStructuredContent(response))
@@ -1002,20 +994,16 @@ interface ConnectOptions {
 }
 
 interface Connection {
-  readonly client: WireClient;
-  readonly parameters: McpParameters;
+  readonly client: Client;
 }
 
 async function connect(
   mutationServiceResolver: KnowledgeMutationServiceResolver,
-  era: "legacy" | "modern" = "legacy",
+  era: McpEra = "legacy",
   options: ConnectOptions = {},
 ): Promise<Connection> {
   const [clientTransport, serverTransport] =
     InMemoryTransport.createLinkedPair();
-  const client = new WireClient(clientTransport);
-  clients.push(client);
-  await client.start();
   const handle = serveRepoKnowledgeStdio({
     logger: { error: vi.fn() },
     mutationServiceResolver,
@@ -1032,20 +1020,9 @@ async function connect(
     transport: serverTransport,
   });
   handles.push(handle);
-
-  if (era === "legacy") {
-    await client.request("initialize", {
-      capabilities: {},
-      clientInfo: { name: "mutation-test", version: "1.0.0" },
-      protocolVersion: "2025-11-25",
-    });
-    await client.notify("notifications/initialized", {});
-    return { client, parameters: (params) => params };
-  }
-
-  const parameters = modernParameters();
-  await client.request("server/discover", parameters({}));
-  return { client, parameters };
+  const client = await connectClient(clientTransport, era);
+  clients.push(client);
+  return { client };
 }
 
 function unavailableReadResolver(): KnowledgeReadServiceResolver {
