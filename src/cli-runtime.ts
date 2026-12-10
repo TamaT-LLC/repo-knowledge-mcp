@@ -54,6 +54,10 @@ import {
   type GuidedSetupDependencies,
   type GuidedSetupRequest,
 } from "./setup-service.js";
+import {
+  GlobalRulesSkillService,
+  VercelSkillsInstaller,
+} from "./global-rules-skill.js";
 import { RuleExportService } from "./rule-export-service.js";
 import { SetupStateStore } from "./setup-state-store.js";
 import { captureCanonicalStateReadOnly } from "./sqlite-projection.js";
@@ -170,6 +174,10 @@ export async function runDefaultRepoKnowledgeCli(
     });
     return runtime;
   };
+  const ruleExporter = new RuleExportService({
+    ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+    storageRoot,
+  });
   return runRepoKnowledgeCli({
     globalStore: new GlobalStore(storageRoot),
     argv: options.argv ?? process.argv.slice(2),
@@ -179,10 +187,17 @@ export async function runDefaultRepoKnowledgeCli(
       storageRoot,
     }),
     io: options.io ?? createProcessCliIo(),
-    ruleExporter: new RuleExportService({
-      ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+    ruleExporter,
+    globalRulesSkill: new GlobalRulesSkillService({
+      exporter: ruleExporter,
+      installer: new VercelSkillsInstaller(),
       storageRoot,
     }),
+    sessionHookTarget: {
+      binPath: fileURLToPath(new URL("./bin.js", import.meta.url)),
+      nodePath: process.execPath,
+      storageRoot,
+    },
     scheduler: new SyncScheduler(
       createProcessSyncScheduleSystem({
         binPath: fileURLToPath(new URL("./bin.js", import.meta.url)),

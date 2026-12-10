@@ -23,6 +23,11 @@ import type {
   RunRepoKnowledgeCliOptions,
 } from "./cli-types.js";
 import { REPO_KNOWLEDGE_BOOTSTRAP_INSTRUCTION } from "./mcp-server.js";
+import {
+  renderSessionHookConfig,
+  runSessionStartHook,
+  SESSION_HOOK_CONFIG_PATHS,
+} from "./session-hook.js";
 import { SyncRepoError } from "./sync-repo-service.js";
 import type { SyncScheduleSpec } from "./sync-schedule.js";
 
@@ -87,6 +92,20 @@ Commands:
                                 Print active rules as a Markdown block to paste
                                 into CLAUDE.md or AGENTS.md (stdout only; no
                                 file is written)
+  hook session-start --agent claude-code|codex|antigravity
+                                Print your personal store's active rules in the
+                                agent's session-start hook format; always exits
+                                0 so a failure never blocks the session
+  hook print --agent claude-code|codex|antigravity
+                                Print the hook configuration to merge into the
+                                agent's user settings (no file is edited)
+  skill install [--agent claude-code|codex|antigravity]...
+                                Generate a skill from your personal store's
+                                active rules and install it for the agents
+                                (default all three); the session hook keeps it
+                                current and then adds only unscoped rules
+  skill uninstall               Remove the generated skill from every agent
+  skill status                  Show where the skill is installed as JSON
   approve <id>                  Approve proposed or stale knowledge (TTY only)
   reject <id>                   Reject proposed or stale knowledge (TTY only)
   edit <id> <patch options>     Edit canonical knowledge (TTY only)
@@ -320,6 +339,64 @@ async function executeCliCommand(
           `${String(rendered.neutralized)} rule(s) contained HTML comment or block marker text; it was escaped (for example <!-- as &lt;!--) so the pasted block keeps its boundaries.\n`,
         );
       }
+      return;
+    }
+    case "hook-session-start": {
+      const exporter = options.ruleExporter;
+      const result =
+        exporter === undefined
+          ? {
+              diagnostic:
+                "repo-knowledge hook: CLI_COMMAND_UNAVAILABLE; no personal rules were added to this session",
+              stdout: "",
+            }
+          : await runSessionStartHook(
+              command.agent,
+              exporter,
+              options.globalRulesSkill,
+            );
+      // Stdout is the agent's context payload only; a failure must not stop
+      // the session, so the hook always exits 0.
+      if (result.stdout !== "") options.io.writeStdout(result.stdout);
+      if (result.diagnostic !== undefined) {
+        options.io.writeStderr(`${result.diagnostic}\n`);
+      }
+      return REPO_KNOWLEDGE_CLI_EXIT.success;
+    }
+    case "skill-install":
+    case "skill-status":
+    case "skill-uninstall": {
+      const skill = options.globalRulesSkill;
+      if (skill === undefined) {
+        throw new RepoKnowledgeCliError(
+          "CLI_COMMAND_UNAVAILABLE",
+          "skill commands are unavailable in this runtime",
+          REPO_KNOWLEDGE_CLI_EXIT.failure,
+        );
+      }
+      writeJson(
+        options.io,
+        command.kind === "skill-install"
+          ? await skill.install(command.agents)
+          : command.kind === "skill-status"
+            ? await skill.status()
+            : await skill.uninstall(),
+      );
+      return;
+    }
+    case "hook-print": {
+      const target = options.sessionHookTarget;
+      if (target === undefined) {
+        throw new RepoKnowledgeCliError(
+          "CLI_COMMAND_UNAVAILABLE",
+          "hook print is unavailable in this runtime",
+          REPO_KNOWLEDGE_CLI_EXIT.failure,
+        );
+      }
+      options.io.writeStdout(renderSessionHookConfig(command.agent, target));
+      options.io.writeStderr(
+        `Merge this into ${SESSION_HOOK_CONFIG_PATHS[command.agent]}; repo-knowledge does not edit that file.${command.agent === "codex" ? " Then trust the hook with /hooks in Codex." : ""}\n`,
+      );
       return;
     }
     default:
