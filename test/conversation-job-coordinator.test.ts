@@ -380,6 +380,50 @@ describe("ending jobs whose inputs are removed", () => {
     ]);
   });
 
+  it("fails the jobs of a name purge that an ingest project update finishes", async () => {
+    await register(APP);
+    await save([draft(), draft()]);
+    const { conversations, distill } = setup();
+    await distill();
+    let armed = true;
+    await expect(
+      new ConversationStore(root, {
+        checkpoint: (name) => {
+          if (armed && name === "purge:compacted") {
+            armed = false;
+            throw new Error("stopped");
+          }
+        },
+        clock: () => NOW,
+      }).purge({ name_with_owner: APP.name_with_owner }),
+    ).rejects.toThrow("stopped");
+    // Ingest re-resolving a project finishes the purge (any update will
+    // do), through the same follow-up as conversations purge.
+    await conversations.withIngestLock((session) =>
+      session.updateProjects(
+        new Map([
+          [
+            "unmatched",
+            {
+              from: { kind: "unregistered", name_with_owner: "octo/other" },
+              kind: "repository",
+              name_with_owner: "octo/other",
+              repo_id: "R_other",
+            },
+          ],
+        ]),
+        [],
+      ),
+    );
+
+    expect(await jobsIn(await repositoryRoot("R_app"))).toEqual([
+      expect.objectContaining({
+        last_error: "utterances_purged",
+        state: "failed",
+      }),
+    ]);
+  });
+
   it("M4-AC-055: recreates the job when what is left still meets the threshold", async () => {
     await register(APP);
     await save([

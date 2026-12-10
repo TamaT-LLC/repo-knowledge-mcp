@@ -1,43 +1,46 @@
-import { stat, realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { performance } from "node:perf_hooks";
 
 import { compareCodeUnits } from "./canonical.js";
-import { isDirectory } from "./durable-fs.js";
 import {
+  type CheckpointsFile,
   CheckpointsFileSchema,
-  McpIngestStateSchema,
-  RouteCacheFileSchema,
   emptyCarry,
   emptyCheckpoints,
   emptySourceTotals,
-  type CheckpointsFile,
   type FileCarry,
   type FileCheckpoint,
+  McpIngestStateSchema,
   type RouteCacheFile,
+  RouteCacheFileSchema,
   type SourceTotals,
 } from "./conversation-checkpoint-store.js";
 import {
-  loadConversationDistillationConfig,
   type ConversationDistillationConfig,
+  loadConversationDistillationConfig,
 } from "./conversation-config.js";
 import {
-  ConversationStoreError,
+  ConversationJobCoordinator,
+  storageRootJobStores,
+} from "./conversation-job-coordinator.js";
+import {
   type ConversationKey,
+  ConversationStoreError,
 } from "./conversation-key.js";
 import {
-  computeConversationDetectorVersion,
-  createConversationDetector,
   type CandidateEnvironment,
   type ConversationDetector,
   type CorrectionSignal,
+  computeConversationDetectorVersion,
+  createConversationDetector,
   type NormalizedUtterance,
 } from "./conversation-normalizer.js";
 import {
+  type ConversationGitReader,
   ConversationProjectResolver,
   createConversationGitReader,
-  type ConversationGitReader,
   type ResolvedConversationProject,
 } from "./conversation-project-resolver.js";
 import type {
@@ -45,29 +48,30 @@ import type {
   ConversationSource,
 } from "./conversation-records.js";
 import type { ConversationRedactionOptions } from "./conversation-redaction.js";
-import { claudeCodeSourceAdapter } from "./conversation-source-claude-code.js";
-import { codexSourceAdapter } from "./conversation-source-codex.js";
 import {
-  HEAD_BYTES,
-  digestHead,
-  readHead,
   type ConversationSourceAdapter,
+  digestHead,
+  HEAD_BYTES,
   type RawConversationEvent,
+  readHead,
   type SourceFile,
   type SourceLine,
 } from "./conversation-source.js";
+import { claudeCodeSourceAdapter } from "./conversation-source-claude-code.js";
+import { codexSourceAdapter } from "./conversation-source-codex.js";
 import {
+  type ConversationIngestSession,
   ConversationStore,
   localAccountNames,
   maskToFixpoint,
-  projectHmacKey,
-  storedTextDigest,
-  retentionCutoff,
-  type ConversationIngestSession,
   type ProjectUpdate,
+  projectHmacKey,
+  retentionCutoff,
   type SupersededPair,
+  storedTextDigest,
   type UtteranceDraft,
 } from "./conversation-store.js";
+import { isDirectory } from "./durable-fs.js";
 import { computeByteSha256 } from "./knowledge-document.js";
 import { FileLockTimeoutError } from "./posix-file-lock.js";
 import type { ResolvedRepository } from "./repository-registry.js";
@@ -169,6 +173,30 @@ export class ConversationIngestService {
     this.#now = options.now ?? (() => performance.now());
   }
 
+  /**
+   * A purge that ingest finishes (#updateProjects) fails the jobs of the
+   * purged utterances, as `conversations purge` does; otherwise it would
+   * record the stage done and drop the IDs `purge --resume` needs.
+   */
+  #store(): ConversationStore {
+    const storageRoot = this.#options.storageRoot;
+    const coordinator = new ConversationJobCoordinator(
+      storageRootJobStores(storageRoot, this.#options.repositories),
+      { now: this.#clock },
+    );
+    return new ConversationStore(storageRoot, {
+      accountNames: this.#accountNames,
+      clock: this.#clock,
+      followUp: {
+        failJobsFor: (ids) => coordinator.failJobsFor(ids),
+        failJobsNotFromKey: (keyId) => coordinator.failJobsNotFromKey(keyId),
+        // Conversation evidence arrives in PR4b.
+        withdrawEvidenceFor: async () => undefined,
+        withdrawEvidenceNotFromKey: async () => undefined,
+      },
+    });
+  }
+
   /** The CLI: no interval floor and no deadline. */
   async ingest(
     request: ConversationIngestRequest = {},
@@ -176,10 +204,7 @@ export class ConversationIngestService {
     const dryRun = request.dryRun === true;
     const enabled = await this.#enabledConfig(!dryRun);
     if ("state" in enabled) return enabled;
-    const store = new ConversationStore(this.#options.storageRoot, {
-      accountNames: this.#accountNames,
-      clock: this.#clock,
-    });
+    const store = this.#store();
     const run = (session: ConversationIngestSession) =>
       this.#run(session, enabled.config, {
         deadline: null,
@@ -208,10 +233,7 @@ export class ConversationIngestService {
     // Like the CLI, a dry run leaves the config's permissions alone.
     const enabled = await this.#enabledConfig(!dryRun);
     if ("state" in enabled) return enabled;
-    const store = new ConversationStore(this.#options.storageRoot, {
-      accountNames: this.#accountNames,
-      clock: this.#clock,
-    });
+    const store = this.#store();
     try {
       return await withResetPendingAsState(() =>
         store.withIngestLock(
