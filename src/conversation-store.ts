@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { userInfo } from "node:os";
 import { open, readdir, rename, unlink } from "node:fs/promises";
 import { basename, join } from "node:path";
 
@@ -53,6 +54,7 @@ import {
   redactConversationText,
   truncateMaskedText,
   type ConversationRedactionCount,
+  type ConversationRedactionOptions,
 } from "./conversation-redaction.js";
 import {
   appendDurable,
@@ -145,6 +147,11 @@ const NO_CANONICAL_FOLLOW_UP: ConversationCanonicalFollowUp = {
 };
 
 export interface ConversationStoreOptions {
+  /**
+   * Local account names masked whole in Claude Code directory names, even
+   * with `-` or `.` in them. Defaults to the OS user running the process.
+   */
+  readonly accountNames?: readonly string[];
   readonly checkpoint?: (
     name: ConversationStoreCheckpoint,
   ) => Promise<void> | void;
@@ -288,6 +295,19 @@ export interface PurgeResult extends CompactionResult {
   readonly filters: number;
   /** Stage a previous interrupted purge was resumed from, if any. */
   readonly resumed_from: PurgeStage | null;
+}
+
+/**
+ * What `purge` would remove if it ran now: the records every saved filter,
+ * the new criteria, and an interrupted purge match. Read without the lock,
+ * so an ingest or a purge that runs before the confirmed purge can change
+ * it; the purge result reports what was actually removed.
+ */
+export interface PurgePreview {
+  /** Expired tombstones (`type: expired`) that would be removed. */
+  readonly tombstones: number;
+  /** Stored utterances that would be removed. */
+  readonly utterances: number;
 }
 
 export interface ResetKeyResult {
@@ -508,6 +528,7 @@ const COMPACTION_TARGETS: readonly CompactionTarget[] = [
  */
 export class ConversationStore {
   readonly directory: string;
+  readonly #accountNames: readonly string[];
   readonly #checkpoint: NonNullable<ConversationStoreOptions["checkpoint"]>;
   readonly #clock: () => Date;
   readonly #followUp: ConversationCanonicalFollowUp;
@@ -517,6 +538,7 @@ export class ConversationStore {
   constructor(storageRoot: string, options: ConversationStoreOptions = {}) {
     this.#storageRoot = storageRoot;
     this.directory = join(storageRoot, CONVERSATIONS_DIRECTORY);
+    this.#accountNames = options.accountNames ?? localAccountNames();
     this.#checkpoint = options.checkpoint ?? (() => undefined);
     this.#clock = options.clock ?? (() => new Date());
     this.#followUp = options.followUp ?? NO_CANONICAL_FOLLOW_UP;
@@ -839,6 +861,10 @@ export class ConversationStore {
       key.bytes,
       config.redactTerms,
     );
+    const masking: ConversationRedactionOptions = {
+      accountNames: this.#accountNames,
+      redactTerms: config.redactTerms,
+    };
     const skipped = {
       duplicate: 0,
       excluded_project: 0,
@@ -855,11 +881,8 @@ export class ConversationStore {
       if (stored === undefined) {
         stored = {
           hmacs: key.pathPrefixHmacs(rawPath),
-          masked: maskToFixpoint(
-            rawPath,
-            Number.POSITIVE_INFINITY,
-            config.redactTerms,
-          ).text,
+          masked: maskToFixpoint(rawPath, Number.POSITIVE_INFINITY, masking)
+            .text,
         };
         projectPaths.set(rawPath, stored);
       }
@@ -917,7 +940,7 @@ export class ConversationStore {
       const text = maskToFixpoint(
         draft.text,
         MAX_UTTERANCE_TEXT_CHARACTERS,
-        config.redactTerms,
+        masking,
       );
       const textDigest = sha256Text(text.text);
       const utteranceId = key.utteranceId({
@@ -934,6 +957,7 @@ export class ConversationStore {
       const record = buildUtteranceRecord(
         draft,
         config,
+        masking,
         maskingVersion,
         { ...text, digest: textDigest, utteranceId },
         projectPath(draft.project.raw_path),
@@ -1177,6 +1201,53 @@ export class ConversationStore {
       filters: (await this.readPurgeFilters()).length,
       resumed_from: resumed?.stage ?? null,
     };
+  }
+
+  /**
+   * Counts what `purge(criteria)` would remove, writing nothing. Refuses
+   * what `purge` refuses (a pending reset-key, a path criterion without a
+   * usable key), so the confirmation is not shown for a purge that fails.
+   */
+  async previewPurge(criteria: PurgeCriteria | null): Promise<PurgePreview> {
+    await this.assertNoResetPending();
+    if (!(await this.#directoryExists()))
+      return { tombstones: 0, utterances: 0 };
+    const filter = criteria === null ? null : this.#purgeFilter(criteria);
+    const progress = await this.#readJsonFile(
+      FILES.purgeProgress,
+      PurgeProgressSchema,
+    );
+    const pendingFilter =
+      progress?.stage === "filter_saved" ? progress.filter : null;
+    if (
+      filter?.project_path_prefix !== undefined ||
+      pendingFilter?.project_path_prefix !== undefined
+    ) {
+      await this.#assertPathMatchable();
+    }
+    const state = await this.#readPurgeState();
+    const { ids } = await this.#matchRecords({
+      copies: state.copies,
+      filters: [
+        ...state.filters,
+        ...(pendingFilter === null ? [] : [pendingFilter]),
+        ...(filter === null ? [] : [filter]),
+      ],
+      ...(progress === null || progress.stage === "filter_saved"
+        ? {}
+        : { ids: progress.utterance_ids }),
+    });
+    const matched = new Set(ids);
+    const preview = { tombstones: 0, utterances: 0 };
+    await this.#forEachLine(FILES.utterances, (line) => {
+      const record = peekDataRecord(line);
+      if (record.type === "superseded" || !matched.has(record.utterance_id)) {
+        return;
+      }
+      if (record.type === "utterance") preview.utterances += 1;
+      else preview.tombstones += 1;
+    });
+    return preview;
   }
 
   /**
@@ -2095,6 +2166,7 @@ function withUsablePath(draft: UtteranceDraft): UtteranceDraft {
 function buildUtteranceRecord(
   draft: UtteranceDraft,
   config: ConversationDistillationConfig,
+  masking: ConversationRedactionOptions,
   maskingVersion: string,
   text: {
     readonly digest: string;
@@ -2105,7 +2177,7 @@ function buildUtteranceRecord(
   path: StoredProjectPath | null,
 ): UtteranceRecord | null {
   const mask = (value: string, limit: number) =>
-    maskToFixpoint(value, limit, config.redactTerms);
+    maskToFixpoint(value, limit, masking);
   const withContext =
     config.assistantContext.enabled &&
     draft.source_origin === "transcript" &&
@@ -2159,12 +2231,12 @@ function buildUtteranceRecord(
 export function maskToFixpoint(
   value: string,
   limit: number,
-  redactTerms: readonly string[],
+  masking: ConversationRedactionOptions,
 ): {
   readonly redactions: readonly ConversationRedactionCount[];
   readonly text: string;
 } {
-  let masked = redactConversationText(value, { redactTerms });
+  let masked = redactConversationText(value, masking);
   let redactions: readonly ConversationRedactionCount[] = masked.redactions;
   let text = truncateMaskedText(masked.text, limit);
   for (let round = 0; text !== masked.text; round += 1) {
@@ -2172,11 +2244,23 @@ export function maskToFixpoint(
     // not settling is a masking bug, not a bad draft.
     /* c8 ignore next */
     if (round === 4) throw new Error("conversation masking did not settle");
-    masked = redactConversationText(text, { redactTerms });
+    masked = redactConversationText(text, masking);
     redactions = mergeRedactionCounts(redactions, masked.redactions);
     text = truncateMaskedText(masked.text, limit);
   }
   return { redactions, text };
+}
+
+/**
+ * The OS user running the process: the account whose logs are read. None
+ * when the platform cannot tell (no passwd entry for the uid).
+ */
+export function localAccountNames(): readonly string[] {
+  try {
+    return [userInfo().username];
+  } catch {
+    return [];
+  }
 }
 
 function sha256Text(value: string): string {
@@ -2186,10 +2270,10 @@ function sha256Text(value: string): string {
 /** The `text_digest` an utterance with this raw text is stored under. */
 export function storedTextDigest(
   text: string,
-  redactTerms: readonly string[],
+  masking: ConversationRedactionOptions,
 ): string {
   return sha256Text(
-    maskToFixpoint(text, MAX_UTTERANCE_TEXT_CHARACTERS, redactTerms).text,
+    maskToFixpoint(text, MAX_UTTERANCE_TEXT_CHARACTERS, masking).text,
   );
 }
 

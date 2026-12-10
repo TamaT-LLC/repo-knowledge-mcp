@@ -662,6 +662,9 @@ symlink は拒否します。group や others に何らかの権限（読み・�
 | `conversations reset-key [--restart]` | HMAC 鍵を作り直し、保存済みの発言、episode、checkpoint、route cache を破棄する |
 
 `purge` の条件は一度に一つだけ指定します。
+`--yes` を付けずに実行すると、削除の前に条件と、その時点で一致する発言と期限切れ tombstone の件数を表示して確認します。
+件数には、保存済みの削除条件と中断した purge に一致するものも含みます。
+件数は確認の前に数えるため、確認の間に取り込みが入ると実際の削除件数と変わることがあります。実際に削除した件数は結果の JSON の `removed_utterances` と `removed_tombstones` で確認してください。
 削除条件は `purge-filters.json` に保存され、以後の取り込みでも同じ条件の発言は保存されません。
 `reset-key` も削除条件を保持するので、次回の取り込みで source を読み直しても削除済みの発言は戻りません。
 `reset-key` の後に戻るのは、元のログがまだ残っている発言だけです。ログが消えた期間の発言は戻りません。
@@ -751,12 +754,15 @@ MCP client から取り込む場合は `serve --allow-conversation-ingest` で�
 マスクは既知の形の秘密情報とユーザー名を含むパスを対象にしており、次のものは残ることがあります。
 残したくない語は `redactTerms` に登録してください。
 
+- `password:` のようにキー名で行が終わり、値だけを次の行に書いたもの（`password:\n  hunter2` の `hunter2`）。YAML の入れ子のキーを壊さないよう、値は区切りと同じ行にあるものだけを対象にしているためです
 - `password`、`token`、`secret`、`pwd`、`api_key`、`private_key` などを含まないキー名への代入（`pin=1234` など）と、これらの語の直後に `_` や `-` を挟まず文字が続くキー名への代入。`password`、`passwd`、`secret`、`token`、`api_key` の場合は 16 文字未満の値だけが残り（`tokens=abc`、`passwordHash=x`、`secretKey=abc`）、`pwd`、`passphrase`、`private_key` の場合は、英字と数字を両方含む 32 文字以上の値（別の規則で置換されます）を除いて残ります（`pwdHash=…`、`privateKeyId=…`）
 - `-u user:pass` と MySQL の `-p<pass>` 以外の形でコマンド引数に書いた認証情報
 - 既知の接頭辞（`glpat-`、`hf_`、`sk_live_` など）がなく、区切り文字で 32 文字未満に分かれるトークン。接頭辞があっても数字を含まないもの
 - `Authorization` header の外にある `Bearer` の後の、8 文字未満の値や英字だけの値
 - `/Users`、`/home`、`/usr/home`、`/var/home`、`/mnt/<drive>/Users`、`/Volumes/<disk>/Users`、`C:\Users` など、既知の置き場所以外にあるホームディレクトリのパス
-- 符号化ディレクトリ名で、アカウント名に `-` や `.` を含む場合の後半（`-Users-john-doe-repo` は `-Users-[REDACTED]-doe-repo` になります）。符号化した後は名前とパスの境目を区別できないためです
+- 符号化ディレクトリ名で、アカウント名に `-` や `.` を含む場合の後半（`-Users-john-doe-repo` は `-Users-[REDACTED]-doe-repo` になります）。符号化した後は名前とパスの境目を区別できないためです。
+  ただし、取り込みを実行している OS のユーザー名と、同じ発言（または同じ文脈）にある `/Users/<name>` や `/home/<name>` の `<name>` は、符号化した形（英数字以外を `-` にしたもの）を名前全体として置換します（`-Users-[REDACTED]-repo`）。
+  ほかのユーザーの名前を確実に消したい場合は、`redactTerms` に符号化した形（`john-doe`）でも登録してください
 - 第三者の氏名や社名（自動の氏名検出は行いません）
 
 ## storage と直接編集

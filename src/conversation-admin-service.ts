@@ -8,6 +8,7 @@ import {
   ConversationStore,
   type ConversationStatus,
   type ConversationStoreOptions,
+  type PurgePreview,
   type PurgeResult,
   type ResetKeyResult,
 } from "./conversation-store.js";
@@ -54,6 +55,8 @@ interface ConversationStatusConfig {
 export interface ConversationAdminOperations {
   /** `null` finishes an interrupted purge without adding a condition. */
   purge(criteria: PurgeCriteria | null): Promise<PurgeResult>;
+  /** Counts for the purge confirmation; writes nothing. */
+  previewPurge(criteria: PurgeCriteria | null): Promise<PurgePreview>;
   resetKey(options: { readonly restart: boolean }): Promise<ResetKeyResult>;
   status(): Promise<ConversationStatusReport>;
 }
@@ -184,6 +187,10 @@ export class ConversationAdminService implements ConversationAdminOperations {
 
   purge(criteria: PurgeCriteria | null): Promise<PurgeResult> {
     return this.#store.purge(criteria);
+  }
+
+  previewPurge(criteria: PurgeCriteria | null): Promise<PurgePreview> {
+    return this.#store.previewPurge(criteria);
   }
 
   resetKey(options: { readonly restart: boolean }): Promise<ResetKeyResult> {

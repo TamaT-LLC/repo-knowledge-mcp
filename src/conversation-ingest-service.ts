@@ -44,6 +44,7 @@ import type {
   ConversationDataRecord,
   ConversationSource,
 } from "./conversation-records.js";
+import type { ConversationRedactionOptions } from "./conversation-redaction.js";
 import { claudeCodeSourceAdapter } from "./conversation-source-claude-code.js";
 import { codexSourceAdapter } from "./conversation-source-codex.js";
 import {
@@ -57,6 +58,7 @@ import {
 } from "./conversation-source.js";
 import {
   ConversationStore,
+  localAccountNames,
   maskToFixpoint,
   projectHmacKey,
   storedTextDigest,
@@ -122,6 +124,11 @@ export type ConversationIngestResult =
   | { readonly state: "reset_pending" };
 
 export interface ConversationIngestServiceOptions {
+  /**
+   * Local account names masked whole in Claude Code directory names.
+   * Defaults to the OS user running the process.
+   */
+  readonly accountNames?: readonly string[];
   /** Defaults to Claude Code and Codex; tests substitute spies. */
   readonly adapters?: readonly ConversationSourceAdapter[];
   readonly clock?: () => Date;
@@ -146,12 +153,14 @@ export interface ConversationIngestServiceOptions {
  */
 export class ConversationIngestService {
   readonly #options: ConversationIngestServiceOptions;
+  readonly #accountNames: readonly string[];
   readonly #adapters: readonly ConversationSourceAdapter[];
   readonly #clock: () => Date;
   readonly #now: () => number;
 
   constructor(options: ConversationIngestServiceOptions) {
     this.#options = options;
+    this.#accountNames = options.accountNames ?? localAccountNames();
     this.#adapters = options.adapters ?? [
       claudeCodeSourceAdapter,
       codexSourceAdapter,
@@ -168,6 +177,7 @@ export class ConversationIngestService {
     const enabled = await this.#enabledConfig(!dryRun);
     if ("state" in enabled) return enabled;
     const store = new ConversationStore(this.#options.storageRoot, {
+      accountNames: this.#accountNames,
       clock: this.#clock,
     });
     const run = (session: ConversationIngestSession) =>
@@ -199,6 +209,7 @@ export class ConversationIngestService {
     const enabled = await this.#enabledConfig(!dryRun);
     if ("state" in enabled) return enabled;
     const store = new ConversationStore(this.#options.storageRoot, {
+      accountNames: this.#accountNames,
       clock: this.#clock,
     });
     try {
@@ -302,12 +313,17 @@ export class ConversationIngestService {
       config,
       options,
     );
+    const masking: ConversationRedactionOptions = {
+      accountNames: this.#accountNames,
+      redactTerms: config.redactTerms,
+    };
     const reader = new IngestReader({
       checkpoints,
       config,
-      detector: createConversationDetector(config),
+      detector: createConversationDetector(config, masking),
       environment: new EnvironmentCache(this.#options.tmpDirectory ?? tmpdir()),
       key,
+      masking,
       now: this.#now,
       options,
     });
@@ -516,6 +532,7 @@ class IngestReader {
   readonly #detector: ConversationDetector;
   readonly #environment: EnvironmentCache;
   readonly #key: ConversationKey;
+  readonly #masking: ConversationRedactionOptions;
   readonly #messageKeys: Set<string>;
   readonly #projectKeys = new Map<string, string | null>();
   readonly #now: () => number;
@@ -532,6 +549,7 @@ class IngestReader {
     readonly detector: ConversationDetector;
     readonly environment: EnvironmentCache;
     readonly key: ConversationKey;
+    readonly masking: ConversationRedactionOptions;
     readonly now: () => number;
     readonly options: RunOptions;
   }) {
@@ -540,6 +558,7 @@ class IngestReader {
     this.#detector = input.detector;
     this.#environment = input.environment;
     this.#key = input.key;
+    this.#masking = input.masking;
     this.#messageKeys = new Set(this.#checkpoints.message_keys);
     this.#now = input.now;
     this.#options = input.options;
@@ -751,7 +770,7 @@ class IngestReader {
     this.#candidates.push({
       accepted: normalized,
       cwd,
-      digest: storedTextDigest(normalized.text, this.#config.redactTerms),
+      digest: storedTextDigest(normalized.text, this.#masking),
       message_key:
         event.message_id === null
           ? null
@@ -1020,7 +1039,7 @@ class IngestReader {
           : maskToFixpoint(
               context,
               config.assistantContext.maxCharacters,
-              config.redactTerms,
+              this.#masking,
             ).text;
     }
     next.message_keys = [...this.#messageKeys].sort();

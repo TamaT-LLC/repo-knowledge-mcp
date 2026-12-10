@@ -6,6 +6,7 @@ import type { ConversationSource } from "./conversation-records.js";
 import type { UtteranceFields } from "./conversation-source.js";
 import {
   redactConversationText,
+  type ConversationRedactionOptions,
   truncateMaskedText,
 } from "./conversation-redaction.js";
 import { computeByteSha256 } from "./knowledge-document.js";
@@ -314,6 +315,8 @@ export interface ConversationDetector {
 
 export function createConversationDetector(
   config: ConversationDistillationConfig,
+  /** Masking for pastes; the store's own (account names included). */
+  masking: ConversationRedactionOptions = { redactTerms: config.redactTerms },
 ): ConversationDetector {
   const templates = [...BUILTIN_TEMPLATES, ...config.automationPatterns].map(
     (pattern) => new RegExp(pattern, "u"),
@@ -331,7 +334,7 @@ export function createConversationDetector(
   // A paste is masked whole before it is cut, so a cut never leaves part
   // of a secret or a dictionary term that masking would no longer find.
   const mask = (text: string): string =>
-    redactConversationText(text, { redactTerms: config.redactTerms }).text;
+    redactConversationText(text, masking).text;
   return {
     normalize(candidate, environment) {
       const excluded = excludedByFields(candidate);
