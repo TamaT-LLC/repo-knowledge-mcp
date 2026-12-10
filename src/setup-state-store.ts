@@ -11,6 +11,7 @@ import {
 } from "./domain-schemas.js";
 import { createDomainId } from "./ids.js";
 import { withPosixFileLock } from "./posix-file-lock.js";
+import { fsyncDirectory } from "./durable-fs.js";
 
 export const SetupPhaseSchema = z.enum([
   "configured",
@@ -119,7 +120,7 @@ export class SetupStateStore {
           }
           await rename(temporaryPath, this.path);
           await chmod(this.path, 0o600);
-          await syncDirectory(dirname(this.path));
+          await fsyncDirectory(dirname(this.path));
         } catch (error) {
           if (error instanceof SetupStateStoreError) throw error;
           throw ioError(this.path, error);
@@ -151,15 +152,6 @@ async function assertRegularFile(path: string): Promise<void> {
       path,
       "setup state must be a regular file, not a symlink",
     );
-  }
-}
-
-async function syncDirectory(path: string): Promise<void> {
-  const handle = await open(path, "r");
-  try {
-    await handle.sync();
-  } finally {
-    await handle.close();
   }
 }
 
