@@ -1,3 +1,4 @@
+import { createDefaultConversationIngestService } from "./conversation-ingest-runtime.js";
 import { GlobalStore } from "./global-store.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +21,7 @@ import {
 
 export interface StdioEntrySelection {
   readonly allowAlwaysReturnChanges?: boolean;
+  readonly allowConversationIngest?: boolean;
   readonly startupRepo?: string;
   readonly startupWorkspace?: string;
 }
@@ -55,8 +57,16 @@ export async function serveDefaultRepoKnowledgeStdio(
     resolverOptions,
   );
 
+  const { allowConversationIngest, ...serverSelection } = selection;
   return serveRepoKnowledgeStdio({
-    ...selection,
+    ...serverSelection,
+    ...(allowConversationIngest
+      ? {
+          conversationIngest: createDefaultConversationIngestService(
+            storage.rootPath,
+          ),
+        }
+      : {}),
     mutationServiceResolver: options.mutationServiceResolver ?? {
       async resolve() {
         throw new MutationRuntimeUnavailableError();
@@ -90,11 +100,12 @@ class MutationRuntimeUnavailableError extends Error {
   }
 }
 
-/** Parses startup selectors and the always-return change flag supported by the dedicated stdio entry. */
+/** Parses startup selectors and the opt-in tool flags supported by the dedicated stdio entry. */
 export function parseStdioEntryArguments(
   argv: readonly string[],
 ): StdioEntrySelection {
   let allowAlwaysReturnChanges = false;
+  let allowConversationIngest = false;
   let startupRepo: string | undefined;
   let startupWorkspace: string | undefined;
 
@@ -104,6 +115,12 @@ export function parseStdioEntryArguments(
       if (allowAlwaysReturnChanges)
         throw new TypeError("duplicate --allow-always-return-changes");
       allowAlwaysReturnChanges = true;
+      continue;
+    }
+    if (token === "--allow-conversation-ingest") {
+      if (allowConversationIngest)
+        throw new TypeError("duplicate --allow-conversation-ingest");
+      allowConversationIngest = true;
       continue;
     }
     const equal = token.indexOf("=");
@@ -132,6 +149,7 @@ export function parseStdioEntryArguments(
   }
   return {
     ...(allowAlwaysReturnChanges ? { allowAlwaysReturnChanges } : {}),
+    ...(allowConversationIngest ? { allowConversationIngest } : {}),
     ...(startupRepo === undefined ? {} : { startupRepo }),
     ...(startupWorkspace === undefined ? {} : { startupWorkspace }),
   };

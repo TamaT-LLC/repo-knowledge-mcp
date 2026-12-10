@@ -42,7 +42,7 @@ const PathPrefixHmacsSchema = z
     "must be sorted and unique",
   );
 
-const ConversationProjectKindSchema = z.enum([
+export const ConversationProjectKindSchema = z.enum([
   "repository",
   "unregistered",
   "no_repository",

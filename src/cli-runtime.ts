@@ -16,7 +16,12 @@ import {
 } from "./cli.js";
 import { CanonicalCliRepositoryOperationsResolver } from "./cli-maintenance-service.js";
 import { initializeStorage, updateRepoKnowledgeConfig } from "./config.js";
+import {
+  enableConversationSources,
+  loadConversationDistillationConfig,
+} from "./conversation-config.js";
 import { ConversationAdminService } from "./conversation-admin-service.js";
+import { createDefaultConversationIngestService } from "./conversation-ingest-runtime.js";
 import { loadDistillationPrompt } from "./distillation-prompt.js";
 import { reduceDomainRecords } from "./domain-projection.js";
 import type { RepoKnowledgeConfig } from "./domain-schemas.js";
@@ -137,6 +142,13 @@ export async function createDefaultCliRuntime(
         ...(request.allowAlwaysReturnChanges
           ? { allowAlwaysReturnChanges: true }
           : {}),
+        ...(request.allowConversationIngest
+          ? {
+              conversationIngest: createDefaultConversationIngestService(
+                storage.rootPath,
+              ),
+            }
+          : {}),
         mutationServiceResolver,
         readServiceResolver,
         ...(request.startupRepo === undefined
@@ -171,7 +183,11 @@ export async function runDefaultRepoKnowledgeCli(
   return runRepoKnowledgeCli({
     globalStore: new GlobalStore(storageRoot),
     argv: options.argv ?? process.argv.slice(2),
-    conversations: new ConversationAdminService(storageRoot),
+    conversations: new ConversationAdminService(storageRoot, {
+      repositories: () =>
+        new RepositoryRegistry(storageRoot).listRepositories(),
+    }),
+    conversationIngest: createDefaultConversationIngestService(storageRoot),
     doctor: new RepoKnowledgeDoctor({
       ghRunner,
       storageRoot,
@@ -370,6 +386,19 @@ function createGuidedSetupService(
     });
   const dependencies: GuidedSetupDependencies = {
     ...(options.clock === undefined ? {} : { clock: options.clock }),
+    conversationSources: {
+      async configured() {
+        return (
+          await loadConversationDistillationConfig(options.storageRoot, {
+            tightenPermissions: false,
+          })
+        ).present;
+      },
+      enable: (selection) =>
+        enableConversationSources(options.storageRoot, selection, {
+          createOnly: true,
+        }),
+    },
     initializeStorage: () => initializeStorage(options.storageRoot),
     async prepareRepository(repository) {
       const current = await runtime();

@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 import {
   IsoDateTimeSchema,
   KnowledgeCategorySchema,
@@ -101,6 +103,8 @@ function parseNamedCommand(
       return parseAddActive(args);
     case "conversations":
       return parseConversations(args);
+    case "ingest-conversations":
+      return parseIngestConversations(args);
     default:
       throw usage(`unknown command ${name}`);
   }
@@ -161,7 +165,7 @@ function parseSetup(args: readonly string[]): ParsedCliCommand {
 function parseServe(args: readonly string[]): ParsedCliCommand {
   const parsed = parseOptions(args, {
     ...REPOSITORY_OPTION_DEFINITION,
-    booleans: ["allow-always-return-changes"],
+    booleans: ["allow-always-return-changes", "allow-conversation-ingest"],
   });
   assertPositionalCount(parsed, 0, 0, "serve");
   return {
@@ -170,17 +174,24 @@ function parseServe(args: readonly string[]): ParsedCliCommand {
     ...(parsed.booleans.has("allow-always-return-changes")
       ? { allowAlwaysReturnChanges: true }
       : {}),
+    ...(parsed.booleans.has("allow-conversation-ingest")
+      ? { allowConversationIngest: true }
+      : {}),
   };
 }
 
 function parseSync(args: readonly string[]): ParsedCliCommand {
   const parsed = parseOptions(args, {
+    booleans: ["ingest-conversations"],
     values: ["repo", "workspace", "since", "max-prs"],
   });
   assertPositionalCount(parsed, 0, 1, "sync");
   const since = parsed.values.get("since");
   const maxPrs = parsed.values.get("max-prs");
   return {
+    ...(parsed.booleans.has("ingest-conversations")
+      ? { ingestConversations: true as const }
+      : {}),
     kind: "sync",
     ...(maxPrs === undefined
       ? {}
@@ -212,7 +223,10 @@ function parseSchedule(args: readonly string[]): ParsedCliCommand {
     case "install":
     case "print": {
       const parsed = parseOptions(rest, {
-        booleans: action === "install" ? ["dry-run"] : [],
+        booleans: [
+          "ingest-conversations",
+          ...(action === "install" ? ["dry-run"] : []),
+        ],
         values: [
           "repo",
           "interval",
@@ -230,6 +244,9 @@ function parseSchedule(args: readonly string[]): ParsedCliCommand {
         action,
         ...(parsed.booleans.has("dry-run") ? { dryRun: true as const } : {}),
         ...(format === undefined ? {} : { format }),
+        ...(parsed.booleans.has("ingest-conversations")
+          ? { ingestConversations: true as const }
+          : {}),
         intervalMinutes:
           interval === undefined
             ? DEFAULT_SYNC_SCHEDULE_INTERVAL_MINUTES
@@ -634,6 +651,37 @@ function parseConversations(args: readonly string[]): ParsedCliCommand {
     default:
       throw usage("conversations requires one of status, purge, or reset-key");
   }
+}
+
+const IngestSourceSchema = z.union([
+  ConversationSourceSchema,
+  z.literal("all"),
+]);
+
+function parseIngestConversations(args: readonly string[]): ParsedCliCommand {
+  // Output is always JSON; --json is accepted for symmetry with setup.
+  const parsed = parseOptions(args, {
+    booleans: ["dry-run", "json"],
+    values: ["source", "since"],
+  });
+  assertPositionalCount(parsed, 0, 0, "ingest-conversations");
+  const source = parsed.values.get("source");
+  const since = parsed.values.get("since");
+  const selection =
+    source === undefined ? undefined : IngestSourceSchema.safeParse(source);
+  if (selection?.success === false) {
+    throw usage("source must be claude-code, codex, or all");
+  }
+  return {
+    kind: "ingest-conversations",
+    request: {
+      ...(parsed.booleans.has("dry-run") ? { dryRun: true } : {}),
+      ...(selection === undefined ? {} : { source: selection.data }),
+      ...(since === undefined
+        ? {}
+        : { since: parseSchema(IsoDateTimeSchema, since, "since") }),
+    },
+  };
 }
 
 function parsePurgeCriteria(

@@ -1759,9 +1759,12 @@ describe("reset-key", () => {
       "checkpoints.json",
       "route-cache.json",
     ]) {
-      await writeFile(join(root, "conversations", file), "{}\n", {
-        mode: 0o600,
-      });
+      // checkpoints.json and route-cache.json in their PR3 format.
+      await writeFile(
+        join(root, "conversations", file),
+        file.endsWith(".json") ? '{"schema_version":1}\n' : "{}\n",
+        { mode: 0o600 },
+      );
     }
     return (await store().readKey())!.keyId;
   }
@@ -2205,6 +2208,12 @@ describe("status", () => {
         total: 0,
       },
       warnings: [],
+      ingest: expect.objectContaining({ last_run_at: null }),
+      projects: {
+        guidance: [],
+        unregistered: [],
+        unresolved: { path_prefixes: [], utterances: 0 },
+      },
     });
     expect(await readdir(root)).toEqual([]);
   });
@@ -2239,5 +2248,32 @@ describe("status", () => {
     for (const hidden of ["private words", "secret-session", "Users", "repo"]) {
       expect(serialized).not.toContain(hidden);
     }
+  });
+
+  it("reads the default retention instant once the lock is held", async () => {
+    let now = new Date("2026-12-01T00:00:00.000Z");
+    const waiting = new ConversationStore(root, { clock: () => now });
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered = () => {};
+    const locked = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const holder = store().withIngestLock(async () => {
+      entered();
+      await held;
+    });
+    await locked;
+    // Within 30 days when the save is asked for, past them once it runs.
+    const saving = waiting.saveUtterances(
+      [draft({ timestamp: "2026-11-01T12:00:00.000Z" })],
+      config({ retentionDays: 30 }),
+    );
+    now = new Date("2026-12-02T00:00:00.000Z");
+    release();
+    await holder;
+    expect((await saving).outcomes).toEqual([{ skipped: "expired" }]);
   });
 });

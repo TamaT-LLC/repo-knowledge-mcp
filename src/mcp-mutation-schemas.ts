@@ -557,3 +557,42 @@ export const MUTATION_TOOL_ANNOTATIONS = Object.freeze({
     readOnlyHint: false,
   }),
 }) satisfies Readonly<Record<string, ToolAnnotations>>;
+
+/**
+ * `ingest_conversations` (M4-FR-023). The input is `dry_run` only: no
+ * source, path, or period can be named, so the tool reads only what the
+ * user enabled in the conversation config.
+ */
+export const IngestConversationsInputSchema = z.strictObject({
+  dry_run: z.boolean().optional(),
+});
+
+const CountSchema = z.number().int().nonnegative();
+
+/** Counts only: never text, context, paths, or project or repository names. */
+export const IngestConversationsOutputSchema = z.strictObject({
+  state: z.enum(["completed", "rate_limited", "disabled", "reset_pending"]),
+  retry_after: z.iso.datetime({ offset: true }).optional(),
+  counts: z
+    .strictObject({
+      files_read: CountSchema,
+      lines_read: CountSchema,
+      stored: CountSchema,
+      excluded_by_reason: z.record(z.string(), CountSchema),
+      by_source: z.strictObject({
+        "claude-code": CountSchema,
+        codex: CountSchema,
+      }),
+    })
+    .optional(),
+  missing_settings: z.array(z.string()).optional(),
+  truncated: z.boolean().optional(),
+  dry_run: z.boolean().optional(),
+});
+
+export const INGEST_CONVERSATIONS_ANNOTATIONS = Object.freeze({
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+  readOnlyHint: false,
+});
