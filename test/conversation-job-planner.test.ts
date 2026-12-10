@@ -684,6 +684,35 @@ describe("redistillation (design: 再蒸留の条件)", () => {
     ).toBe("create");
   });
 
+  it("does not count an input of the last job as new when its neighbor expires", () => {
+    // P sits 5 minutes from session-0, so the done job left it out of its
+    // session_keys; when session-0 expires, P is counted but is no news.
+    const pseudo = utterance({
+      session_id: "pseudo-p",
+      session_kind: "pseudo",
+      timestamp: at(5),
+    });
+    const all = [...sessions(3), pseudo];
+    const input = created(plan(all));
+    const done = job("done", {
+      ...input,
+      member_utterance_ids: [...input.member_utterance_ids],
+      project_keys: [...input.project_keys],
+      session_keys: [...input.session_keys],
+    });
+    expect(done.session_keys).toHaveLength(3);
+
+    expect(plan(all.slice(1), { jobs: [done] })).toMatchObject({
+      action: "hold",
+      reason: "up_to_date",
+    });
+    expect(
+      plan([...all.slice(1), utterance({ session_id: "session-9" })], {
+        jobs: [done],
+      }),
+    ).toMatchObject({ action: "create", reason: "new_evidence" });
+  });
+
   it("creates the next job in the global store when another project joins", () => {
     const members = [
       ...base,

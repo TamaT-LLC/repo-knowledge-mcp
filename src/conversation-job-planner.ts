@@ -477,12 +477,22 @@ export function planCluster(
     (job) => job.state === "done" || isModelSkip(job) || retriesExhausted(job),
   );
   const last = baseline.at(-1);
-  if (
-    last !== undefined &&
-    (sessionKeys.some((value) => !last.session_keys.includes(value)) ||
-      projectKeys.some((value) => !last.project_keys.includes(value)))
-  ) {
-    return create("new_evidence");
+  if (last !== undefined) {
+    // Only utterances the last job did not have are news: one of its
+    // inputs can enter the count later, as a pseudo-session copy does when
+    // the real utterance next to it expires, without being new evidence.
+    const inputs = new Set(last.member_utterance_ids);
+    const sessions = new Set(last.session_keys);
+    const projects = new Set(last.project_keys);
+    if (
+      counted.some(
+        (member) =>
+          !inputs.has(member.record.utterance_id) &&
+          (!sessions.has(member.session) || !projects.has(member.project)),
+      )
+    ) {
+      return create("new_evidence");
+    }
   }
 
   const latest = jobs.at(-1)!;
