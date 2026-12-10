@@ -63,6 +63,19 @@ describe("withMcpServer", () => {
     );
   });
 
+  it("fails when the server command cannot be started", async () => {
+    await expect(
+      withMcpServer(
+        {
+          command: "repo-knowledge-no-such-command",
+          cwd: process.cwd(),
+          env: process.env,
+        },
+        async () => undefined,
+      ),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("kills a server that keeps running after stdin closes", async () => {
     await expect(
       run(server("", "setInterval(() => {}, 1_000)")),

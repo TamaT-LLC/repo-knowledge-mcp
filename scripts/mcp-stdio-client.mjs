@@ -53,12 +53,18 @@ class StrictStdioTransport {
   #invalid;
   #killed = false;
 
+  #spawn;
+
   constructor(command, args, cwd, env) {
-    this.#child = spawn(command, args, { cwd, env, stdio: "pipe" });
+    this.#spawn = { args, command, options: { cwd, env, stdio: "pipe" } };
   }
 
   async start() {
-    const child = this.#child;
+    // Spawned here, not in the constructor: Node emits 'spawn' and 'error' on
+    // the next tick, so the listeners below must be attached in the same tick.
+    const { args, command, options } = this.#spawn;
+    const child = spawn(command, args, options);
+    this.#child = child;
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk) => {
@@ -86,6 +92,8 @@ class StrictStdioTransport {
 
   async close() {
     const child = this.#child;
+    // Never started, or the spawn itself failed: there is no exit to check.
+    if (child === undefined || child.pid === undefined) return;
     if (child.exitCode === null && child.signalCode === null) {
       child.stdin.end();
       const timer = setTimeout(() => {

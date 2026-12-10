@@ -194,9 +194,9 @@ jobs:
           registry-url: https://registry.npmjs.org
       - name: Install release npm version
         run: npm install --global "npm@${RELEASE_NPM_VERSION}"
-      # npm 12 runs no dependency install script unless allowScripts allows it.
+      # The smoke only loads the pure-JS MCP client, so no install script runs.
       - name: Install the smoke client
-        run: npm ci
+        run: npm ci --ignore-scripts
       - name: Smoke exact version from npm registry
         run: >-
           node scripts/registry-smoke.mjs
