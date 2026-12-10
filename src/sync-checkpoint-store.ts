@@ -1,4 +1,4 @@
-import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import { z } from "zod";
@@ -6,6 +6,7 @@ import { z } from "zod";
 import { canonicalizeJson } from "./canonical.js";
 import { IsoDateTimeSchema } from "./domain-schemas.js";
 import { SyncCursorSchema } from "./sync-cursor.js";
+import { fsyncDirectory, writeDurable } from "./durable-fs.js";
 
 export const SYNC_CHECKPOINT_SCHEMA_VERSION = 1;
 export const SYNC_CHECKPOINT_DIRECTORY = "sync";
@@ -102,39 +103,10 @@ export class SyncCheckpointStore {
     const bytes = Buffer.from(`${canonicalizeJson(parsed)}\n`, "utf8");
     const temporaryPath = `${this.checkpointPath}.tmp`;
     await unlinkIfPresent(temporaryPath);
-    await writeDurable(temporaryPath, bytes);
+    await writeDurable(temporaryPath, bytes, "wx");
     await rename(temporaryPath, this.checkpointPath);
     await fsyncDirectory(this.directoryPath);
     return parsed;
-  }
-}
-
-async function writeDurable(path: string, bytes: Uint8Array): Promise<void> {
-  const handle = await open(path, "wx", 0o600);
-  try {
-    let offset = 0;
-    while (offset < bytes.byteLength) {
-      const { bytesWritten } = await handle.write(
-        bytes,
-        offset,
-        bytes.byteLength - offset,
-        null,
-      );
-      if (bytesWritten <= 0) throw new Error("write() made no progress");
-      offset += bytesWritten;
-    }
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-}
-
-async function fsyncDirectory(path: string): Promise<void> {
-  const handle = await open(path, "r");
-  try {
-    await handle.sync();
-  } finally {
-    await handle.close();
   }
 }
 

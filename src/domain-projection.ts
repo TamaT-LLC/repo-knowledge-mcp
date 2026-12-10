@@ -296,11 +296,11 @@ export function projectKnowledgeDocuments(
   documents: readonly KnowledgeDocument[],
   domain: ReducedDomainProjection,
 ): readonly ProjectedKnowledge[] {
-  const evidenceByKnowledge = groupBy(
+  const evidenceByKnowledge = Map.groupBy(
     domain.evidence,
     (item) => item.knowledge_id,
   );
-  const outcomesByKnowledge = groupBy(
+  const outcomesByKnowledge = Map.groupBy(
     domain.outcomes,
     (item) => item.knowledge_id,
   );
@@ -408,17 +408,4 @@ function sortedValues<T>(source: ReadonlyMap<string, Sequenced<T>>): T[] {
   return [...source.entries()]
     .sort(([left], [right]) => compareCodeUnits(left, right))
     .map(([, entry]) => entry.value);
-}
-
-function groupBy<T>(
-  values: readonly T[],
-  key: (value: T) => string,
-): Map<string, T[]> {
-  const result = new Map<string, T[]>();
-  for (const value of values) {
-    const group = result.get(key(value));
-    if (group === undefined) result.set(key(value), [value]);
-    else group.push(value);
-  }
-  return result;
 }
