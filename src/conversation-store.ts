@@ -1,17 +1,26 @@
 import { randomUUID } from "node:crypto";
-import { userInfo } from "node:os";
 import { open, readdir, rename, unlink } from "node:fs/promises";
+import { userInfo } from "node:os";
 import { basename, join } from "node:path";
 
 import { z } from "zod";
 
 import { canonicalizeJson, compareCodeUnits } from "./canonical.js";
+import { ensurePrivateDirectory, resolveStorageRoot } from "./config.js";
 import {
-  EpisodesFileRecordSchema,
+  CheckpointsFileSchema,
+  emptyCheckpoints,
+  filesWithUnknownFormat,
+  type IngestStatus,
+  type ProjectStatus,
+  ProjectTally,
+  summarizeIngest,
+} from "./conversation-checkpoint-store.js";
+import {
   type EpisodeRecord,
   type EpisodesFileRecord,
+  EpisodesFileRecordSchema,
 } from "./conversation-clustering.js";
-import { ensurePrivateDirectory, resolveStorageRoot } from "./config.js";
 import type { ConversationDistillationConfig } from "./conversation-config.js";
 import {
   ConversationKey,
@@ -25,42 +34,33 @@ import {
   projectPathMatchKey,
 } from "./conversation-paths.js";
 import {
-  CheckpointsFileSchema,
-  ProjectTally,
-  emptyCheckpoints,
-  filesWithUnknownFormat,
-  summarizeIngest,
-  type IngestStatus,
-  type ProjectStatus,
-} from "./conversation-checkpoint-store.js";
-import { IsoDateTimeSchema, NonEmptyStringSchema } from "./domain-schemas.js";
-import {
+  type ConversationDataRecord,
   ConversationDataRecordSchema,
+  type ConversationSource,
   ConversationSourceSchema,
   MAX_UTTERANCE_TEXT_CHARACTERS,
-  PurgeFilterSchema,
-  UtteranceIdSchema,
-  purgeBoundMilliseconds,
-  UtteranceRecordSchema,
   matchesExcludedProject,
   matchesPurgeFilter,
+  type PurgeCriteria,
+  type PurgeFilter,
+  PurgeFilterSchema,
+  purgeBoundMilliseconds,
   rawMatchTarget,
   storedMatchTarget,
   toExpiredTombstone,
-  type ConversationDataRecord,
-  type ConversationSource,
-  type PurgeCriteria,
-  type PurgeFilter,
+  UtteranceIdSchema,
   type UtteranceRecord,
+  UtteranceRecordSchema,
 } from "./conversation-records.js";
 import {
+  type ConversationRedactionCount,
+  type ConversationRedactionOptions,
   computeConversationMaskingVersion,
   mergeRedactionCounts,
   redactConversationText,
   truncateMaskedText,
-  type ConversationRedactionCount,
-  type ConversationRedactionOptions,
 } from "./conversation-redaction.js";
+import { IsoDateTimeSchema, NonEmptyStringSchema } from "./domain-schemas.js";
 import {
   appendDurable,
   fsyncDirectory,
@@ -122,6 +122,7 @@ const WRITE_CHUNK_BYTES = 1 << 20;
 /** Named points where tests inject a crash to prove every stage resumes. */
 export type ConversationStoreCheckpoint =
   | "compaction:before-rename"
+  | "episodes:before-rename"
   | "purge:progress-recorded"
   | "purge:filter-appended"
   | "purge:ids-recorded"
@@ -1064,7 +1065,7 @@ export class ConversationStore {
       await this.#recoverInterruptedWrites();
       return work(
         this.#planningArea((episodes) =>
-          this.#appendLines(
+          this.#appendWhole(
             FILES.episodes,
             episodes.map((episode) => JSON.stringify(episode)),
           ),
@@ -1525,6 +1526,7 @@ export class ConversationStore {
         damaged.push(error.file!);
         return fallback;
       });
+    let episodesUnsafe = false;
     const projects: (UtteranceRecord["project"] & { readonly id: string })[] =
       [];
     const supersededIds = new Set<string>();
@@ -1556,7 +1558,20 @@ export class ConversationStore {
               this.#readJsonFile(FILES.checkpoints, CheckpointsFileSchema),
               null,
             ),
-            orDamaged<EpisodesFileRecord[] | null>(this.readEpisodes(), null),
+            orDamaged<EpisodesFileRecord[] | null>(
+              this.readEpisodes().catch((error: unknown) => {
+                // Not a regular file: refused as on every read, but only the
+                // cluster count is lost, not the rest of status.
+                if (
+                  !(error instanceof ConversationStoreError) ||
+                  error.code !== "CONVERSATION_DATA_PATH_UNSAFE"
+                )
+                  throw error;
+                episodesUnsafe = true;
+                return null;
+              }),
+              null,
+            ),
           ])
         : ([
             { key_id: null, state: "missing" },
@@ -1597,6 +1612,15 @@ export class ConversationStore {
       projects: tally.summary(),
       warnings: [
         ...status.warnings,
+        ...(episodesUnsafe
+          ? [
+              {
+                code: "CONVERSATION_DATA_PATH_UNSAFE",
+                message: `${FILES.episodes} is not a regular file; clusters are not counted.`,
+                remedy: `Restore ${FILES.episodes} as a regular file, or move it aside so the next distill-conversations clusters every utterance again`,
+              },
+            ]
+          : []),
         ...filesWithUnknownFormat(read).map((file) => ({
           code: "CONVERSATION_SOURCE_FORMAT_UNKNOWN",
           // The file name only: the directories above it name the user.
@@ -1897,6 +1921,32 @@ export class ConversationStore {
         await write(Buffer.from(chunk, "utf8"));
       },
       "compaction:before-rename",
+    );
+  }
+
+  /**
+   * Appends `lines` all or none: the kept lines and the new ones go to a
+   * temporary file that is renamed over `file`. A partial append would
+   * leave some of one run's episodes stored, and the next run would
+   * cluster the rest apart from them.
+   */
+  async #appendWhole(file: string, lines: readonly string[]): Promise<void> {
+    if (lines.length === 0) return;
+    await this.#writeAtomically(
+      file,
+      async (write) => {
+        let chunk = "";
+        await this.#forEachLine(file, async (line) => {
+          chunk += `${line}\n`;
+          if (chunk.length >= WRITE_CHUNK_BYTES) {
+            await write(Buffer.from(chunk, "utf8"));
+            chunk = "";
+          }
+        });
+        chunk += `${lines.join("\n")}\n`;
+        await write(Buffer.from(chunk, "utf8"));
+      },
+      "episodes:before-rename",
     );
   }
 

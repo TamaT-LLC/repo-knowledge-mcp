@@ -1,34 +1,35 @@
+import { execFileSync } from "node:child_process";
 import {
+  appendFile,
   chmod,
+  mkdir,
   mkdtemp,
-  readFile,
   readdir,
+  readFile,
   rm,
   stat,
   symlink,
   writeFile,
-  appendFile,
 } from "node:fs/promises";
-import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  parseConversationDistillationConfig,
   type ConversationDistillationConfig,
+  parseConversationDistillationConfig,
 } from "../src/conversation-config.js";
 import { ConversationKey } from "../src/conversation-key.js";
 import {
+  matchesPurgeFilter,
   rawMatchTarget,
   storedMatchTarget,
-  matchesPurgeFilter,
   type UtteranceRecord,
 } from "../src/conversation-records.js";
 import {
-  ConversationStore,
   type ConversationCanonicalFollowUp,
+  ConversationStore,
   type ConversationStoreCheckpoint,
   type UtteranceDraft,
 } from "../src/conversation-store.js";
@@ -2125,6 +2126,41 @@ describe("reset-key", () => {
   });
 });
 
+describe("episodes", () => {
+  function episode(digit: string) {
+    return {
+      ...(JSON.parse(EPISODE_LINE) as Record<string, unknown>),
+      episode_id: `ep_${digit.repeat(32)}`,
+    } as never;
+  }
+
+  it("appends a run's episodes all or none", async () => {
+    await store().saveUtterances([draft()], config());
+    const path = join(root, "conversations", "episodes.jsonl");
+    await writeFile(path, EPISODE_LINE, { mode: 0o600 });
+
+    await expect(
+      crashingStore("episodes:before-rename").withJobPlanningLock((area) =>
+        area.appendEpisodes([episode("1"), episode("2")]),
+      ),
+    ).rejects.toBeInstanceOf(Crash);
+    expect(await readFile(path, "utf8")).toBe(EPISODE_LINE);
+    expect(
+      (await readdir(join(root, "conversations"))).filter((name) =>
+        name.includes(".tmp"),
+      ),
+    ).toEqual([]);
+
+    await store().withJobPlanningLock((area) =>
+      area.appendEpisodes([episode("1"), episode("2")]),
+    );
+    expect(
+      (await store().readEpisodes()).map((record) => record.episode_id),
+    ).toEqual([0, 1, 2].map((digit) => `ep_${String(digit).repeat(32)}`));
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+  });
+});
+
 describe("an empty or damaged data area", () => {
   it("refuses a blank storage root for reads as for writes", async () => {
     await expect(new ConversationStore("").status()).rejects.toMatchObject({
@@ -2232,6 +2268,18 @@ describe("an empty or damaged data area", () => {
 });
 
 describe("status", () => {
+  it("reports an episodes path that is not a file and still counts the rest", async () => {
+    await store().saveUtterances([draft()], config());
+    await mkdir(join(root, "conversations", "episodes.jsonl"));
+
+    const status = await store().status();
+
+    expect(status).toMatchObject({ clusters: null, utterances: { total: 1 } });
+    expect(status.warnings.map((warning) => warning.code)).toContain(
+      "CONVERSATION_DATA_PATH_UNSAFE",
+    );
+  });
+
   it("reads without creating anything", async () => {
     const status = await store().status();
 
