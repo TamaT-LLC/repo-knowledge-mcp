@@ -654,7 +654,7 @@ symlink は拒否します。group や others に何らかの権限（読み・�
 
 | command | 用途 |
 | --- | --- |
-| `conversations status [--json]` | 設定の要約、保存件数、クラスタ数（`clusters`）、状態ごとの会話 job 数（`jobs`）、取り込み統計、プロジェクトの解決状況、鍵の状態、警告を JSON で出力する。発言本文は出力しない |
+| `conversations status [--json]` | 設定の要約、保存件数、クラスタ数（`clusters`）、状態ごとの会話 job 数（`jobs`。読めないストアがあれば `null` にし、`jobs_error` にそのストアの `store_id` とエラーコードを出す）、取り込み統計、プロジェクトの解決状況、鍵の状態、警告を JSON で出力する。発言本文は出力しない |
 | `conversations purge --session <id>` | 指定 session の発言を削除する |
 | `conversations purge --before <iso>` | 指定時刻より前の発言を削除する |
 | `conversations purge --source <claude-code\|codex>` | 指定 source の発言を削除する |

@@ -7,8 +7,8 @@ import {
 import { loadRepoKnowledgeConfig } from "./config.js";
 import {
   ConversationConfigError,
-  loadConversationDistillationConfig,
   type ConversationDistillationConfig,
+  loadConversationDistillationConfig,
 } from "./conversation-config.js";
 import {
   ConversationJobCoordinator,
@@ -20,21 +20,30 @@ import {
 } from "./conversation-job-coordinator.js";
 import type { ConversationDistillJob } from "./conversation-job-state.js";
 import { ConversationStoreError } from "./conversation-key.js";
+import type { PurgeCriteria } from "./conversation-records.js";
 import {
-  ConversationStore,
   type ConversationStatus,
+  ConversationStore,
   type ConversationStoreOptions,
   type PurgePreview,
   type PurgeResult,
   type ResetKeyResult,
 } from "./conversation-store.js";
-import type { PurgeCriteria } from "./conversation-records.js";
 import type { ResolvedRepository } from "./repository-registry.js";
+
+/** Which store's jobs could not be read; the message is left out. */
+export interface ConversationJobsError {
+  readonly code: string;
+  /** The repository's repo_id, or `global`. */
+  readonly store_id: string;
+}
 
 /** `conversations status`: settings summary plus data-area counts. */
 export type ConversationStatusReport = ConversationStatusConfig & {
-  /** Conversation jobs by state; `null` without the registry or when a store cannot be read (doctor diagnoses that). */
+  /** Conversation jobs by state; `null` without the registry or when a store cannot be read (see `jobs_error`). */
   readonly jobs: ConversationJobCounts | null;
+  /** The first store whose jobs could not be read, with the error code only. */
+  readonly jobs_error: ConversationJobsError | null;
 } & (
     | ConversationStatus
     | {
@@ -175,8 +184,8 @@ export class ConversationAdminService implements ConversationAdminOperations {
           },
         };
       });
-    // A store that cannot be read is diagnosed by doctor; status still runs.
-    const jobs = await this.#jobCounts().catch(() => null);
+    // A store that cannot be read is named; status still runs.
+    const { jobs, jobs_error } = await this.#jobCounts();
     let loaded: Awaited<ReturnType<typeof loadConversationDistillationConfig>>;
     try {
       loaded = await loadConversationDistillationConfig(this.#storageRoot, {
@@ -191,6 +200,7 @@ export class ConversationAdminService implements ConversationAdminOperations {
           present: error.code === "CONVERSATION_CONFIG_IO_ERROR" ? null : true,
         },
         jobs,
+        jobs_error,
         ...store,
       };
     }
@@ -210,6 +220,7 @@ export class ConversationAdminService implements ConversationAdminOperations {
         },
       },
       jobs,
+      jobs_error,
       ...store,
     };
   }
@@ -334,8 +345,11 @@ export class ConversationAdminService implements ConversationAdminOperations {
   }
 
   /** Job counts by state, read without writing to any store. */
-  async #jobCounts(): Promise<ConversationJobCounts | null> {
-    if (this.#jobStores === undefined) return null;
+  async #jobCounts(): Promise<{
+    readonly jobs: ConversationJobCounts | null;
+    readonly jobs_error: ConversationJobsError | null;
+  }> {
+    if (this.#jobStores === undefined) return { jobs: null, jobs_error: null };
     const counts: Record<ConversationDistillJob["state"], number> = {
       awaiting_finalize: 0,
       done: 0,
@@ -345,11 +359,22 @@ export class ConversationAdminService implements ConversationAdminOperations {
       skipped: 0,
     };
     for (const store of await this.#jobStores.existing()) {
-      for (const job of await readConversationJobs(store)) {
-        counts[job.state] += 1;
+      let jobs: readonly ConversationDistillJob[];
+      try {
+        jobs = await readConversationJobs(store);
+      } catch (error) {
+        const code = (error as { code?: unknown }).code;
+        return {
+          jobs: null,
+          jobs_error: {
+            code: typeof code === "string" ? code : "UNKNOWN",
+            store_id: store.repoId,
+          },
+        };
       }
+      for (const job of jobs) counts[job.state] += 1;
     }
-    return counts;
+    return { jobs: counts, jobs_error: null };
   }
 
   purge(criteria: PurgeCriteria | null): Promise<PurgeResult> {

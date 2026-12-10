@@ -1,6 +1,8 @@
 import {
+  appendFile,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rm,
   stat,
@@ -19,17 +21,17 @@ import {
 } from "../src/conversation-config.js";
 import {
   ConversationJobCoordinator,
-  storageRootJobStores,
   type DistillConversationsRequest,
+  storageRootJobStores,
 } from "../src/conversation-job-coordinator.js";
+import {
+  type ConversationDistillJobEventType,
+  createConversationDistillJobEventRecord,
+} from "../src/conversation-job-state.js";
 import {
   ConversationStore,
   type UtteranceDraft,
 } from "../src/conversation-store.js";
-import {
-  createConversationDistillJobEventRecord,
-  type ConversationDistillJobEventType,
-} from "../src/conversation-job-state.js";
 import { reduceDomainRecords } from "../src/domain-projection.js";
 import { GLOBAL_STORE_ID } from "../src/global-always-return.js";
 import { openStore } from "../src/global-store.js";
@@ -589,6 +591,31 @@ describe("ConversationAdminService distill and job counts", () => {
         scope: "repository",
       }),
     ).rejects.toMatchObject({ code: "CLI_ARGUMENT_INVALID" });
+  });
+
+  it("names the store whose jobs cannot be read in status", async () => {
+    const registry = await register(LIB);
+    await save([
+      draft({ project: LIB, text: "コミット前に必ず lint を通してください" }),
+      draft({ project: LIB, text: "コミット前に必ず lint を通してください" }),
+    ]);
+    const admin = await service({ enabled: true, schemaVersion: 1 });
+    await admin.distill({ limit: 20, plan: false, scope: "all" });
+    const [repository] = await registry.listRepositories();
+    const events = join(repository!.absolutePath, "events");
+    const [log] = (await readdir(events)).filter((name) =>
+      name.endsWith(".jsonl"),
+    );
+    await appendFile(join(events, log!), "{not json\n");
+
+    const status = await admin.status();
+
+    expect(status.jobs).toBeNull();
+    expect(status.jobs_error).toEqual({
+      code: "CANONICAL_LOG_CORRUPT",
+      store_id: LIB.repo_id,
+    });
+    expect(status).toHaveProperty("utterances");
   });
 
   it("refuses a --repo name two registered repositories answer to", async () => {

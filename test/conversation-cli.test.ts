@@ -665,6 +665,7 @@ describe("conversation admin service and doctor", () => {
         message: expect.stringContaining("purge-filters.json"),
       },
       jobs: null,
+      jobs_error: null,
     });
     const current = harness(["conversations", "status"], {
       conversations: service,
