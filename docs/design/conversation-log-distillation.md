@@ -909,7 +909,7 @@ history にだけある情報（プロジェクトのパス）は会話ファイ
 | JWT | 会話だけ | 該当部分を `[REDACTED]` |
 | 英字と数字を両方含む 32 文字以上の連続 | 会話だけ | 該当部分を `[REDACTED]`。パスの一部は除く |
 | ホームディレクトリの絶対パス | 会話だけ | `/Users/<name>/`、`/home/<name>/`（`/usr/home`、`/var/home`、`/mnt/<drive>`、`/Volumes/<disk>` などの下と Windows の `C:\Users\<name>` を含む）を `~/` |
-| Claude Code の符号化ディレクトリ名 | 会話だけ | `-Users-<name>-…`、`-home-<name>-…`（`/` と `.` を `-` にしたプロジェクトのディレクトリ名）の `<name>` を `[REDACTED]`。`-Volumes-<disk>-`、`-mnt-<drive>-`、`-var-`、`-usr-`、`C-` などの接頭辞が付く形も含み、大文字小文字は区別しない |
+| Claude Code の符号化ディレクトリ名 | 会話だけ | `-Users-<name>-…`、`-home-<name>-…`（`/` と `.` を `-` にしたプロジェクトのディレクトリ名）の `<name>` を `[REDACTED]`。`-Volumes-<disk>-`、`-mnt-<drive>-`、`-var-`、`-usr-`、`C-` などの接頭辞が付く形も含み、大文字小文字は区別しない。`<name>` は次の `-` までだが、取り込みを実行している OS のユーザー名と、同じテキストの `/Users/<name>`、`/home/<name>`、`C:\Users\<name>` の `<name>` は、英数字以外を `-` にした形を名前全体として置換する（`john.doe` の `-Users-john-doe-…`） |
 | 秘密鍵ブロックの本文 | 会話だけ | 共有の検出は BEGIN 行だけを見るため、END 行まで（END がなければ末尾まで）をまとめて `[REDACTED]`。PGP の秘密鍵ブロックも同じ |
 | よく知られたキー名への短い秘密代入 | 会話だけ | キー名に `password`、`passwd`、`passphrase`、`pwd`、`secret`、`token`、`private_key`、`api_key` を含む代入（語の後に続ける場合は `_` か `-` で区切ったもの。`SECRET_KEY`、`DB_PASSWORD` など。`pass=` も）は、16 文字未満や空白入りの引用値でもキー名と引用符を残して値を `[REDACTED]`。区切りの直後が `=` か `>` の比較や矢印（`==`、`:=`、`=>`）と、区切りと違う行にある値は対象外 |
 | コマンド引数の認証情報 | 会話だけ | `-u user:pass` / `--user user:pass` の `pass` と、MySQL の `-p<pass>` を `[REDACTED]` |

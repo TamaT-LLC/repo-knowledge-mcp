@@ -1,4 +1,5 @@
 import type { PurgeCriteria } from "./conversation-records.js";
+import type { PurgePreview } from "./conversation-store.js";
 import type { TerminalActivityUpdate } from "./terminal-progress.js";
 import type { GuidedSetupPrompt } from "./setup-service.js";
 import { parseRepoKnowledgeCliArguments } from "./cli-args.js";
@@ -482,15 +483,28 @@ function scheduleSpec(
   };
 }
 
-/** Names the condition being saved, or the resume, in the prompt. */
-function purgeConfirmation(criteria: PurgeCriteria | null): string {
+/**
+ * Names the condition being saved, or the resume, in the prompt, with how
+ * many stored records match now. The count is read before the purge takes
+ * the lock, so an ingest in between can change it; the result reports what
+ * was removed.
+ */
+function purgeConfirmation(
+  criteria: PurgeCriteria | null,
+  preview: PurgePreview,
+): string {
+  const counts = `${countOf(preview.utterances, "stored utterance")} and ${countOf(preview.tombstones, "expired tombstone")} match now`;
   if (criteria === null) {
-    return "Finish the interrupted purge and delete stored conversation utterances that match the saved conditions? No condition is added.";
+    return `Finish the interrupted purge and delete stored conversation utterances that match the saved conditions (${counts})? No condition is added.`;
   }
   const condition = Object.entries(criteria)
     .map(([name, value]) => `${name}=${String(value)}`)
     .join(", ");
-  return `Permanently delete stored conversation utterances matching ${condition}? The condition is kept, so matching utterances are never ingested again.`;
+  return `Permanently delete stored conversation utterances matching ${condition} (${counts}, including any matching earlier conditions)? The condition is kept, so matching utterances are never ingested again.`;
+}
+
+function countOf(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 const RESET_KEY_CONFIRMATION =
   "Replace the conversation key and discard stored utterances, episodes, checkpoints and the route cache? Purge conditions are kept; the next ingest re-reads the sources, so only utterances whose source logs still exist come back.";
@@ -528,7 +542,11 @@ async function executeConversationCommand(
         options.io,
         command.yes,
         "conversations.purge",
-        purgeConfirmation(command.criteria),
+        async () =>
+          purgeConfirmation(
+            command.criteria,
+            await conversations.previewPurge(command.criteria),
+          ),
         () => conversations.purge(command.criteria),
       );
     case "conversations-reset-key":
@@ -536,7 +554,7 @@ async function executeConversationCommand(
         options.io,
         command.yes,
         "conversations.reset-key",
-        RESET_KEY_CONFIRMATION,
+        () => Promise.resolve(RESET_KEY_CONFIRMATION),
         () => conversations.resetKey({ restart: command.restart }),
       );
   }
@@ -550,7 +568,8 @@ async function runConfirmed(
   io: RepoKnowledgeCliIo,
   yes: boolean,
   id: string,
-  message: string,
+  /** Built only when a prompt is shown, after the terminal check. */
+  message: () => Promise<string>,
   operation: () => Promise<unknown>,
 ): Promise<undefined> {
   if (!yes) {
@@ -562,7 +581,9 @@ async function runConfirmed(
         REPO_KNOWLEDGE_CLI_EXIT.failure,
       );
     }
-    if (!(await io.confirm({ defaultValue: false, id, message }))) {
+    if (
+      !(await io.confirm({ defaultValue: false, id, message: await message() }))
+    ) {
       writeJson(io, { confirmed: false });
       return;
     }
