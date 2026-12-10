@@ -45,7 +45,18 @@ try {
   const current = join(root, "dist", "bin.js");
   await expectListed(process.execPath, [current], env);
 
-  await run("npm", ["install", "--prefix", temporary, "--no-save", LEGACY]);
+  // No lockfile ships with the release, so its dependencies resolve fresh:
+  // install without their lifecycle scripts, then build only the native
+  // module the CLI needs, as the checks job builds the approved ones.
+  await run("npm", [
+    "install",
+    "--prefix",
+    temporary,
+    "--no-save",
+    "--ignore-scripts",
+    LEGACY,
+  ]);
+  await run("npm", ["rebuild", "--prefix", temporary, "better-sqlite3"]);
   const legacy = join(temporary, "node_modules", ".bin", "repo-knowledge");
   await expectListed(legacy, [], env);
   await expectRules(legacy, env);
