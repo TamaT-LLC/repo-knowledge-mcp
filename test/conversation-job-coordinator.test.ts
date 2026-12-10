@@ -434,19 +434,30 @@ describe("ending jobs whose inputs are removed", () => {
     await register(APP);
     await save([draft(), draft(), draft({ project: SCRATCH })]);
     await save([draft({ project: SCRATCH }), draft({ project: SCRATCH })]);
+    // A cluster of the repository alone, so both stores hold a job.
+    const text = "コミット前に必ず lint を通してください";
+    await save([draft({ text }), draft({ text })]);
     const { distill, conversations } = setup();
     await distill();
-    expect(await jobsIn(join(root, "global"))).toHaveLength(1);
+    const stores = [await repositoryRoot("R_app"), join(root, "global")];
+    const before = new Map<string, string>();
+    for (const storeRoot of stores) {
+      const jobs = await jobsIn(storeRoot);
+      expect(jobs).toHaveLength(1);
+      expect(jobs[0]).toMatchObject({ state: "pending" });
+      before.set(storeRoot, jobs[0]!.job_id);
+    }
 
     await conversations.resetKey();
 
-    for (const storeRoot of [
-      await repositoryRoot("R_app"),
-      join(root, "global"),
-    ]) {
-      for (const job of await jobsIn(storeRoot)) {
-        expect(job).toMatchObject({ last_error: "key_reset", state: "failed" });
-      }
+    for (const storeRoot of stores) {
+      expect(await jobsIn(storeRoot)).toEqual([
+        expect.objectContaining({
+          job_id: before.get(storeRoot),
+          last_error: "key_reset",
+          state: "failed",
+        }),
+      ]);
     }
   });
 
