@@ -654,7 +654,7 @@ symlink は拒否します。group や others に何らかの権限（読み・�
 
 | command | 用途 |
 | --- | --- |
-| `conversations status [--json]` | 設定の要約、保存件数、クラスタ数（`clusters`）、状態ごとの会話 job 数（`jobs`。読めないストアがあれば `null` にし、`jobs_error` にそのストアの `store_id` とエラーコードを出す）、取り込み統計、プロジェクトの解決状況、鍵の状態、警告を JSON で出力する。発言本文は出力しない |
+| `conversations status [--json]` | 設定の要約、保存件数、クラスタ数（`clusters`）、状態ごとの会話 job 数（`jobs`。読めないストアがあれば `null` にし、`jobs_error` にそのストアの `store_id` とエラーコードを出す。リポジトリの登録簿が読めずストアを列挙できない場合の `store_id` は `null`）、取り込み統計、プロジェクトの解決状況、鍵の状態、警告を JSON で出力する。発言本文は出力しない |
 | `conversations purge --session <id>` | 指定 session の発言を削除する |
 | `conversations purge --before <iso>` | 指定時刻より前の発言を削除する |
 | `conversations purge --source <claude-code\|codex>` | 指定 source の発言を削除する |
@@ -758,7 +758,7 @@ MCP client から取り込む場合は `serve --allow-conversation-ingest` で�
 - 擬似セッション（セッション ID のない history）の発言は、同じプロジェクトの実セッションの発言と 10 分以内なら数えません。
 - 入力、マスクと検出器の版、設定から distillation key を求め、同じ key の job は作り直しません。前回の job が失敗していて再試行の上限（JSON 検証の再試行 1 回、または lease 3 回）に達していなければ、その job を再試行に戻します。purge や `reset-key` で失敗にした job は、上限に達していなくても同じ key では再試行しません（入力が変わって key が変われば新しい job を作ります）。
 - `--plan` は何も書き込まずに計画だけを出力します。`--limit` を超えた分と、`--store` や `--repo` の対象外のストアに作る分は `deferred` に数え、次回に回します。
-- 出力は件数と、job ごとのクラスタ ID（`cluster_id`）、job ID（`job_id`。`--plan` では `null`）、発言数（`members`）、保存先のストア（`store_id`。リポジトリのストアならその `repo_id`、global ストアなら `rk:global`）、作成か再試行か（`action`: `create` \| `retry`）、理由（`reason`: `first` \| `new_evidence` \| `unfinished_end`）だけの JSON です。`store_id` はリポジトリを特定できる識別子なので、出力を共有するときは注意してください。発言本文、セッション ID、パスは出力しません。job のレコードはストアの `events/conversation_distillation.jsonl` に保存します。セッションはローカルの鍵による HMAC だけを持ちます。プロジェクトは、登録済みリポジトリなら `repo_id`、リポジトリのないディレクトリならパスの HMAC から作ったハッシュ（`prj_` で始まる）を持ち、生のパスは持ちません。
+- 出力は件数と、job ごとのクラスタ ID（`cluster_id`）、job ID（`job_id`。`--plan` では、`action: "create"` の job は `null`、`action: "retry"` の job は再試行に戻す既存の job ID）、発言数（`members`）、保存先のストア（`store_id`。リポジトリのストアならその `repo_id`、global ストアなら `rk:global`）、作成か再試行か（`action`: `create` \| `retry`）、理由（`reason`: `first` \| `new_evidence` \| `unfinished_end`）だけの JSON です。`store_id` はリポジトリを特定できる識別子なので、出力を共有するときは注意してください。発言本文、セッション ID、パスは出力しません。job のレコードはストアの `events/conversation_distillation.jsonl` に保存します。セッションはローカルの鍵による HMAC だけを持ちます。プロジェクトは、登録済みリポジトリなら `repo_id`、リポジトリのないディレクトリならパスの HMAC から作ったハッシュ（`prj_` で始まる）を持ち、生のパスは持ちません。
 
 ### 多めにマスクされるもの
 

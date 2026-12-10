@@ -608,7 +608,7 @@ history の行は時刻順に追記されるため、取り込みを分けても
 
 実装（PR4a）では、PR 用 job から次の点を変えた。
 
-- `session_keys` と `project_keys` を job に持たせる。「根拠の追加」（新しいセッションか新しいプロジェクトが加わったか）は最後に「根拠を待っている」job（下の項目）と比べるが、その job の構成発言は保存期間や削除で会話データ領域から消えることがある。job 自身に数えた対象を残せば、発言が消えた後も比べられる。値は鍵で作った HMAC なので、生のセッション ID やパスは canonical に入らない
+- `session_keys` と `project_keys` を job に持たせる。「根拠の追加」（新しいセッションか新しいプロジェクトが加わったか）は最後に「根拠を待っている」job（下の項目）と比べるが、その job の構成発言は保存期間や削除で会話データ領域から消えることがある。job 自身に数えた対象を残せば、発言が消えた後も比べられる。`session_keys` の値は鍵で作った HMAC である。`project_keys` の値は、登録済みリポジトリならその `repo_id` をそのまま使い、リポジトリのないディレクトリならパスの HMAC から作ったハッシュ（`prj_` で始まる）を使う。そのため、生のセッション ID やパスは canonical に入らないが、リポジトリの `repo_id` は入る
 - `ConversationDistillJobAbandoned`（`job_id`、`lease_generation`、`reason`: `utterances_purged` \| `key_reset`）を追加する。purge の 5 段目と reset-key の 3 段目は未完了の job を failed にするが、既存の `Failed` は lease を持つワーカーだけが書けるため、pending の job を failed にできない。この record は lease なしで未完了の job を failed にし、lease を外す。lease を持っていたワーカーはその後 finalize できない。`lease_generation` は job の現在の世代（未リースなら 0）で、record を世代順に並べる reducer で、後の record より前に並ぶようにするために持つ
 - `ConversationDistillJobObsoleted` の理由は `superseded_context` だけとし、置き換え先の key を持たない。会話 job の置き換えは構成発言の削除でだけ起き、置き換え先の job は次の計画で作るため、書く時点では key が決まっていない
 - 「根拠の追加」の比較の基準は、最後に `done` で終わった job ではなく、最後に「根拠を待っている」job とする。`done`、（`superseded_context` 以外の理由で）`skipped`、再試行の上限に達した `failed` のどれかである。モデルが見送ったクラスタに同じセッションの発言が増えただけで、同じ判断をやり直さないためと、上限に達した job が「根拠の追加」で作り直せるようにするためである。purge や reset-key で終えた job、`superseded_context` の job、上限に達していない `failed` の job は「未完了の終了」として扱う。基準 job の入力（`member_utterance_ids`）にあった発言は、隣の実セッションの発言が期限切れになって数えられるようになっても、新しいセッションやプロジェクトとはみなさない
