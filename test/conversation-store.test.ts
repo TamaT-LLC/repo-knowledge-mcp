@@ -2134,6 +2134,21 @@ describe("episodes", () => {
     } as never;
   }
 
+  it("refuses a read-only plan when a purge starts while it reads", async () => {
+    await store().saveUtterances([draft({ session_id: "doomed" })], config());
+    const area = await store().readOnlyPlanningArea();
+    await expect(
+      crashingStore("purge:progress-recorded").purge({ session_id: "doomed" }),
+    ).rejects.toBeInstanceOf(Crash);
+
+    await expect(area.readRecords()).rejects.toMatchObject({
+      code: "CONVERSATION_PURGE_PENDING",
+    });
+    await expect(area.readEpisodes()).rejects.toMatchObject({
+      code: "CONVERSATION_PURGE_PENDING",
+    });
+  });
+
   it("appends a run's episodes all or none", async () => {
     await store().saveUtterances([draft()], config());
     const path = join(root, "conversations", "episodes.jsonl");

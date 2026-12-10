@@ -1080,7 +1080,23 @@ export class ConversationStore {
    */
   async readOnlyPlanningArea(): Promise<ConversationPlanningArea> {
     await this.#assertNothingPending();
-    return this.#planningArea(async () => undefined);
+    const area = this.#planningArea(async () => undefined);
+    // Without the lock a purge or key reset can start after the check
+    // above; checking again after each read refuses a plan built from data
+    // it is removing, as a --plan started then would be refused.
+    const checked =
+      <T>(read: () => Promise<T>) =>
+      async (): Promise<T> => {
+        const value = await read();
+        await this.#assertNothingPending();
+        return value;
+      };
+    return {
+      ...area,
+      key: checked(area.key),
+      readEpisodes: checked(area.readEpisodes),
+      readRecords: checked(area.readRecords),
+    };
   }
 
   #planningArea(
