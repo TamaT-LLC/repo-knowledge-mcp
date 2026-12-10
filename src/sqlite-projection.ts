@@ -1,7 +1,6 @@
 import { chmodSync, type Dirent, lstatSync } from "node:fs";
-import { lstat, readdir, readFile, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-
 import Database from "better-sqlite3";
 import { compareCodeUnits, sha256Jcs } from "./canonical.js";
 import { findCanonicalJsonlPaths } from "./canonical-files.js";
@@ -22,6 +21,7 @@ import {
   RepositoryIdSchema,
   SeveritySchema,
 } from "./domain-schemas.js";
+import { openRegularFileNoFollow } from "./durable-fs.js";
 import {
   type AlwaysReturnChange,
   GLOBAL_STORE_ID,
@@ -406,20 +406,23 @@ export async function readCanonicalJsonlReadOnly(
   targetPath: string,
 ): Promise<CanonicalJsonlRecord[]> {
   const path = join(resolve(repositoryRoot), targetPath);
-  try {
-    if (!(await lstat(path)).isFile()) {
-      throw new KnowledgeStoreInvalidError(
+  // Check and read through one handle, so the file read is the one checked.
+  const opened = await openRegularFileNoFollow(
+    path,
+    () =>
+      new KnowledgeStoreInvalidError(
         targetPath,
         "canonical JSONL entries must be regular files",
-      );
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
-  }
-  return parseCompleteJsonl(targetPath, await readFile(path)).map(
-    (entry) => entry.record,
+      ),
   );
+  if (opened === null) return [];
+  try {
+    return parseCompleteJsonl(targetPath, await opened.handle.readFile()).map(
+      (entry) => entry.record,
+    );
+  } finally {
+    await opened.handle.close();
+  }
 }
 
 function ensureCaptureProjected(
