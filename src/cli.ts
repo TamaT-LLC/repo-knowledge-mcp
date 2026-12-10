@@ -418,19 +418,25 @@ async function executeSyncCommand(
     exit = await executeRepositorySync(command, options);
   } catch (error) {
     // Ingest still runs; an ingest failure here is secondary to the sync's.
-    await executeIngestConversations({}, options).catch(() => undefined);
+    await executeSyncConversationIngest(options).catch(() => undefined);
     throw error;
   }
+  const ingest = await executeSyncConversationIngest(options);
+  return exit ?? ingest;
+}
+
+async function executeSyncConversationIngest(
+  options: RunRepoKnowledgeCliOptions,
+): Promise<number | undefined> {
   try {
-    const ingest = await executeIngestConversations({}, options);
-    return exit ?? ingest;
+    return await executeIngestConversations({}, options);
   } catch (error) {
     if (!(error instanceof FileLockTimeoutError)) throw error;
     writeJson(options.io, {
       reason: "CONVERSATION_INGEST_ALREADY_RUNNING",
       skipped: true,
     });
-    return exit;
+    return;
   }
 }
 

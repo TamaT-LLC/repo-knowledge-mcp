@@ -1134,6 +1134,46 @@ describe("repo-knowledge CLI", () => {
       expect(standalone.stderr()).toContain("LOCK_TIMEOUT");
     });
 
+    it("reports a busy ingest even when sync throws", async () => {
+      const current = withIngest([
+        "sync",
+        REPOSITORY,
+        "--ingest-conversations",
+      ]);
+      current.syncRepo.mockRejectedValueOnce(
+        Object.assign(new Error("GITHUB_UNREACHABLE: offline"), {
+          code: "GITHUB_UNREACHABLE",
+        }),
+      );
+      current.ingest.mockRejectedValueOnce(
+        new FileLockTimeoutError("/storage/conversations/.lock"),
+      );
+
+      await expect(runRepoKnowledgeCli(current.options)).resolves.toBe(
+        REPO_KNOWLEDGE_CLI_EXIT.failure,
+      );
+      expect(JSON.parse(current.stdout())).toEqual({
+        reason: "CONVERSATION_INGEST_ALREADY_RUNNING",
+        skipped: true,
+      });
+      expect(current.stderr()).toContain("GITHUB_UNREACHABLE");
+      expect(current.stderr()).not.toContain("LOCK_TIMEOUT");
+    });
+
+    it("reports other ingest failures after a successful sync", async () => {
+      const current = withIngest([
+        "sync",
+        REPOSITORY,
+        "--ingest-conversations",
+      ]);
+      current.ingest.mockRejectedValueOnce(new Error("ingest broke"));
+
+      await expect(runRepoKnowledgeCli(current.options)).resolves.toBe(
+        REPO_KNOWLEDGE_CLI_EXIT.failure,
+      );
+      expect(current.stderr()).toContain("ingest broke");
+    });
+
     it("ingests even when the sync fails, and keeps the sync's result", async () => {
       const argv = ["sync", REPOSITORY, "--ingest-conversations"];
       const partial = withIngest(argv);
