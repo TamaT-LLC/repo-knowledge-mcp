@@ -8,10 +8,12 @@ import {
   ConversationStore,
   type ConversationStatus,
   type ConversationStoreOptions,
+  type PurgePreview,
   type PurgeResult,
   type ResetKeyResult,
 } from "./conversation-store.js";
 import type { PurgeCriteria } from "./conversation-records.js";
+import type { ResolvedRepository } from "./repository-registry.js";
 
 /** `conversations status`: settings summary plus data-area counts. */
 export type ConversationStatusReport = ConversationStatusConfig &
@@ -53,6 +55,8 @@ interface ConversationStatusConfig {
 export interface ConversationAdminOperations {
   /** `null` finishes an interrupted purge without adding a condition. */
   purge(criteria: PurgeCriteria | null): Promise<PurgeResult>;
+  /** Counts for the purge confirmation; writes nothing. */
+  previewPurge(criteria: PurgeCriteria | null): Promise<PurgePreview>;
   resetKey(options: { readonly restart: boolean }): Promise<ResetKeyResult>;
   status(): Promise<ConversationStatusReport>;
 }
@@ -62,9 +66,21 @@ export class ConversationAdminService implements ConversationAdminOperations {
   readonly #storageRoot: string;
   readonly #store: ConversationStore;
 
-  constructor(storageRoot: string, options: ConversationStoreOptions = {}) {
+  readonly #repositories:
+    | (() => Promise<readonly ResolvedRepository[]>)
+    | undefined;
+
+  constructor(
+    storageRoot: string,
+    options: ConversationStoreOptions & {
+      /** The registry, to tell an ambiguous held name from an unknown one. */
+      readonly repositories?: () => Promise<readonly ResolvedRepository[]>;
+    } = {},
+  ) {
+    const { repositories, ...storeOptions } = options;
     this.#storageRoot = storageRoot;
-    this.#store = new ConversationStore(storageRoot, options);
+    this.#store = new ConversationStore(storageRoot, storeOptions);
+    this.#repositories = repositories;
   }
 
   /**
@@ -72,21 +88,24 @@ export class ConversationAdminService implements ConversationAdminOperations {
    * of the summary, and an unreadable data area in place of its counts.
    */
   async status(): Promise<ConversationStatusReport> {
-    const store = await this.#store.status().catch((error: unknown) => {
-      // Store errors and filesystem errors (EACCES, ...) alike.
-      const code = (error as { code?: unknown }).code;
-      if (typeof code !== "string" || !(error instanceof Error)) throw error;
-      return {
-        data_error: {
-          code,
-          file:
-            error instanceof ConversationStoreError
-              ? (error.file ?? null)
-              : null,
-          message: error.message,
-        },
-      };
-    });
+    const store = await this.#store
+      .status()
+      .then((status) => this.#markAmbiguous(status))
+      .catch((error: unknown) => {
+        // Store errors and filesystem errors (EACCES, ...) alike.
+        const code = (error as { code?: unknown }).code;
+        if (typeof code !== "string" || !(error instanceof Error)) throw error;
+        return {
+          data_error: {
+            code,
+            file:
+              error instanceof ConversationStoreError
+                ? (error.file ?? null)
+                : null,
+            message: error.message,
+          },
+        };
+      });
     let loaded: Awaited<ReturnType<typeof loadConversationDistillationConfig>>;
     try {
       loaded = await loadConversationDistillationConfig(this.#storageRoot, {
@@ -122,11 +141,62 @@ export class ConversationAdminService implements ConversationAdminOperations {
     };
   }
 
+  /**
+   * Marks held names that several registered repositories answer to (a
+   * current name and another's alias): ingest holds them rather than pick
+   * one, and registering does not help. An unreadable registry marks none.
+   */
+  async #markAmbiguous(
+    status: ConversationStatus,
+  ): Promise<ConversationStatus> {
+    const held = status.projects.unregistered;
+    if (held.length === 0 || this.#repositories === undefined) return status;
+    let repositories: readonly ResolvedRepository[];
+    try {
+      repositories = await this.#repositories();
+    } catch {
+      return status;
+    }
+    const ids = new Map<string, Set<string>>();
+    for (const repository of repositories) {
+      for (const name of [repository.currentName, ...repository.aliases]) {
+        const key = name.toLowerCase();
+        const set = ids.get(key) ?? new Set<string>();
+        set.add(repository.repoId);
+        ids.set(key, set);
+      }
+    }
+    let any = false;
+    const unregistered = held.map((entry) => {
+      if ((ids.get(entry.name_with_owner.toLowerCase())?.size ?? 0) < 2) {
+        return entry;
+      }
+      any = true;
+      return { ambiguous: true as const, ...entry };
+    });
+    if (!any) return status;
+    return {
+      ...status,
+      projects: {
+        ...status.projects,
+        guidance: [...status.projects.guidance, AMBIGUOUS_NAME_GUIDANCE],
+        unregistered,
+      },
+    };
+  }
+
   purge(criteria: PurgeCriteria | null): Promise<PurgeResult> {
     return this.#store.purge(criteria);
+  }
+
+  previewPurge(criteria: PurgeCriteria | null): Promise<PurgePreview> {
+    return this.#store.previewPurge(criteria);
   }
 
   resetKey(options: { readonly restart: boolean }): Promise<ResetKeyResult> {
     return this.#store.resetKey(options);
   }
 }
+
+export const AMBIGUOUS_NAME_GUIDANCE =
+  "Some held names (marked ambiguous) are the current name or an alias of more than one registered repository: remove the stale registration or alias so each name maps to one repository.";

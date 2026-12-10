@@ -277,7 +277,13 @@ describe("default CLI runtime", () => {
         "transmission.provider",
         "transmission.host-assisted",
         "trust.U_reviewer",
+        "conversations.claude-code",
+        "conversations.codex",
       ]);
+      // Declining both sources writes no conversation config.
+      await expect(
+        access(join(storageRoot, "conversation-distillation.json")),
+      ).rejects.toMatchObject({ code: "ENOENT" });
       await expect(
         access(join(workspacePath, ".repo-knowledge")),
       ).rejects.toMatchObject({ code: "ENOENT" });
@@ -308,7 +314,12 @@ describe("default CLI runtime", () => {
       );
       expect(rerunCapture.canonicalDigest).toBe(capture.canonicalDigest);
       expect(rerunCapture.records).toHaveLength(capture.records.length);
-      expect(confirmationIds).toHaveLength(3);
+      // A rerun asks only the conversation-source questions again: they
+      // were declined, so no conversation config exists yet.
+      expect(confirmationIds.slice(5)).toEqual([
+        "conversations.claude-code",
+        "conversations.codex",
+      ]);
     } finally {
       fetchSpy.mockRestore();
     }

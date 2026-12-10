@@ -1,3 +1,4 @@
+import type { ConversationIngestService } from "./conversation-ingest-service.js";
 import {
   McpServer,
   type ToolAnnotations,
@@ -424,6 +425,11 @@ export class CanonicalKnowledgeReadServiceResolver
 
 export interface BuildServerOptions {
   readonly allowAlwaysReturnChanges?: boolean;
+  /** Registers `ingest_conversations`; absent unless serve opted in. */
+  readonly conversationIngest?: Pick<
+    ConversationIngestService,
+    "ingestFromMcp"
+  >;
   readonly instructions?: string;
   readonly mutationServiceResolver: KnowledgeMutationServiceResolver;
   readonly readServiceResolver: KnowledgeReadServiceResolver;
@@ -556,6 +562,9 @@ export function buildServer(options: BuildServerOptions): McpServer {
     ...(options.allowAlwaysReturnChanges
       ? { allowAlwaysReturnChanges: true }
       : {}),
+    ...(options.conversationIngest === undefined
+      ? {}
+      : { conversationIngest: options.conversationIngest }),
     mutationServiceResolver: options.mutationServiceResolver,
     ...(options.startupRepo === undefined
       ? {}

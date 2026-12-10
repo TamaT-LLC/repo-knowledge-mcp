@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { userInfo } from "node:os";
 import { open, readdir, rename, unlink } from "node:fs/promises";
 import { basename, join } from "node:path";
 
@@ -18,6 +19,15 @@ import {
   ProjectPathSchema,
   projectPathMatchKey,
 } from "./conversation-paths.js";
+import {
+  CheckpointsFileSchema,
+  ProjectTally,
+  emptyCheckpoints,
+  filesWithUnknownFormat,
+  summarizeIngest,
+  type IngestStatus,
+  type ProjectStatus,
+} from "./conversation-checkpoint-store.js";
 import { IsoDateTimeSchema, NonEmptyStringSchema } from "./domain-schemas.js";
 import {
   ConversationDataRecordSchema,
@@ -44,6 +54,7 @@ import {
   redactConversationText,
   truncateMaskedText,
   type ConversationRedactionCount,
+  type ConversationRedactionOptions,
 } from "./conversation-redaction.js";
 import {
   appendDurable,
@@ -63,6 +74,7 @@ const FILES = Object.freeze({
   episodes: "episodes.jsonl",
   key: "local.key",
   lock: ".lock",
+  mcpIngestState: "mcp-ingest-state.json",
   nextKey: "local.key.next",
   purgeFilters: "purge-filters.json",
   purgeProgress: "purge-progress.json",
@@ -73,11 +85,14 @@ const FILES = Object.freeze({
 
 /** Files written through `#writeAtomically`, whose temporaries we may own. */
 const ATOMICALLY_WRITTEN_FILES: ReadonlySet<string> = new Set([
+  FILES.checkpoints,
   FILES.episodes,
   FILES.key,
+  FILES.mcpIngestState,
   FILES.purgeFilters,
   FILES.purgeProgress,
   FILES.resetPending,
+  FILES.routeCache,
   FILES.utterances,
 ]);
 
@@ -132,6 +147,11 @@ const NO_CANONICAL_FOLLOW_UP: ConversationCanonicalFollowUp = {
 };
 
 export interface ConversationStoreOptions {
+  /**
+   * Local account names masked whole in Claude Code directory names, even
+   * with `-` or `.` in them. Defaults to the OS user running the process.
+   */
+  readonly accountNames?: readonly string[];
   readonly checkpoint?: (
     name: ConversationStoreCheckpoint,
   ) => Promise<void> | void;
@@ -165,6 +185,64 @@ export interface UtteranceDraft {
   readonly timestamp: string;
 }
 
+/** One key for a project path: its prefix HMACs, joined. */
+export function projectHmacKey(hmacs: readonly string[]): string {
+  return hmacs.join(",");
+}
+
+/** A project kind and repository a later ingest resolved a cwd to. */
+export interface ProjectUpdate {
+  /** The pending kind and name re-resolved; only utterances still on it move. */
+  readonly from: {
+    readonly kind: UtteranceRecord["project"]["kind"];
+    readonly name_with_owner: string | null;
+  };
+  readonly kind: UtteranceRecord["project"]["kind"];
+  readonly name_with_owner: string | null;
+  readonly repo_id: string | null;
+}
+
+/** Data-area state files the ingest reads and writes under `.lock`. */
+export type IngestStateFile = "checkpoints" | "mcpIngestState" | "routeCache";
+
+/** What one ingest may do in the data area; see `withIngestLock`. */
+export interface ConversationIngestSession {
+  /** The current key, created on first use. */
+  key(): Promise<ConversationKey>;
+  readRecords(): Promise<ConversationDataRecord[]>;
+  readState<T>(file: IngestStateFile, schema: z.ZodType<T>): Promise<T | null>;
+  saveSuperseded(pairs: readonly SupersededPair[]): Promise<void>;
+  /** `now` sets the retention cutoff, so dedupe can share it. */
+  saveUtterances(
+    drafts: readonly UtteranceDraft[],
+    config: ConversationDistillationConfig,
+    now?: Date,
+  ): Promise<SaveUtterancesResult>;
+  /**
+   * Re-labels stored utterances by `projectHmacKey` and drops those whose
+   * new repository name an `excludeProjects` entry names. Returns how many
+   * stored utterances changed.
+   */
+  updateProjects(
+    projects: ReadonlyMap<string, ProjectUpdate>,
+    excludeProjects: readonly string[],
+  ): Promise<number>;
+  writeState(file: IngestStateFile, value: unknown): Promise<void>;
+}
+
+export interface SupersededPair {
+  readonly superseded_by: string;
+  readonly utterance_id: string;
+}
+
+function supersededLines(pairs: readonly SupersededPair[]): string[] {
+  return pairs.map((pair) =>
+    JSON.stringify(
+      ConversationDataRecordSchema.parse({ type: "superseded", ...pair }),
+    ),
+  );
+}
+
 /** A project path as stored: masked for display, HMACed for matching. */
 interface StoredProjectPath {
   readonly hmacs: string[];
@@ -184,6 +262,8 @@ function identityKey(identity: ConversationIdentity): string {
 }
 
 export interface SaveUtterancesResult {
+  /** Per draft, in order: the ID it was stored under, or why it was not. */
+  readonly outcomes: readonly UtteranceOutcome[];
   readonly key_id: string;
   /** What the retention compaction at the start of this ingest did. */
   readonly retention: CompactionResult;
@@ -198,6 +278,10 @@ export interface SaveUtterancesResult {
   };
 }
 
+export type UtteranceOutcome =
+  | { readonly saved: string }
+  | { readonly skipped: keyof SaveUtterancesResult["skipped"] };
+
 export interface CompactionResult {
   readonly expired: number;
   readonly removed_episodes: number;
@@ -211,6 +295,19 @@ export interface PurgeResult extends CompactionResult {
   readonly filters: number;
   /** Stage a previous interrupted purge was resumed from, if any. */
   readonly resumed_from: PurgeStage | null;
+}
+
+/**
+ * What `purge` would remove if it ran now: the records every saved filter,
+ * the new criteria, and an interrupted purge match. Read without the lock,
+ * so an ingest or a purge that runs before the confirmed purge can change
+ * it; the purge result reports what was actually removed.
+ */
+export interface PurgePreview {
+  /** Expired tombstones (`type: expired`) that would be removed. */
+  readonly tombstones: number;
+  /** Stored utterances that would be removed. */
+  readonly utterances: number;
 }
 
 export interface ResetKeyResult {
@@ -304,6 +401,8 @@ export interface ConversationWarning {
 
 export interface ConversationStatus {
   readonly data_directory: { readonly present: boolean };
+  readonly ingest: IngestStatus;
+  readonly projects: ProjectStatus;
   readonly key: ConversationKeyState;
   readonly purge: {
     /** `null` when purge-filters.json is damaged (see the warnings). */
@@ -429,6 +528,7 @@ const COMPACTION_TARGETS: readonly CompactionTarget[] = [
  */
 export class ConversationStore {
   readonly directory: string;
+  readonly #accountNames: readonly string[];
   readonly #checkpoint: NonNullable<ConversationStoreOptions["checkpoint"]>;
   readonly #clock: () => Date;
   readonly #followUp: ConversationCanonicalFollowUp;
@@ -438,6 +538,7 @@ export class ConversationStore {
   constructor(storageRoot: string, options: ConversationStoreOptions = {}) {
     this.#storageRoot = storageRoot;
     this.directory = join(storageRoot, CONVERSATIONS_DIRECTORY);
+    this.#accountNames = options.accountNames ?? localAccountNames();
     this.#checkpoint = options.checkpoint ?? (() => undefined);
     this.#clock = options.clock ?? (() => new Date());
     this.#followUp = options.followUp ?? NO_CANONICAL_FOLLOW_UP;
@@ -658,163 +759,362 @@ export class ConversationStore {
   async saveUtterances(
     drafts: readonly UtteranceDraft[],
     config: ConversationDistillationConfig,
+    now?: Date,
   ): Promise<SaveUtterancesResult> {
     return this.#withLock(async () => {
       await this.assertNoResetPending();
-      // One pass over the log: retention compaction (design: at the start of
-      // each ingest) also collects the known IDs. IDs only: status and doctor
-      // do the full schema validation. IDs named by kept `superseded` links
-      // count as known, so a re-read copy of a purged utterance is still a
-      // duplicate. (An ID depends on the masked text, so a changed
-      // dictionary needs reset-key, as the design says, before re-reading.)
-      // A torn or unterminated last line is settled first, so the scan below
-      // sees exactly the records the append will follow.
-      await this.#recoverInterruptedWrites();
-      const seen: SeenRecords = { hasData: false, ids: new Set() };
-      const cutoff = retentionCutoff(config, this.#clock());
-      let retention = emptyCompaction();
-      if (cutoff === null) {
-        await this.#forEachLine(FILES.utterances, (line) => {
-          noteSeen(seen, peekDataRecord(line));
-        });
-      } else {
-        retention = await this.#compact(new Set(), cutoff, seen);
-      }
-      const known = seen.ids;
-      const key = await this.#ensureKey(seen.hasData);
-      const purge = await this.#effectivePurgeState();
-      const purgedCopies = new Set(purge.copies.map(identityKey));
-      const maskingVersion = computeConversationMaskingVersion(
-        key.bytes,
-        config.redactTerms,
-      );
-      const skipped = {
-        duplicate: 0,
-        excluded_project: 0,
-        expired: 0,
-        invalid: 0,
-        purged: 0,
-      };
-      // A batch shares a few project paths: mask each and HMAC its prefixes
-      // once.
-      const projectPaths = new Map<string, StoredProjectPath>();
-      const projectPath = (
-        rawPath: string | null,
-      ): StoredProjectPath | null => {
-        if (rawPath === null) return null;
-        let stored = projectPaths.get(rawPath);
-        if (stored === undefined) {
-          stored = {
-            hmacs: key.pathPrefixHmacs(rawPath),
-            masked: maskToFixpoint(
-              rawPath,
-              Number.POSITIVE_INFINITY,
-              config.redactTerms,
-            ).text,
-          };
-          projectPaths.set(rawPath, stored);
-        }
-        return stored;
-      };
-      const lines: string[] = [];
-      for (const input of drafts) {
-        // Fields that feed IDs, HMACs and matching must be well formed; a
-        // bad one is this draft's problem, not the batch's.
-        if (!isWellFormedDraft(input)) {
-          skipped.invalid += 1;
-          continue;
-        }
-        const draft = withUsablePath(input);
-        // A path that cannot be normalized (relative, `~/`, empty) could
-        // never be matched by a path exclusion or purge, now or later: skip
-        // it rather than store it unmatchable.
-        if (
-          input.project.raw_path !== null &&
-          draft.project.raw_path === null
-        ) {
-          skipped.invalid += 1;
-          continue;
-        }
-        const target = rawMatchTarget({
-          name_with_owner: draft.project.name_with_owner,
-          raw_path: draft.project.raw_path,
-          session_id: draft.session_id,
-          source: draft.source,
-          timestamp: draft.timestamp,
-        });
-        if (
-          config.excludeProjects.some((entry) =>
-            matchesExcludedProject(entry, target),
-          )
-        ) {
-          skipped.excluded_project += 1;
-          continue;
-        }
-        if (
-          purgedCopies.has(identityKey(draft)) ||
-          purge.filters.some((filter) => matchesPurgeFilter(filter, target))
-        ) {
-          skipped.purged += 1;
-          continue;
-        }
-        if (cutoff !== null && Date.parse(draft.timestamp) < cutoff) {
-          skipped.expired += 1;
-          continue;
-        }
-        // The ID needs only the masked text: check it before masking the
-        // context and path of what may be a re-read duplicate.
-        const text = maskToFixpoint(
-          draft.text,
-          MAX_UTTERANCE_TEXT_CHARACTERS,
-          config.redactTerms,
-        );
-        const textDigest = sha256Text(text.text);
-        const utteranceId = key.utteranceId({
-          masked_text_digest: textDigest,
-          session_id: draft.session_id,
-          source: draft.source,
-          source_message_id: draft.source_message_id,
-          timestamp: draft.timestamp,
-        });
-        if (known.has(utteranceId)) {
-          skipped.duplicate += 1;
-          continue;
-        }
-        const record = buildUtteranceRecord(
-          draft,
-          config,
-          maskingVersion,
-          { ...text, digest: textDigest, utteranceId },
-          projectPath(draft.project.raw_path),
-        );
-        if (record === null) {
-          skipped.invalid += 1;
-          continue;
-        }
-        known.add(utteranceId);
-        lines.push(JSON.stringify(record));
-      }
-      await this.#appendLines(FILES.utterances, lines);
-      return { key_id: key.keyId, retention, saved: lines.length, skipped };
+      // Read once the lock is held: a wait must not leave the cutoff stale.
+      return this.#saveUtterancesLocked(drafts, config, now ?? this.#clock());
     });
   }
 
-  /** Records that each pair's `utterance_id` duplicates its `superseded_by`. */
-  async saveSuperseded(
-    pairs: readonly {
-      readonly superseded_by: string;
-      readonly utterance_id: string;
-    }[],
-  ): Promise<void> {
-    const lines = pairs.map((pair) =>
-      JSON.stringify(
-        ConversationDataRecordSchema.parse({ type: "superseded", ...pair }),
-      ),
+  async #saveUtterancesLocked(
+    drafts: readonly UtteranceDraft[],
+    config: ConversationDistillationConfig,
+    now: Date,
+  ): Promise<SaveUtterancesResult> {
+    // One pass over the log: retention compaction (design: at the start of
+    // each ingest) also collects the known IDs. IDs only: status and doctor
+    // do the full schema validation. IDs named by kept `superseded` links
+    // count as known, so a re-read copy of a purged utterance is still a
+    // duplicate. (An ID depends on the masked text, so a changed
+    // dictionary needs reset-key, as the design says, before re-reading.)
+    // A torn or unterminated last line is settled first, so the scan below
+    // sees exactly the records the append will follow.
+    await this.#recoverInterruptedWrites();
+    const seen: SeenRecords = { hasData: false, ids: new Set() };
+    const cutoff = retentionCutoff(config, now);
+    let retention = emptyCompaction();
+    if (cutoff === null) {
+      await this.#forEachLine(FILES.utterances, (line) => {
+        noteSeen(seen, peekDataRecord(line));
+      });
+    } else {
+      retention = await this.#compact(new Set(), cutoff, seen);
+    }
+    const key = await this.#ensureKey(seen.hasData);
+    const plan = await this.#planUtterances(
+      drafts,
+      config,
+      key,
+      seen.ids,
+      cutoff,
     );
+    await this.#appendLines(FILES.utterances, plan.lines);
+    return {
+      key_id: key.keyId,
+      outcomes: plan.outcomes,
+      retention,
+      saved: plan.lines.length,
+      skipped: plan.skipped,
+    };
+  }
+
+  /**
+   * What `saveUtterances` would store, without writing anything (not even
+   * the data area or the key): `ingest-conversations --dry-run`. Without a
+   * key yet, a throwaway one stands in; nothing is stored to collide with.
+   */
+  async previewUtterances(
+    drafts: readonly UtteranceDraft[],
+    config: ConversationDistillationConfig,
+    now: Date = this.#clock(),
+  ): Promise<Omit<SaveUtterancesResult, "key_id" | "retention">> {
+    const seen: SeenRecords = { hasData: false, ids: new Set() };
+    if (await this.#directoryExists()) {
+      await this.#forEachLine(FILES.utterances, (line) => {
+        noteSeen(seen, peekDataRecord(line));
+      });
+    }
+    const key =
+      (await this.#readKeyForPreview()) ??
+      new ConversationKey(generateConversationKeyBytes());
+    const plan = await this.#planUtterances(
+      drafts,
+      config,
+      key,
+      seen.ids,
+      retentionCutoff(config, now),
+    );
+    return {
+      outcomes: plan.outcomes,
+      saved: plan.lines.length,
+      skipped: plan.skipped,
+    };
+  }
+
+  /** Masks and filters drafts into record lines; writes nothing. */
+  async #planUtterances(
+    drafts: readonly UtteranceDraft[],
+    config: ConversationDistillationConfig,
+    key: ConversationKey,
+    known: Set<string>,
+    cutoff: number | null,
+  ): Promise<{
+    readonly lines: string[];
+    readonly outcomes: UtteranceOutcome[];
+    readonly skipped: SaveUtterancesResult["skipped"];
+  }> {
+    const purge = await this.#effectivePurgeState();
+    const purgedCopies = new Set(purge.copies.map(identityKey));
+    const maskingVersion = computeConversationMaskingVersion(
+      key.bytes,
+      config.redactTerms,
+    );
+    const masking: ConversationRedactionOptions = {
+      accountNames: this.#accountNames,
+      redactTerms: config.redactTerms,
+    };
+    const skipped = {
+      duplicate: 0,
+      excluded_project: 0,
+      expired: 0,
+      invalid: 0,
+      purged: 0,
+    };
+    // A batch shares a few project paths: mask each and HMAC its prefixes
+    // once.
+    const projectPaths = new Map<string, StoredProjectPath>();
+    const projectPath = (rawPath: string | null): StoredProjectPath | null => {
+      if (rawPath === null) return null;
+      let stored = projectPaths.get(rawPath);
+      if (stored === undefined) {
+        stored = {
+          hmacs: key.pathPrefixHmacs(rawPath),
+          masked: maskToFixpoint(rawPath, Number.POSITIVE_INFINITY, masking)
+            .text,
+        };
+        projectPaths.set(rawPath, stored);
+      }
+      return stored;
+    };
+    const lines: string[] = [];
+    const outcomes: UtteranceOutcome[] = [];
+    const skip = (reason: keyof typeof skipped): void => {
+      skipped[reason] += 1;
+      outcomes.push({ skipped: reason });
+    };
+    for (const input of drafts) {
+      // Fields that feed IDs, HMACs and matching must be well formed; a
+      // bad one is this draft's problem, not the batch's.
+      if (!isWellFormedDraft(input)) {
+        skip("invalid");
+        continue;
+      }
+      const draft = withUsablePath(input);
+      // A path that cannot be normalized (relative, `~/`, empty) could
+      // never be matched by a path exclusion or purge, now or later: skip
+      // it rather than store it unmatchable.
+      if (input.project.raw_path !== null && draft.project.raw_path === null) {
+        skip("invalid");
+        continue;
+      }
+      const target = rawMatchTarget({
+        name_with_owner: draft.project.name_with_owner,
+        raw_path: draft.project.raw_path,
+        session_id: draft.session_id,
+        source: draft.source,
+        timestamp: draft.timestamp,
+      });
+      if (
+        config.excludeProjects.some((entry) =>
+          matchesExcludedProject(entry, target),
+        )
+      ) {
+        skip("excluded_project");
+        continue;
+      }
+      if (
+        purgedCopies.has(identityKey(draft)) ||
+        purge.filters.some((filter) => matchesPurgeFilter(filter, target))
+      ) {
+        skip("purged");
+        continue;
+      }
+      if (cutoff !== null && Date.parse(draft.timestamp) < cutoff) {
+        skip("expired");
+        continue;
+      }
+      // The ID needs only the masked text: check it before masking the
+      // context and path of what may be a re-read duplicate.
+      const text = maskToFixpoint(
+        draft.text,
+        MAX_UTTERANCE_TEXT_CHARACTERS,
+        masking,
+      );
+      const textDigest = sha256Text(text.text);
+      const utteranceId = key.utteranceId({
+        masked_text_digest: textDigest,
+        session_id: draft.session_id,
+        source: draft.source,
+        source_message_id: draft.source_message_id,
+        timestamp: draft.timestamp,
+      });
+      if (known.has(utteranceId)) {
+        skip("duplicate");
+        continue;
+      }
+      const record = buildUtteranceRecord(
+        draft,
+        config,
+        masking,
+        maskingVersion,
+        { ...text, digest: textDigest, utteranceId },
+        projectPath(draft.project.raw_path),
+      );
+      if (record === null) {
+        skip("invalid");
+        continue;
+      }
+      known.add(utteranceId);
+      outcomes.push({ saved: utteranceId });
+      lines.push(JSON.stringify(record));
+    }
+    return { lines, outcomes, skipped };
+  }
+
+  /** Records that each pair's `utterance_id` duplicates its `superseded_by`. */
+  async saveSuperseded(pairs: readonly SupersededPair[]): Promise<void> {
+    const lines = supersededLines(pairs);
     await this.#withLock(async () => {
       await this.assertNoResetPending();
       await this.#appendLines(FILES.utterances, lines);
     });
+  }
+
+  /**
+   * Runs one ingest under `.lock`: every read and write the ingest makes
+   * goes through the session, so the MCP interval check, the utterances,
+   * their links, and the checkpoints that follow them are one critical
+   * section. A pending key reset refuses the ingest before it starts.
+   */
+  async withIngestLock<T>(
+    work: (session: ConversationIngestSession) => Promise<T>,
+    options: { readonly lockTimeoutMs?: number } = {},
+  ): Promise<T> {
+    return this.#withLock(async () => {
+      await this.assertNoResetPending();
+      await this.#recoverInterruptedWrites();
+      return work({
+        key: async () => this.#ensureKey(await this.#hasStoredUtterances()),
+        readRecords: () => this.readRecords(),
+        readState: (file, schema) => this.#readJsonFile(FILES[file], schema),
+        saveSuperseded: (pairs) =>
+          this.#appendLines(FILES.utterances, supersededLines(pairs)),
+        saveUtterances: (drafts, config, now) =>
+          this.#saveUtterancesLocked(drafts, config, now ?? this.#clock()),
+        updateProjects: (projects, excludeProjects) =>
+          this.#updateProjects(projects, excludeProjects),
+        writeState: (file, value) => this.#writeJsonFile(FILES[file], value),
+      });
+    }, options.lockTimeoutMs);
+  }
+
+  /**
+   * The same session for `--dry-run`: reads what is there and writes
+   * nothing, not even the data area or the key.
+   */
+  readOnlyIngestSession(): ConversationIngestSession {
+    // Dry runs read with a key that is never written; HMACs it makes
+    // match nothing stored, so dedupe and project keys stay in-run.
+    const throwaway = new ConversationKey(generateConversationKeyBytes());
+    return {
+      key: async () => (await this.#readKeyForPreview()) ?? throwaway,
+      readRecords: () => this.readRecords(),
+      readState: async (file, schema) =>
+        (await this.#directoryExists())
+          ? this.#readJsonFile(FILES[file], schema)
+          : null,
+      saveSuperseded: async () => undefined,
+      saveUtterances: async (drafts, config, now) => ({
+        ...(await this.previewUtterances(drafts, config, now)),
+        key_id: "",
+        retention: emptyCompaction(),
+      }),
+      updateProjects: async () => 0,
+      writeState: async () => undefined,
+    };
+  }
+
+  /**
+   * The key a dry run reads with, or null when a throwaway one may stand
+   * in: only while nothing is stored, as a run would refuse otherwise.
+   */
+  async #readKeyForPreview(): Promise<ConversationKey | null> {
+    const key = await this.readKey();
+    if (key !== null || !(await this.#directoryExists())) return key;
+    if (await this.#hasStoredUtterances()) throw missingKeyWithData();
+    return null;
+  }
+
+  /**
+   * Rewrites the project of stored utterances whose path HMACs match a key
+   * of `projects` (the joined `path_prefix_hmacs`): an `unresolved` or
+   * `unregistered` cwd that a later ingest resolves (design: 5).
+   */
+  async #updateProjects(
+    projects: ReadonlyMap<string, ProjectUpdate>,
+    excludeProjects: readonly string[],
+  ): Promise<number> {
+    if (projects.size === 0) return 0;
+    const changed = new Set<string>();
+    await this.#rewriteJsonl(
+      {
+        file: FILES.utterances,
+        rewrite: (line) => {
+          const record = peekDataRecord(line);
+          if (record.type !== "utterance") return line;
+          const full = UtteranceRecordSchema.safeParse(record);
+          if (!full.success) throw corrupt(FILES.utterances);
+          const update = projects.get(
+            projectHmacKey(full.data.project.path_prefix_hmacs),
+          );
+          // Utterances already attributed elsewhere keep their project.
+          if (
+            update === undefined ||
+            update.from.kind !== full.data.project.kind ||
+            update.from.name_with_owner !== full.data.project.name_with_owner
+          )
+            return line;
+          changed.add(full.data.utterance_id);
+          const { from: _from, ...project } = update;
+          return JSON.stringify(
+            UtteranceRecordSchema.parse({
+              ...full.data,
+              project: { ...full.data.project, ...project },
+            }),
+          );
+        },
+      },
+      {
+        counts: emptyCompaction(),
+        expiredIds: new Set(),
+        removeIds: new Set(),
+        retentionCutoff: null,
+      },
+    );
+    // A repository name is known only now; path entries were applied to the
+    // raw path at save. Removal is the store's own (linked copies included).
+    // Run even when nothing changed now: a run stopped between the rewrite
+    // and this removal left relabelled utterances that must still go.
+    //
+    // A purge by repository name first: the saved filters are swept again
+    // through the resumable purge, which also keeps the identity of each
+    // copy it removes only through a link. Run after the exclusion, it
+    // would find those copies already gone and keep nothing, so a key
+    // reset could let one be ingested again. This can also finish an
+    // interrupted purge, with this store's follow-ups: the ingest's store
+    // must carry the canonical ones once they exist.
+    const purge = await this.#effectivePurgeState();
+    if (purge.filters.some((filter) => filter.name_with_owner !== undefined)) {
+      await this.#purgeLocked(null);
+    }
+    const names = excludeProjects.filter((entry) => !entry.startsWith("/"));
+    if (names.length > 0) {
+      const { ids } = await this.#matchRecords({ excludeProjects: names });
+      if (ids.length > 0) await this.#compact(new Set(ids), null);
+    }
+    return changed.size;
   }
 
   /**
@@ -849,53 +1149,105 @@ export class ConversationStore {
     return this.#withLock(async () => {
       await this.assertNoResetPending();
       await this.#recoverInterruptedWrites();
-      const resumed = await this.#readJsonFile(
-        FILES.purgeProgress,
-        PurgeProgressSchema,
-      );
-      const totals = emptyCompaction();
-      let resumedFilterSaved = false;
-      if (resumed?.stage === "filter_saved") {
-        // Stopped around saving its filter: save it (if it was not), then
-        // the sweep below finishes the purge. A path filter needs a usable
-        // key, as when it was first requested.
-        if (resumed.filter.project_path_prefix !== undefined) {
-          await this.#assertPathMatchable();
-        }
-        resumedFilterSaved = await this.#saveFilter(resumed.filter);
-      } else if (resumed !== null) {
-        addCounts(totals, await this.#finishPurge(resumed));
-      }
-
-      // Stage 2: persist the filter before anything is removed. Progress,
-      // holding the filter, is recorded first, so an interruption anywhere
-      // is reported by status and finished by `purge --resume`.
-      const state = await this.#readPurgeState();
-      let filterAdded = false;
-      if (filter !== null && !containsFilter(state.filters, filter)) {
-        if (filter.project_path_prefix !== undefined) {
-          await this.#assertPathMatchable();
-        }
-        await this.#writeJsonFile(FILES.purgeProgress, {
-          filter,
-          schema_version: 1,
-          stage: "filter_saved",
-        });
-        await this.#checkpoint("purge:progress-recorded");
-        await this.#saveFilter(filter);
-        filterAdded = true;
-        await this.#checkpoint("purge:filter-appended");
-      }
-
-      // Stage 3 onwards: sweep every saved filter.
-      addCounts(totals, await this.#finishPurge(null));
-      return {
-        ...totals,
-        filter_added: filterAdded || resumedFilterSaved,
-        filters: (await this.readPurgeFilters()).length,
-        resumed_from: resumed?.stage ?? null,
-      };
+      return this.#purgeLocked(filter);
     });
+  }
+
+  /** `purge` under the lock: stages 2 onwards. */
+  async #purgeLocked(filter: PurgeFilter | null): Promise<PurgeResult> {
+    const resumed = await this.#readJsonFile(
+      FILES.purgeProgress,
+      PurgeProgressSchema,
+    );
+    const totals = emptyCompaction();
+    let resumedFilterSaved = false;
+    if (resumed?.stage === "filter_saved") {
+      // Stopped around saving its filter: save it (if it was not), then
+      // the sweep below finishes the purge. A path filter needs a usable
+      // key, as when it was first requested.
+      if (resumed.filter.project_path_prefix !== undefined) {
+        await this.#assertPathMatchable();
+      }
+      resumedFilterSaved = await this.#saveFilter(resumed.filter);
+    } else if (resumed !== null) {
+      addCounts(totals, await this.#finishPurge(resumed));
+    }
+
+    // Stage 2: persist the filter before anything is removed. Progress,
+    // holding the filter, is recorded first, so an interruption anywhere
+    // is reported by status and finished by `purge --resume`.
+    const state = await this.#readPurgeState();
+    let filterAdded = false;
+    if (filter !== null && !containsFilter(state.filters, filter)) {
+      if (filter.project_path_prefix !== undefined) {
+        await this.#assertPathMatchable();
+      }
+      await this.#writeJsonFile(FILES.purgeProgress, {
+        filter,
+        schema_version: 1,
+        stage: "filter_saved",
+      });
+      await this.#checkpoint("purge:progress-recorded");
+      await this.#saveFilter(filter);
+      filterAdded = true;
+      await this.#checkpoint("purge:filter-appended");
+    }
+
+    // Stage 3 onwards: sweep every saved filter.
+    addCounts(totals, await this.#finishPurge(null));
+    return {
+      ...totals,
+      filter_added: filterAdded || resumedFilterSaved,
+      filters: (await this.readPurgeFilters()).length,
+      resumed_from: resumed?.stage ?? null,
+    };
+  }
+
+  /**
+   * Counts what `purge(criteria)` would remove, writing nothing. Refuses
+   * what `purge` refuses (a pending reset-key, a path criterion without a
+   * usable key), so the confirmation is not shown for a purge that fails.
+   */
+  async previewPurge(criteria: PurgeCriteria | null): Promise<PurgePreview> {
+    await this.assertNoResetPending();
+    if (!(await this.#directoryExists()))
+      return { tombstones: 0, utterances: 0 };
+    const filter = criteria === null ? null : this.#purgeFilter(criteria);
+    const progress = await this.#readJsonFile(
+      FILES.purgeProgress,
+      PurgeProgressSchema,
+    );
+    const pendingFilter =
+      progress?.stage === "filter_saved" ? progress.filter : null;
+    if (
+      filter?.project_path_prefix !== undefined ||
+      pendingFilter?.project_path_prefix !== undefined
+    ) {
+      await this.#assertPathMatchable();
+    }
+    const state = await this.#readPurgeState();
+    const { ids } = await this.#matchRecords({
+      copies: state.copies,
+      filters: [
+        ...state.filters,
+        ...(pendingFilter === null ? [] : [pendingFilter]),
+        ...(filter === null ? [] : [filter]),
+      ],
+      ...(progress === null || progress.stage === "filter_saved"
+        ? {}
+        : { ids: progress.utterance_ids }),
+    });
+    const matched = new Set(ids);
+    const preview = { tombstones: 0, utterances: 0 };
+    await this.#forEachLine(FILES.utterances, (line) => {
+      const record = peekDataRecord(line);
+      if (record.type === "superseded" || !matched.has(record.utterance_id)) {
+        return;
+      }
+      if (record.type === "utterance") preview.utterances += 1;
+      else preview.tombstones += 1;
+    });
+    return preview;
   }
 
   /**
@@ -1065,7 +1417,10 @@ export class ConversationStore {
         damaged.push(error.file!);
         return fallback;
       });
-    const [key, resetPending, progress, filters] = present
+    const projects: (UtteranceRecord["project"] & { readonly id: string })[] =
+      [];
+    const supersededIds = new Set<string>();
+    const [key, resetPending, progress, filters, , checkpoints] = present
       ? await Promise.all([
           this.#keyState(),
           this.readResetPending(),
@@ -1076,18 +1431,37 @@ export class ConversationStore {
           orDamaged<PurgeFilter[] | null>(this.readPurgeFilters(), null),
           orDamaged(
             this.#forEachRecord((record) => {
-              if (record.type === "superseded") counts.superseded += 1;
-              else if (record.type === "expired") counts.tombstones += 1;
+              if (record.type === "superseded") {
+                counts.superseded += 1;
+                supersededIds.add(record.utterance_id);
+              } else if (record.type === "expired") counts.tombstones += 1;
               else {
                 counts.total += 1;
                 bySource[record.source] += 1;
+                projects.push({ ...record.project, id: record.utterance_id });
               }
             }),
             undefined,
           ),
+          orDamaged(
+            this.#readJsonFile(FILES.checkpoints, CheckpointsFileSchema),
+            null,
+          ),
         ])
-      : ([{ key_id: null, state: "missing" }, null, null, []] as const);
-    return buildStatus(
+      : ([
+          { key_id: null, state: "missing" },
+          null,
+          null,
+          [],
+          undefined,
+          null,
+        ] as const);
+    // A history copy linked to its transcript copy is one utterance.
+    const tally = new ProjectTally();
+    for (const project of projects) {
+      if (!supersededIds.has(project.id)) tally.add(project);
+    }
+    const status = buildStatus(
       present,
       key,
       resetPending,
@@ -1097,6 +1471,22 @@ export class ConversationStore {
       // Reads ran concurrently; report in a stable order.
       damaged.filter((file) => file !== FILES.purgeProgress).sort(),
     );
+    const read = checkpoints ?? emptyCheckpoints();
+    return {
+      ...status,
+      ingest: summarizeIngest(read),
+      projects: tally.summary(),
+      warnings: [
+        ...status.warnings,
+        ...filesWithUnknownFormat(read).map((file) => ({
+          code: "CONVERSATION_SOURCE_FORMAT_UNKNOWN",
+          // The file name only: the directories above it name the user.
+          message: `${file.source} log ${basename(file.path)} has ${(file.ratio * 100).toFixed(1)}% lines in an unknown format; its format may have changed.`,
+          remedy:
+            "Update repo-knowledge; if it is current, report the log format version (not its content)",
+        })),
+      ],
+    };
   }
 
   /** Runs purge from the recorded stage to the end, then drops progress. */
@@ -1591,16 +1981,15 @@ export class ConversationStore {
     );
   }
 
-  async #withLock<T>(callback: () => Promise<T>): Promise<T> {
+  async #withLock<T>(
+    callback: () => Promise<T>,
+    lockTimeoutMs = this.#lockTimeoutMs,
+  ): Promise<T> {
     const root = resolveStorageRoot(this.#storageRoot);
     await ensurePrivateDirectory(root);
     await this.#directoryExists();
     await ensurePrivateDirectory(this.directory);
-    return withPosixFileLock(
-      this.#path(FILES.lock),
-      this.#lockTimeoutMs,
-      callback,
-    );
+    return withPosixFileLock(this.#path(FILES.lock), lockTimeoutMs, callback);
   }
 
   #path(file: string): string {
@@ -1633,7 +2022,7 @@ function buildStatus(
   filters: number | null,
   utterances: ConversationStatus["utterances"],
   damaged: readonly string[],
-): ConversationStatus {
+): Omit<ConversationStatus, "ingest" | "projects"> {
   const warnings: ConversationWarning[] = damaged.map((file) => ({
     code: "CONVERSATION_DATA_CORRUPT",
     message: `${file} contains a record that does not match its schema; counts may be incomplete.`,
@@ -1777,6 +2166,7 @@ function withUsablePath(draft: UtteranceDraft): UtteranceDraft {
 function buildUtteranceRecord(
   draft: UtteranceDraft,
   config: ConversationDistillationConfig,
+  masking: ConversationRedactionOptions,
   maskingVersion: string,
   text: {
     readonly digest: string;
@@ -1787,7 +2177,7 @@ function buildUtteranceRecord(
   path: StoredProjectPath | null,
 ): UtteranceRecord | null {
   const mask = (value: string, limit: number) =>
-    maskToFixpoint(value, limit, config.redactTerms);
+    maskToFixpoint(value, limit, masking);
   const withContext =
     config.assistantContext.enabled &&
     draft.source_origin === "transcript" &&
@@ -1838,15 +2228,15 @@ function buildUtteranceRecord(
  * the write, not in the read schema, so stored records keep the rules
  * recorded in `masking_version`.
  */
-function maskToFixpoint(
+export function maskToFixpoint(
   value: string,
   limit: number,
-  redactTerms: readonly string[],
+  masking: ConversationRedactionOptions,
 ): {
   readonly redactions: readonly ConversationRedactionCount[];
   readonly text: string;
 } {
-  let masked = redactConversationText(value, { redactTerms });
+  let masked = redactConversationText(value, masking);
   let redactions: readonly ConversationRedactionCount[] = masked.redactions;
   let text = truncateMaskedText(masked.text, limit);
   for (let round = 0; text !== masked.text; round += 1) {
@@ -1854,15 +2244,37 @@ function maskToFixpoint(
     // not settling is a masking bug, not a bad draft.
     /* c8 ignore next */
     if (round === 4) throw new Error("conversation masking did not settle");
-    masked = redactConversationText(text, { redactTerms });
+    masked = redactConversationText(text, masking);
     redactions = mergeRedactionCounts(redactions, masked.redactions);
     text = truncateMaskedText(masked.text, limit);
   }
   return { redactions, text };
 }
 
+/**
+ * The OS user running the process: the account whose logs are read. None
+ * when the platform cannot tell (no passwd entry for the uid).
+ */
+export function localAccountNames(): readonly string[] {
+  try {
+    return [userInfo().username];
+  } catch {
+    return [];
+  }
+}
+
 function sha256Text(value: string): string {
   return `sha256:${computeByteSha256(value)}`;
+}
+
+/** The `text_digest` an utterance with this raw text is stored under. */
+export function storedTextDigest(
+  text: string,
+  masking: ConversationRedactionOptions,
+): string {
+  return sha256Text(
+    maskToFixpoint(text, MAX_UTTERANCE_TEXT_CHARACTERS, masking).text,
+  );
 }
 
 /**
@@ -1920,7 +2332,8 @@ function isCompleteJson(text: string): boolean {
   }
 }
 
-function retentionCutoff(
+/** Utterances older than this (epoch ms) are expired; null keeps all. */
+export function retentionCutoff(
   config: ConversationDistillationConfig,
   now: Date,
 ): number | null {

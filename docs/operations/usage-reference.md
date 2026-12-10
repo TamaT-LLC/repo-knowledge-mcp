@@ -16,21 +16,22 @@ repository を位置引数と `--repo` の両方で指定しないでくださ�
 | --- | --- |
 | `setup [repo]` | 対話設定と初回同期。`--since <iso>` または `--all-history`、機械可読出力には `--json` |
 | `doctor [repo]` | 認証、設定、storage、canonical data、projection の診断 |
-| `sync [repo]` | 増分同期。`--since <iso>` の境界規則は後述。`--max-prs <n>` で 1 回の処理件数を制限 |
-| `schedule install <repo>` | sync の定期実行を登録。`--interval <minutes>`（既定 60）、`--max-prs <n>`、`--dry-run`。macOS は LaunchAgent を登録し、Linux は crontab 行を出力するだけ |
+| `sync [repo]` | 増分同期。`--since <iso>` の境界規則は後述。`--max-prs <n>` で 1 回の処理件数を制限。`--ingest-conversations` で同期の後に会話ログを取り込む |
+| `schedule install <repo>` | sync の定期実行を登録。`--interval <minutes>`（既定 60）、`--max-prs <n>`、`--dry-run`、`--ingest-conversations`。macOS は LaunchAgent を登録し、Linux は crontab 行を出力するだけ |
 | `schedule uninstall <repo>` | 定期実行を解除。`--dry-run` で確認のみ |
 | `schedule status [repo]` | 登録済みの定期実行を JSON で表示 |
-| `schedule print <repo>` | launchd plist または crontab 行だけを出力。`--format launchd\|cron` |
+| `schedule print <repo>` | launchd plist または crontab 行だけを出力。`--format launchd\|cron`、`--ingest-conversations` |
 | `ingest [repo] <pr>` | PR 番号を指定して一件取得 |
 | `distill [repo]` | Provider Adapter が許可された pending job の処理 |
 | `list [repo]` | knowledge の一覧。`--status proposed` などで絞り込み |
 | `review [repo]` | 候補と変更提案を一つの TTY session で確認 |
 | `stats [repo]` | JSON 集計。`--bucket total` または `--bucket day --since <iso> --until <iso>` |
 | `export [repo] --bootstrap` | 明示した repository または workspace を含む `get_rules` の呼び出し指示を出力。ルール本文の一括 export は未対応 |
-| `serve` | stdio MCP server を起動。repository は `--repo` または `--workspace` で指定 |
+| `serve` | stdio MCP server を起動。repository は `--repo` または `--workspace` で指定。`--allow-conversation-ingest` で `ingest_conversations` tool を公開 |
 | `reindex [repo]` | canonical data から `index.sqlite` を再構築 |
 | `redistill [repo] <selector>` | `--all`、`--author <login>`、`--prompt-version <version>`、`--failed`、`--outdated` の一つで再処理対象を選択 |
 | `reconcile [repo] --write-derived-metadata` | 導出した metadata を明示的に保存 |
+| `ingest-conversations` | 会話ログを会話データ領域へ取り込む。`--source claude-code\|codex\|all`、`--since <iso>`、`--dry-run`。詳細は[会話ログの取り込み](#conversation-ingest) |
 | `conversations <status\|purge\|reset-key>` | 会話データ領域の確認と削除。詳細は[会話データの管理](#conversation-data) |
 
 `redistill --outdated` は現在の prompt、schema、trust policy に対応する job がない thread だけを対象にします。
@@ -625,12 +626,14 @@ npm run quality:gate
 ## 会話データの管理
 
 会話ログ蒸留（[設計書](../design/conversation-log-distillation.md)）の取り込み先は、canonical store とは別の会話データ領域 `~/.repo-knowledge/conversations/` です。
-現時点で提供しているのは、この領域の確認・削除・鍵の作り直しを行う command と、設定ファイルの読み込みです。
-取り込み処理そのものは後続の変更で追加します。
+取り込みは[会話ログの取り込み](#conversation-ingest)、この領域の確認・削除・鍵の作り直しは下の command で行います。
+発言の分類、job の作成、蒸留は後続の変更で追加します。
 
 設定は `~/.repo-knowledge/conversation-distillation.json` に置きます。
 ファイルがなければ会話の取り込みは無効です。
-symlink は拒否します。group や others に何らかの権限（読み・書き・実行）がある場合は、取り込みが設定を読み込むときに 600 に矯正します（取り込みは後続の変更で追加します）。`conversations status` は権限を報告するだけで、変更しません。
+symlink は拒否します。group や others に何らかの権限（読み・書き・実行）がある場合は、取り込みが設定を読み込むときに 600 に矯正します（`--dry-run` は矯正しません）。`conversations status` は権限を報告するだけで、変更しません。
+`repo-knowledge setup` の最後に、Claude Code と Codex のログを取り込むかを尋ねます（既定はどちらも取り込まない）。どちらかを選ぶとこのファイルを作成します。ファイルがすでにある場合は尋ねず、上書きもしません。
+書き込みに失敗しても setup は最後まで進み、取り込みが無効のままか、有効になった可能性があるかを通知します。後者の場合は `conversations status` で確かめてください。
 
 ```json
 {
@@ -650,7 +653,7 @@ symlink は拒否します。group や others に何らかの権限（読み・�
 
 | command | 用途 |
 | --- | --- |
-| `conversations status [--json]` | 設定の要約、保存件数、鍵の状態、警告を JSON で出力する。発言本文は出力しない |
+| `conversations status [--json]` | 設定の要約、保存件数、取り込み統計、プロジェクトの解決状況、鍵の状態、警告を JSON で出力する。発言本文は出力しない |
 | `conversations purge --session <id>` | 指定 session の発言を削除する |
 | `conversations purge --before <iso>` | 指定時刻より前の発言を削除する |
 | `conversations purge --source <claude-code\|codex>` | 指定 source の発言を削除する |
@@ -659,6 +662,9 @@ symlink は拒否します。group や others に何らかの権限（読み・�
 | `conversations reset-key [--restart]` | HMAC 鍵を作り直し、保存済みの発言、episode、checkpoint、route cache を破棄する |
 
 `purge` の条件は一度に一つだけ指定します。
+`--yes` を付けずに実行すると、削除の前に条件と、その時点で一致する発言と期限切れ tombstone の件数を表示して確認します。
+件数には、保存済みの削除条件と中断した purge に一致するものも含みます。
+件数は確認の前に数えるため、確認の間に取り込みが入ると実際の削除件数と変わることがあります。実際に削除した件数は結果の JSON の `removed_utterances` と `removed_tombstones` で確認してください。
 削除条件は `purge-filters.json` に保存され、以後の取り込みでも同じ条件の発言は保存されません。
 `reset-key` も削除条件を保持するので、次回の取り込みで source を読み直しても削除済みの発言は戻りません。
 `reset-key` の後に戻るのは、元のログがまだ残っている発言だけです。ログが消えた期間の発言は戻りません。
@@ -686,6 +692,50 @@ symlink は拒否します。group や others に何らかの権限（読み・�
 保存済みの発言を作り直してよい場合は、`purge-progress.json` を消してから `reset-key` を実行します。
 条件は purge の 2 段目で保存済みなので、消しても以後の取り込みには適用されます。
 
+<a id="conversation-ingest"></a>
+
+### 会話ログの取り込み
+
+`repo-knowledge ingest-conversations` は、設定で有効にした source のログをローカルで読み、修正の兆候（否定や訂正の語、「今後は」などの将来への指示、中断や拒否の直後、繰り返しの指示）がある人の発言だけを、マスクしてから `utterances.jsonl` に保存します。
+ネットワーク、`gh`、LLM は使いません。結果は件数だけの JSON で、発言本文やパスは出力しません。
+
+| source | 読むファイル |
+| --- | --- |
+| Claude Code（`sources.claudeCode.home`、既定 `~/.claude`） | `history.jsonl` と `projects/*/*.jsonl`。subagent の会話ファイルは開かない |
+| Codex（`sources.codex.home`、既定 `~/.codex`） | `history.jsonl` と `sessions/**/*.jsonl` |
+
+- 取り込まないもの: ツール結果、`<system-reminder>` などの注入テキスト、slash command、自動化テンプレート（`automationPatterns` で追加）、SDK や `codex exec` からの発言（`sdkAllowlist` に一致したものは人間度 `medium` で取り込む）、repo-knowledge 自身が一時ディレクトリで動かした会話。
+- シンボリックリンク: source のホームと利用者のホームの外を指すリンクはたどりません。開いたファイルの実体がホームの外にある場合（途中のディレクトリが外へのリンクに差し替えられた場合を含む）は読みません。Linux では `/proc/self/fd` で開いたファイルそのものを確かめます。`/proc` がない環境（macOS など）での残存リスクは、[設計書のセキュリティ](../design/conversation-log-distillation.md#cd-security)に記載しています。
+- 人間度: 委託文や他エージェントの報告の形式、直前の出力から 5 秒未満の長文、セッション冒頭からの同じ形式、未知の起点は人間度を下げます（`high`、`medium`、`low`）。
+- 貼り付け: `<pasted_content>`、ログ行が大半の段落、長い発言の長い段落は貼り付けとして 300 字に切り詰め、兆候の判定に使いません。
+- 文脈: 直前のアシスタント発言をマスクしてから先頭 500 字まで保存します（`assistantContext.enabled: false` で保存しない）。
+- 重複: 同じメッセージ、10 分以内の同じ発言の再送、history と会話ファイルの同じ発言は一件にまとめます。先に history の写しを保存していた場合は、会話ファイル側を残して `superseded` で結びます。保持期限（`retentionDays`）を過ぎた保存済みの発言は、照合に使いません。
+- セッション ID のない history は、プロジェクトごとに 2 時間の無操作で区切った擬似セッションにまとめます。
+- 増分: ファイルごとの位置を `checkpoints.json` に記録し、追記分だけを読みます。書きかけの最後の行は次回に読み、縮んだり置き換えられたりしたファイルは最初から読み直します。読み取りエラーや MCP の時間切れで途中で止まったファイルは、次回その位置から読み直します。`--since` は取り込む発言の時刻を絞るだけで、読んだ位置は進みます。
+- 消えたログ: 一覧から消えたファイルの位置は記録から外します。ホームやその下のディレクトリが一時的に読めない間は、そのソースの位置をすべて残し、読めるようになった後にその位置から読み直します。
+- 試し実行: `--dry-run` の件数は目安です。同じ実行での cwd の解決し直しによる付け替えと除外を、重複の判定に反映しません。
+
+プロジェクトは git の origin（削除された `.claude/worktrees/<name>` は元のリポジトリ）、`workspaceMappings` の最長一致、前回の解決結果の順に解決します。
+登録済みなら `repository`、origin はあるが未登録なら `unregistered`、origin のないディレクトリなら `no_repository`、cwd が消えていて解決できなければ `unresolved` です。
+git が答えられなかった場合（タイムアウト、所有者の不一致や権限のエラー）も `unresolved` として保留し、次回の取り込みで解決し直します。
+登録済みの複数のリポジトリが同じ名前（現在の名前と別のリポジトリの旧名）を持つ場合は、どちらにも割り当てずに `unregistered` として保留します。
+`conversations status` の `projects` は、未登録リポジトリの名前と保留中の件数、`unresolved` の件数と代表的なパスの接頭辞（マスク後）、`setup` での登録と `workspaceMappings` での対応付けの案内を表示します。
+複数のリポジトリに当てはまる名前には `ambiguous: true` を付け、どちらかの登録か旧名を外す案内を表示します。
+未登録や未解決の発言は、登録や対応付けの後の取り込みで解決し直します。
+既知の制約: 保存済みの発言は cwd を大文字小文字を区別しない形でしか持ちません。大文字小文字を区別するファイルシステムで大文字小文字だけが異なる cwd があり、`route-cache.json` が失われた後に保留中の発言を解決し直すと、もう片方の cwd の結果で付け替えたり、`excludeProjects` に一致して消したりすることがあります。
+ファイルごとに未知の形式の行が 5% を超えると、`conversations status` と `doctor` が `CONVERSATION_SOURCE_FORMAT_UNKNOWN` で警告します。
+
+定期実行するには、同期の定期実行に `--ingest-conversations` を付けます。設定ファイルがなければ何もしません。
+
+```console
+repo-knowledge schedule install owner/repository --ingest-conversations
+```
+
+MCP client から取り込む場合は `serve --allow-conversation-ingest` で起動します。
+`ingest_conversations` tool は `dry_run` だけを受け取り（source、パス、期間は指定できない）、件数だけを返します。
+実行間隔の下限は 15 分で、`dry_run` や同時の呼び出しも数えます。下限より早い呼び出しは `rate_limited` と再試行の時刻を返します。
+フラグなしで起動した server は、この tool を一覧に出しません。
+
 ### 多めにマスクされるもの
 
 マスクは漏れを防ぐことを優先するため、秘密情報でないものも置換されることがあります。
@@ -704,12 +754,15 @@ symlink は拒否します。group や others に何らかの権限（読み・�
 マスクは既知の形の秘密情報とユーザー名を含むパスを対象にしており、次のものは残ることがあります。
 残したくない語は `redactTerms` に登録してください。
 
+- `password:` のようにキー名で行が終わり、値だけを次の行に書いたもの（`password:\n  hunter2` の `hunter2`）。YAML の入れ子のキーを壊さないよう、値は区切りと同じ行にあるものだけを対象にしているためです
 - `password`、`token`、`secret`、`pwd`、`api_key`、`private_key` などを含まないキー名への代入（`pin=1234` など）と、これらの語の直後に `_` や `-` を挟まず文字が続くキー名への代入。`password`、`passwd`、`secret`、`token`、`api_key` の場合は 16 文字未満の値だけが残り（`tokens=abc`、`passwordHash=x`、`secretKey=abc`）、`pwd`、`passphrase`、`private_key` の場合は、英字と数字を両方含む 32 文字以上の値（別の規則で置換されます）を除いて残ります（`pwdHash=…`、`privateKeyId=…`）
 - `-u user:pass` と MySQL の `-p<pass>` 以外の形でコマンド引数に書いた認証情報
 - 既知の接頭辞（`glpat-`、`hf_`、`sk_live_` など）がなく、区切り文字で 32 文字未満に分かれるトークン。接頭辞があっても数字を含まないもの
 - `Authorization` header の外にある `Bearer` の後の、8 文字未満の値や英字だけの値
 - `/Users`、`/home`、`/usr/home`、`/var/home`、`/mnt/<drive>/Users`、`/Volumes/<disk>/Users`、`C:\Users` など、既知の置き場所以外にあるホームディレクトリのパス
-- 符号化ディレクトリ名で、アカウント名に `-` や `.` を含む場合の後半（`-Users-john-doe-repo` は `-Users-[REDACTED]-doe-repo` になります）。符号化した後は名前とパスの境目を区別できないためです
+- 符号化ディレクトリ名で、アカウント名に `-` や `.` を含む場合の後半（`-Users-john-doe-repo` は `-Users-[REDACTED]-doe-repo` になります）。符号化した後は名前とパスの境目を区別できないためです。
+  ただし、取り込みを実行している OS のユーザー名と、同じ発言（または同じ文脈）にある `/Users/<name>` や `/home/<name>` の `<name>` は、符号化した形（英数字以外を `-` にしたもの）を名前全体として置換します（`-Users-[REDACTED]-repo`）。
+  ほかのユーザーの名前を確実に消したい場合は、`redactTerms` に符号化した形（`john-doe`）でも登録してください
 - 第三者の氏名や社名（自動の氏名検出は行いません）
 
 ## storage と直接編集
