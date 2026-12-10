@@ -317,12 +317,9 @@ export function rejectConversationCandidate(
   }
   const text = `${candidate.rule}\n${candidate.detail}`;
   if (context.global) {
-    const lowered = text.toLowerCase();
     if (
       /\b(session|project)-\d+\b/u.test(text) ||
-      context.properNames.some(
-        (name) => name.length > 0 && lowered.includes(name.toLowerCase()),
-      )
+      context.properNames.some((name) => namesProperName(text, name))
     ) {
       return "a global rule names a repository, path, or alias";
     }
@@ -331,6 +328,21 @@ export function rejectConversationCandidate(
     return "the rule asks for an unsafe operation";
   }
   return null;
+}
+
+/**
+ * True when `text` names `name` as a whole token: not inside a longer run of
+ * ASCII letters and digits (`app` is not in `happy` or `approval`). An
+ * `owner/name` or a path matches in any case; a bare name only in its own
+ * case, so the repository `api` does not reject the word `API`.
+ */
+function namesProperName(text: string, name: string): boolean {
+  if (name.length === 0) return false;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return new RegExp(
+    `(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`,
+    name.includes("/") ? "iu" : "u",
+  ).test(text);
 }
 
 function deepFreeze<T>(value: T): T {

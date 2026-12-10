@@ -641,6 +641,7 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - extract と finalize の間に保存期間で消えた発言を根拠にした evidence は作らない。`supports` の発言がすべて消えた候補は、ナレッジも変更提案も作らずに捨てる。変更提案の紐付け record には、新しく作った evidence だけでなく、引用した発言の既存の active な evidence も入れる。finalize で削除条件に当たった job は `Obsoleted` にし、receipt を書かない
 - finalize の材料として返す既存ナレッジ（`possible_matches`）も、候補と同じ送信前の機密検査に通す。PR 用の finalize の prepare と同じく、通らなければ返さずに job を `Failed`（system、`sensitive_content_detected`）にする。extract の submit では receipt を書かずに `SENSITIVE_CONTENT_DETECTED` を返し、lease し直した finalize の prepare では `blocked_jobs` に理由を返す
 - lease が切れた finalize を prepare し直すときは、送信の方針をもう一度当てる。候補が引用した発言のどれかを方針が拒否するようになっていれば、候補の一部だけを送ることはせず（候補の集合は extract の receipt に結ばれている）、job を `transmission_denied_by_policy` で failed にする
+- global の候補の固有名の検査は、送った発言の `owner/name`、名前、パス、パスの末尾を、前後が ASCII の英数字でない語として照合する（`app` は `happy` や `approval` に当たらない）。`owner/name` とパスは大文字小文字を区別せず、名前だけのものは同じ表記に限る（リポジトリ `api` は語の `API` に当たらない）
 - 貼り付けだけの根拠は、`paste` の flag があり修正シグナルがない発言とする
 - 送信した字数は経路ごとに `conversations/transmission-stats.json`（`.lock` の下）に足し、`conversations status` の `transmitted_characters` で示す
 - `ingest-conversations` の purge の再実行にも canonical への後続処理（evidence の withdrawn）を渡す。送信の方針（`repoPolicies` と `excludeProjects` の名前）は `distill-conversations` と prepare で同じ関数を使う

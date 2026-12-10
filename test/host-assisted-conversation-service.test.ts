@@ -2076,6 +2076,35 @@ describe("rejectConversationCandidate", () => {
     ).toBeNull();
   });
 
+  it.each([
+    ["Update the API reference with every endpoint change.", "octo/api"],
+    ["Prefer rapid feedback over long test runs.", "octo/api"],
+    ["Ask for approval before merging.", "octo/app"],
+    ["Cover the happy path before edge cases.", "octo/app"],
+  ])("accepts %s for a global job from %s", (rule, name) => {
+    expect(
+      rejectConversationCandidate(
+        candidate([`utt_${"b".repeat(32)}`], { rule }) as never,
+        { global: true, properNames: [name, name.split("/")[1]!], sent },
+      ),
+    ).toBeNull();
+  });
+
+  it.each([
+    ["Run the app tests before committing.", ["octo/app", "app"]],
+    ["Seen in OCTO/APP before.", ["octo/app", "app"]],
+    ["Edit ~/work/app/src first.", ["~/work/app", "app"]],
+    ["appの設定を先に確認する。", ["octo/app", "app"]],
+    ["Read the my.repo_v2-x docs.", ["octo/my.repo_v2-x", "my.repo_v2-x"]],
+  ])("rejects %s for a global job from %j", (rule, properNames) => {
+    expect(
+      rejectConversationCandidate(
+        candidate([`utt_${"b".repeat(32)}`], { rule }) as never,
+        { global: true, properNames, sent },
+      ),
+    ).not.toBeNull();
+  });
+
   it("accepts a positive scope pattern", () => {
     expect(
       rejectConversationCandidate(
