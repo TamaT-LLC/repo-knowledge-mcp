@@ -77,6 +77,23 @@ const DENIED = {
   repo_id: "R_secret",
 };
 
+const SCRATCH = {
+  kind: "no_repository" as const,
+  name_with_owner: null,
+  raw_path: "/home/tester/scratch",
+  repo_id: null,
+};
+
+function globalConfig() {
+  return config({
+    hostAssisted: {
+      allowConversationContentTransmission: true,
+      allowGlobalStore: true,
+      enabled: true,
+    },
+  });
+}
+
 let root: string;
 let now: number;
 let counter = 0;
@@ -1777,7 +1794,86 @@ describe("utterance identity", () => {
     );
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  it("M4-AC-054: a repository unregistered after its global job was made is not sent", async () => {
+    const context = await setup({ config: globalConfig() });
+    await save([
+      draft({ project: SCRATCH }),
+      draft({ project: { ...SCRATCH, raw_path: "/home/tester/notes" } }),
+      draft({ text: `${ASK} unregistered-marker` }),
+    ]);
+    await distill(context);
+    const [planned] = (await domain(join(root, "global"))).conversationJobs;
+    expect(planned!.member_utterance_ids).toHaveLength(3);
+    await unregister("R_app");
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const transmission = vi.spyOn(context.conversations, "recordTransmission");
+    const prepared = await context.service.prepare({
+      target: { kind: "global" },
+    });
+    if (prepared.state !== "prepared") throw new Error("not prepared");
+    const [job] = prepared.jobs as ConversationExtractJob[];
+    expect(job!.utterances).toHaveLength(2);
+    expect(JSON.stringify(prepared)).not.toContain("unregistered-marker");
+    expect(transmission).toHaveBeenCalledWith(
+      "host_assisted",
+      job!.conversation_content_characters,
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("M4-AC-054: fails a global finalize resume whose candidates cite a repository unregistered since", async () => {
+    const context = await setup({ config: globalConfig() });
+    await save([
+      draft({ project: SCRATCH }),
+      draft({ project: { ...SCRATCH, raw_path: "/home/tester/notes" } }),
+      draft(),
+    ]);
+    await distill(context);
+    const prepared = await context.service.prepare({
+      target: { kind: "global" },
+    });
+    if (prepared.state !== "prepared") throw new Error("not prepared");
+    const [job] = prepared.jobs as ConversationExtractJob[];
+    expect(job!.utterances).toHaveLength(3);
+    const extracted = await extract(context, job!, {
+      candidates: [
+        candidate(
+          job!.utterances.map((u) => u.id),
+          {
+            rule: "Run the unregistered-marker suite before committing.",
+          },
+        ),
+      ],
+      skip_reason: null,
+    });
+    expect(extracted.state).toBe("merge_decision_required");
+    now += 6 * 60_000;
+    await unregister("R_app");
+    const resumed = await context.service.prepare({
+      target: { kind: "global" },
+    });
+    if (resumed.state !== "prepared") throw new Error("not prepared");
+    expect(resumed.jobs).toEqual([]);
+    expect(resumed.blocked_jobs).toEqual([
+      expect.objectContaining({
+        job: expect.objectContaining({ state: "failed" }),
+        reason: "transmission_denied_by_policy",
+      }),
+    ]);
+    expect(JSON.stringify(resumed)).not.toContain("unregistered-marker");
+  });
 });
+
+/** Removes a repository from repositories.json, as unregistering would. */
+async function unregister(repoId: string) {
+  const path = join(root, "repositories.json");
+  const document = JSON.parse(await readFile(path, "utf8")) as {
+    repositories: Record<string, unknown>;
+  };
+  delete document.repositories[repoId];
+  await writeFile(path, `${JSON.stringify(document)}\n`);
+}
 
 describe("assembleConversationInput", () => {
   function record(

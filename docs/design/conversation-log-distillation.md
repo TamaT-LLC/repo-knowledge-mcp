@@ -634,7 +634,7 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - prepare は、削除条件の照合から最後の lease までを会話データ領域の `.lock` の下で行う（[同時実行](#cd-concurrency)）。削除、取り込み、`reset-key` の実行中は、それが終わるまで待つ
 - `finalize_handle` は、`snap_` ID を前提とする `RuntimeFinalizeContextStore` ではなく、サーバーのプロセス内の表で発行する。サーバーを再起動したら、期限切れを待って prepare からやり直す
 - extract の prepare が送った発言 ID は、job と lease の世代ごとにサーバーのプロセス内の表に控える。submit の根拠の照合は、控えた ID のうち今の方針でも送れるものに対して行う。方針は送った発言を減らすことはあっても増やさない。控えがない lease（サーバーを再起動した後など）の extract は `STALE_LEASE` で拒み、期限切れを待って prepare からやり直す。lease の record の schema は PR 用と共有の厳密なもので、旧版が読めなくなるため ID は canonical に書かない
-- prepare の時点で送れない job（機密情報の検出、送信の拒否、上限超過など）は、lease して同じ transaction で `Failed`（system）にし、`blocked_jobs` に理由を返す。prepare は送信の方針を毎回確かめ直し、送れる発言が一つも残らなければ `transmission_denied_by_policy` とする
+- prepare の時点で送れない job（機密情報の検出、送信の拒否、上限超過など）は、lease して同じ transaction で `Failed`（system）にし、`blocked_jobs` に理由を返す。prepare は送信の方針を毎回確かめ直し（job を作った後に登録簿から外したリポジトリの発言も、計画と同じく送れないものに数える）、送れる発言が一つも残らなければ `transmission_denied_by_policy` とする
 - merge の候補検索は FTS の `literal_terms`（語の OR）で、カテゴリは絞らない。候補ごとに上位 8 件と、job の構成発言がすでに evidence を持つナレッジを返す
 - `contradicts` の新旧は、双方の `supports` の最も新しい時刻で比べる（対象側は PR evidence の `observed_at` も数える）。同時刻は候補が新しくないとみなし、対象に evidence がなければ候補が新しいとみなす。候補が古いか同時刻の場合と、active な対象への提案の場合は、対象に `contradicts` の evidence を付ける
 - extract と finalize の間に保存期間で消えた発言を根拠にした evidence は作らない。`supports` の発言がすべて消えた候補は、ナレッジも変更提案も作らずに捨てる。変更提案の紐付け record には、新しく作った evidence だけでなく、引用した発言の既存の active な evidence も入れる。finalize で削除条件に当たった job は `Obsoleted` にし、receipt を書かない

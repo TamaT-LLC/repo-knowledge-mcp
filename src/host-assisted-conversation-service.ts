@@ -398,6 +398,7 @@ export class HostAssistedConversationService {
     }
     const policies = await this.#options.policies();
     const pathExcluded = await this.#pathExcluded(loaded);
+    const registered = await this.#registeredRepositories();
     const jobs: (ConversationExtractJob | ConversationFinalizeJob)[] = [];
     const blocked: ConversationBlockedJob[] = [];
     let characters = 0;
@@ -408,6 +409,7 @@ export class HostAssistedConversationService {
         loaded,
         policies,
         pathExcluded,
+        registered,
       );
       const prepared =
         job.state === "awaiting_finalize"
@@ -460,6 +462,7 @@ export class HostAssistedConversationService {
       loaded,
       await this.#options.policies(),
       await this.#pathExcluded(loaded),
+      await this.#registeredRepositories(),
     );
     // A citation must name an utterance this lease sent that a policy still
     // allows: a policy may remove from what was sent, never add to it.
@@ -1205,6 +1208,7 @@ export class HostAssistedConversationService {
       ReturnType<HostAssistedConversationServiceOptions["policies"]>
     >,
     pathExcluded: ReadonlySet<string>,
+    registered: ReadonlySet<string>,
   ): JobInput {
     const byId = new Map<string, UtteranceRecord>();
     const superseded = new Map<string, string>();
@@ -1225,7 +1229,8 @@ export class HostAssistedConversationService {
       const allowed =
         !pathExcluded.has(record.utterance_id) &&
         (project.kind === "repository"
-          ? !policies.isDenied(project.repo_id!) &&
+          ? registered.has(project.repo_id!) &&
+            !policies.isDenied(project.repo_id!) &&
             !policies.isExcluded(project.repo_id!)
           : project.kind === "no_repository");
       if (!allowed) {
@@ -1255,6 +1260,18 @@ export class HostAssistedConversationService {
       resolve: (id) => resolveUtteranceId(id, superseded),
       sent,
     };
+  }
+
+  /**
+   * Repo IDs with a store, as the planner counts them: a repository removed
+   * from the registry since its job was made is `unregistered` again.
+   */
+  async #registeredRepositories(): Promise<ReadonlySet<string>> {
+    return new Set(
+      (await this.#options.stores.existing()).flatMap((store) =>
+        store.kind === "repository" ? [store.repoId] : [],
+      ),
+    );
   }
 
   async #pathExcluded(
