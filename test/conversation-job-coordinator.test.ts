@@ -485,6 +485,30 @@ describe("ending jobs whose inputs are removed", () => {
       },
     );
 
+    it("is completed without parsing knowledge where nothing is failed", async () => {
+      await register(APP);
+      await save([draft(), draft()]);
+      await save([
+        draft({ project: SCRATCH, session_id: "lonely", text: "zzz qqq xxx" }),
+      ]);
+      const { conversations, distill } = setup();
+      await distill();
+      const storeRoot = await interrupt("after_prepared");
+      await writeFile(
+        join(storeRoot, "knowledge", "broken.md"),
+        "not a rule\n",
+      );
+
+      await expect(
+        conversations.purge({ session_id: "lonely" }),
+      ).resolves.toMatchObject({ removed_utterances: 1 });
+      // The job the transaction held was appended; the rule is fixed later.
+      await rm(join(storeRoot, "knowledge", "broken.md"));
+      expect(await jobsIn(storeRoot)).toEqual([
+        expect.objectContaining({ state: "pending" }),
+      ]);
+    });
+
     it("is recovered before distill-conversations plans", async () => {
       await register(APP);
       await save([draft(), draft()]);

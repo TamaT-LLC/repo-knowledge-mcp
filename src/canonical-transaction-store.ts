@@ -188,13 +188,14 @@ export class CanonicalTransactionStore {
   }
 
   /**
-   * Recovers interrupted transactions under the repository lock, then runs
-   * `read` under the same lock without refreshing the projection, so a
-   * reader of one events file does not parse every knowledge document.
+   * Completes interrupted transactions' canonical files under the
+   * repository lock, then runs `read` under the same lock. The projection
+   * is neither rebuilt nor refreshed (the next full recovery does that), so
+   * a reader of one events file does not parse every knowledge document.
    */
   async readRecovered<T>(read: () => Promise<T>): Promise<T> {
     return this.withRepoLock(async () => {
-      await this.recoverLocked();
+      await this.recoverLocked({ projection: false });
       return read();
     });
   }
@@ -497,7 +498,16 @@ export class CanonicalTransactionStore {
     await this.cleanupTransaction(request.transactionId);
   }
 
-  private async recoverLocked(): Promise<void> {
+  /**
+   * Finishes interrupted transactions. With `projection: false` the
+   * canonical files are completed and the transaction is marked committed,
+   * but the projection rebuild and the cleanup are left to the next full
+   * recovery (which only rebuilds a committed transaction), so a damaged
+   * knowledge document does not stop a reader of one events file.
+   */
+  private async recoverLocked(
+    options: { readonly projection?: boolean } = {},
+  ): Promise<void> {
     const transactionsDirectory = join(this.repositoryRoot, "transactions");
     const entries = await readdir(transactionsDirectory, {
       withFileTypes: true,
@@ -552,6 +562,7 @@ export class CanonicalTransactionStore {
         await this.writeCommittedMarker(manifest, manifestBytes, false);
       }
 
+      if (options.projection === false) continue;
       await this.projection.rebuild(transactionId);
       await this.cleanupTransaction(transactionId);
     }
