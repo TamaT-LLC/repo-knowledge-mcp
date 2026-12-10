@@ -628,7 +628,7 @@ npm run quality:gate
 
 会話ログ蒸留（[設計書](../design/conversation-log-distillation.md)）の取り込み先は、canonical store とは別の会話データ領域 `~/.repo-knowledge/conversations/` です。
 取り込みは[会話ログの取り込み](#conversation-ingest)、この領域の確認・削除・鍵の作り直しは下の command で行います。
-発言の分類、job の作成、蒸留は後続の変更で追加します。
+発言のクラスタ化と蒸留 job の作成は[会話ログの蒸留 job](#conversation-distill)の `distill-conversations` で行います。job の処理（モデルによる蒸留）とルール候補の作成は後続の変更で追加します。
 
 設定は `~/.repo-knowledge/conversation-distillation.json` に置きます。
 ファイルがなければ会話の取り込みは無効です。
@@ -746,7 +746,7 @@ MCP client から取り込む場合は `serve --allow-conversation-ingest` で�
 `repo-knowledge distill-conversations` は、取り込んだ発言から蒸留 job を作ります。この段階ではモデルを呼ばず、外部にも送信しません（job の処理は今後の版で追加します）。
 
 1. 同じセッションで 10 分以内（ちょうど 10 分を含む）に続いた発言を一つのエピソードにまとめます。保存済みのエピソードは後から広げないため、`distill-conversations` の実行後に届いた発言は、直前の発言から 10 分以内でも新しいエピソードになります（`--plan` はエピソードを保存しません）。
-2. エピソードの文字 3-gram の Jaccard 係数が 0.35 以上なら同じクラスタに入れます（コード、URL、パス、`[REDACTED]` は比較から除きます）。割り当ては `conversations/episodes.jsonl` に追記し、既存のクラスタは作り直しません。
+2. エピソードの文字 3-gram の Jaccard 係数が 0.35 以上なら同じクラスタに入れます（コード、URL、パス、`[REDACTED]` は比較から除きます）。新しいエピソードは、まず保存済みのエピソードと比べ、0.35 以上のものがあれば最も近いもののクラスタに入れます。残ったエピソードどうしを比べ、0.35 以上でつながるものを一つの新しいクラスタにします。そのため、新しいエピソードどうしが 0.35 以上でも、一方だけが既存のクラスタに入った場合は別のクラスタになります。割り当ては `conversations/episodes.jsonl` に追記し、既存のクラスタは作り直しません。
 3. 次の閾値を満たすクラスタに job を作ります。
 
 | 保存先 | 条件 |
@@ -758,7 +758,7 @@ MCP client から取り込む場合は `serve --allow-conversation-ingest` で�
 - 擬似セッション（セッション ID のない history）の発言は、同じプロジェクトの実セッションの発言と 10 分以内なら数えません。
 - 入力、マスクと検出器の版、設定から distillation key を求め、同じ key の job は作り直しません。前回の job が失敗していて再試行の上限（JSON 検証の再試行 1 回、または lease 3 回）に達していなければ、その job を再試行に戻します。purge や `reset-key` で失敗にした job は、上限に達していなくても同じ key では再試行しません（入力が変わって key が変われば新しい job を作ります）。
 - `--plan` は何も書き込まずに計画だけを出力します。`--limit` を超えた分と、`--store` や `--repo` の対象外のストアに作る分は `deferred` に数え、次回に回します。
-- 出力はクラスタ ID、job ID、件数だけの JSON で、発言本文、セッション ID、パスは出力しません。job のレコードはストアの `events/conversation_distillation.jsonl` に保存します。セッションはローカルの鍵による HMAC だけを持ちます。プロジェクトは、登録済みリポジトリなら `repo_id`、リポジトリのないディレクトリならパスの HMAC から作ったハッシュ（`prj_` で始まる）を持ち、生のパスは持ちません。
+- 出力は件数と、job ごとのクラスタ ID（`cluster_id`）、job ID（`job_id`。`--plan` では `null`）、発言数（`members`）、保存先のストア（`store_id`。リポジトリのストアならその `repo_id`、global ストアなら `rk:global`）、作成か再試行か（`action`: `create` \| `retry`）、理由（`reason`: `first` \| `new_evidence` \| `unfinished_end`）だけの JSON です。`store_id` はリポジトリを特定できる識別子なので、出力を共有するときは注意してください。発言本文、セッション ID、パスは出力しません。job のレコードはストアの `events/conversation_distillation.jsonl` に保存します。セッションはローカルの鍵による HMAC だけを持ちます。プロジェクトは、登録済みリポジトリなら `repo_id`、リポジトリのないディレクトリならパスの HMAC から作ったハッシュ（`prj_` で始まる）を持ち、生のパスは持ちません。
 
 ### 多めにマスクされるもの
 

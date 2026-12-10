@@ -34,7 +34,7 @@ import type { ResolvedRepository } from "./repository-registry.js";
 /** Which store's jobs could not be read; the message is left out. */
 export interface ConversationJobsError {
   readonly code: string;
-  /** The repository's repo_id, or `global`. */
+  /** The repository's repo_id, or `rk:global` for the global store. */
   readonly store_id: string;
 }
 
