@@ -5,7 +5,8 @@ export function isSupportedNodeVersion(value: string): boolean {
   if (match === null) return false;
   const major = Number(match[1]);
   const minor = Number(match[2]);
-  return (major === 22 && minor >= 13) || major >= 24;
+  // Keep in step with engines.node: the floors are the 2026-12-07 security releases.
+  return ((major === 22 || major === 24) && minor >= 24) || major >= 25;
 }
 
 export function unsignedFilesystemType(value: bigint | number): number {

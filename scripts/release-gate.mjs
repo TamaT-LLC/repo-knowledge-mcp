@@ -107,7 +107,7 @@ export function validateReleaseMetadata(input) {
   );
   check(
     isSupportedReleaseNode(input.nodeVersion),
-    "release Node must be 22.14.0+ or 24+",
+    "release Node must be 22.24.0+ or 24.24.0+",
     failures,
   );
   check(
@@ -169,10 +169,8 @@ export function isSupportedReleaseNode(value) {
   const normalized = value.startsWith("v") ? value.slice(1) : value;
   const parsed = parseVersion(normalized);
   if (parsed === null) return false;
-  if (parsed.major === 22) {
-    return parsed.minor > 14 || (parsed.minor === 14 && parsed.patch >= 0);
-  }
-  return parsed.major >= 24;
+  if (parsed.major === 22 || parsed.major === 24) return parsed.minor >= 24;
+  return parsed.major >= 25;
 }
 
 export function compareVersions(left, right) {

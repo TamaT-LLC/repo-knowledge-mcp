@@ -407,7 +407,7 @@ test("release metadata accepts one clean unpublished main commit", () => {
     license: "MIT",
     license_file: "LICENSE",
     name: EXPECTED_PACKAGE_NAME,
-    node_version: "v24.0.0",
+    node_version: "v24.24.0",
     npm_version: "11.5.1",
     registry_status: "available",
     report_kind: "repo_knowledge_npm_release_gate",
@@ -454,7 +454,7 @@ test("release metadata rejects mutable or inconsistent release state", () => {
     "publishConfig.access must be public",
     "publishConfig.provenance must be true",
     `publishConfig.registry must be ${EXPECTED_REGISTRY}`,
-    "release Node must be 22.14.0+ or 24+",
+    "release Node must be 22.24.0+ or 24.24.0+",
     "trusted publishing requires npm 11.5.1+",
     `${EXPECTED_PACKAGE_NAME}@0.3.0 is already present in the registry`,
   ]);
@@ -480,9 +480,11 @@ test("release metadata requires explicit license metadata and a real license fil
 });
 
 test("release runtime version checks match the documented floor", () => {
-  assert.equal(isSupportedReleaseNode("v22.14.0"), true);
-  assert.equal(isSupportedReleaseNode("22.13.9"), false);
-  assert.equal(isSupportedReleaseNode("24.0.0"), true);
+  assert.equal(isSupportedReleaseNode("v22.24.0"), true);
+  assert.equal(isSupportedReleaseNode("22.23.9"), false);
+  assert.equal(isSupportedReleaseNode("24.24.0"), true);
+  assert.equal(isSupportedReleaseNode("24.23.9"), false);
+  assert.equal(isSupportedReleaseNode("26.0.0"), true);
   assert.equal(isSupportedReleaseNode("23.9.0"), false);
   assert.equal(compareVersions("11.5.1", "11.5.1"), 0);
   assert.ok(compareVersions("11.6.0", "11.5.1") > 0);
@@ -537,7 +539,7 @@ function validReleaseInput() {
     headCommit: commit,
     licenseFile: "LICENSE",
     mainContainsCommit: true,
-    nodeVersion: "v24.0.0",
+    nodeVersion: "v24.24.0",
     npmVersion: "11.5.1",
     packageDocument: {
       license: "MIT",

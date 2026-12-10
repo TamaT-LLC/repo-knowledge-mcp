@@ -202,7 +202,7 @@ CLI と MCP は、初期設定不足、蒸留待ち、候補なし、検索不�
 ### M3-NFR-004 対応環境
 
 CI の検証対象は Node.js 22 と 24、保証範囲は macOS と Linux のローカル filesystem とする。
-package が許容する Node.js は 22.13.0 以上の 22.x、または 24.0.0 以上とする。
+package が許容する Node.js は 22.24.0 以上の 22.x、または 24.24.0 以上とする。
 
 Windows、network filesystem、同期フォルダは引き続き保証対象外とする。
 

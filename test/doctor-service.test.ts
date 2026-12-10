@@ -894,7 +894,7 @@ async function createFixture(
             cliAvailable: true,
             method: "fixture",
           }),
-        nodeVersion: "24.4.0",
+        nodeVersion: "24.24.0",
         platform: "linux",
         storageRoot,
         ...(overrides.typesafeCredential === undefined

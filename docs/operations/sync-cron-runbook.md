@@ -7,7 +7,7 @@ MCP の `sync_repo` tool と CLI `sync` は同一の同期サービスを共有�
 
 ## 前提条件
 
-- Node.js 22.13.0 以上の 22.x または 24.x と `gh` CLI が実行ユーザーの PATH 上にあること
+- Node.js 22.24.0 以上の 22.x または 24.24.0 以上の 24.x と `gh` CLI が実行ユーザーの PATH 上にあること
 - 実行ユーザーで `gh auth status` が成功し、対象リポジトリを GraphQL で読めること
 - `~/.repo-knowledge/`（または `REPO_KNOWLEDGE_HOME`）が実行ユーザー所有・パーミッション 700 であること
 - provider 送信（`llm.allowCloudTransmission`）は cron 運用では無効のままを推奨

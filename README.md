@@ -67,7 +67,7 @@ Codex、Claude Code、Cursor
 
 | 項目 | v0.4.6 の対応範囲 |
 | --- | --- |
-| Node.js | 22.13.0 以上の 22.x、または 24.0.0 以上。CI は 22 / 24 |
+| Node.js | 22.24.0 以上の 22.x、または 24.24.0 以上。CI は 22 / 24 |
 | OS | macOS、Linux |
 | CPU | x64、arm64（better-sqlite3 の同梱 prebuild がある CPU のみ） |
 | storage | ローカル filesystem |
@@ -423,7 +423,7 @@ process.exitCode = await runDefaultRepoKnowledgeCli({ argv: ["--help"] });
 | 症状 | 確認と対処 |
 | --- | --- |
 | `npm ERR! E404` | package 名と指定した exact version が npm registry に存在するか確認する |
-| Node.js version error | 22.13.0 以上の 22.x、または 24.0.0 以上へ変更する |
+| Node.js version error | 22.24.0 以上の 22.x、または 24.24.0 以上へ変更する |
 | GitHub repository を読めない | `gh auth status` と対象アカウントの repository 権限を確認する |
 | Provider subscription を使えない | 選択した provider に応じて `claude auth status --json`、`codex login status`、または `GROK_DISABLE_API_KEY_AUTH=1 grok models` を確認し、必要なら login command を再実行する |
 | Jev が使われない | `TYPESAFE_API_KEY` または macOSキーチェーンを確認する。setup 完了済みなら既存 `config.json` の `mergeClassifier.mode: "jev"` と `mergeClassifier.allowCloudTransmission: true` を設定し、対象の `repoPolicies.<owner/name>.allowCloudMergeClassification` に拒否設定がないこと、Provider Adapter とその cloud transmission が有効なことを確認する。`repo-knowledge doctor owner/repository` の後に MCP server を再接続する。setup の再実行では設定の質問は繰り返されない |

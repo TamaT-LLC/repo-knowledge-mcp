@@ -51,7 +51,7 @@ export function checkRuntime(
       : {
           details: { version: nodeVersion },
           id: "runtime.node",
-          message: "Node.js must be 22.13 or newer in the 22 line, or 24+.",
+          message: "Node.js must be 22.24 or newer in the 22 line, or 24.24+.",
           remedy: "Install a supported Node.js release and rerun doctor.",
           status: "fail",
         },
