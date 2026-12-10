@@ -649,7 +649,7 @@ symlink は拒否します。group や others に何らかの権限（読み・�
 - `retentionDays` を過ぎた発話は、取り込みの開始時に本文を消し、削除条件の照合に必要な値だけを残します。`null`（既定）は無期限です。
 - `redactTerms` は保存前に置換する語です。秘密情報の既定パターンに加えて適用されます。
   語を変えても効くのは新しい取り込みだけです。保存済みの発言に効かせるには `conversations reset-key` で取り込み直します。
-- `excludeProjects` は `owner/name` または `/` から始まる path prefix です。一致するプロジェクトの発言は取り込みません。`owner/name` も path も大文字小文字を区別せずに照合します。
+- `excludeProjects` は `owner/name` または `/` から始まる path prefix です。一致するプロジェクトの発言は取り込みません。除外を設定すると、cwd のない Codex の `history.jsonl` の発言もスキップします。Codex の会話ファイルは引き続き取り込み対象です。`owner/name` も path も大文字小文字を区別せずに照合します。
 
 | command | 用途 |
 | --- | --- |
@@ -715,7 +715,7 @@ symlink は拒否します。group や others に何らかの権限（読み・�
 - 消えたログ: 一覧から消えたファイルの位置は記録から外します。ホームやその下のディレクトリが一時的に読めない間は、そのソースの位置をすべて残し、読めるようになった後にその位置から読み直します。
 - 試し実行: `--dry-run` の件数は目安です。同じ実行での cwd の解決し直しによる付け替えと除外を、重複の判定に反映しません。
 
-プロジェクトは git の origin（削除された `.claude/worktrees/<name>` は元のリポジトリ）、`workspaceMappings` の最長一致、前回の解決結果の順に解決します。
+プロジェクトは git の origin（削除された `.claude/worktrees/<name>` は元のリポジトリ）、`workspaceMappings` の最長一致、前回の解決結果の順に解決します。削除された Codex の worktree は、`workspaceMappings` または前回の解決結果から特定できる場合に解決します。
 登録済みなら `repository`、origin はあるが未登録なら `unregistered`、origin のないディレクトリなら `no_repository`、cwd が消えていて解決できなければ `unresolved` です。
 git が答えられなかった場合（タイムアウト、所有者の不一致や権限のエラー）も `unresolved` として保留し、次回の取り込みで解決し直します。
 登録済みの複数のリポジトリが同じ名前（現在の名前と別のリポジトリの旧名）を持つ場合は、どちらにも割り当てずに `unregistered` として保留します。
@@ -725,7 +725,7 @@ git が答えられなかった場合（タイムアウト、所有者の不一�
 既知の制約: 保存済みの発言は cwd を大文字小文字を区別しない形でしか持ちません。大文字小文字を区別するファイルシステムで大文字小文字だけが異なる cwd があり、`route-cache.json` が失われた後に保留中の発言を解決し直すと、もう片方の cwd の結果で付け替えたり、`excludeProjects` に一致して消したりすることがあります。
 ファイルごとに未知の形式の行が 5% を超えると、`conversations status` と `doctor` が `CONVERSATION_SOURCE_FORMAT_UNKNOWN` で警告します。
 
-定期実行するには、同期の定期実行に `--ingest-conversations` を付けます。設定ファイルがなければ何もしません。
+定期実行するには、同期の定期実行に `--ingest-conversations` を付けます。設定ファイルがなければ何もしません。取り込みロックの待機が時間切れになると、`CONVERSATION_INGEST_ALREADY_RUNNING` を理由に取り込みをスキップし、同期結果の終了コードを返します。
 
 ```console
 repo-knowledge schedule install owner/repository --ingest-conversations

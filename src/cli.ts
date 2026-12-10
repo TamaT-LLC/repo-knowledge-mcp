@@ -25,6 +25,7 @@ import type {
   RunRepoKnowledgeCliOptions,
 } from "./cli-types.js";
 import { REPO_KNOWLEDGE_BOOTSTRAP_INSTRUCTION } from "./mcp-server.js";
+import { FileLockTimeoutError } from "./posix-file-lock.js";
 import { SyncRepoError } from "./sync-repo-service.js";
 import type { SyncScheduleSpec } from "./sync-schedule.js";
 
@@ -420,8 +421,17 @@ async function executeSyncCommand(
     await executeIngestConversations({}, options).catch(() => undefined);
     throw error;
   }
-  const ingest = await executeIngestConversations({}, options);
-  return exit ?? ingest;
+  try {
+    const ingest = await executeIngestConversations({}, options);
+    return exit ?? ingest;
+  } catch (error) {
+    if (!(error instanceof FileLockTimeoutError)) throw error;
+    writeJson(options.io, {
+      reason: "CONVERSATION_INGEST_ALREADY_RUNNING",
+      skipped: true,
+    });
+    return exit;
+  }
 }
 
 async function executeRepositorySync(

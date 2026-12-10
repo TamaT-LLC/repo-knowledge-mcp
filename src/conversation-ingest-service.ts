@@ -716,6 +716,17 @@ class IngestReader {
     totals: SourceTotals,
   ): Promise<void> {
     totals.utterances += 1;
+    // Codex history carries no cwd. A session may use several cwds, so a
+    // missing or unread transcript cannot establish that the turn is safe.
+    if (
+      file.source === "codex" &&
+      file.origin === "history" &&
+      event.cwd === null &&
+      this.#config.excludeProjects.length > 0
+    ) {
+      bump(totals.excluded_by_reason, "project_unknown");
+      return;
+    }
     // History mixes projects line by line: a line names its own cwd or
     // none. A transcript is one session, whose cwd a line may omit.
     const cwd =
