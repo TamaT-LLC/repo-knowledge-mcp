@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { compareCodeUnits, sha256Jcs } from "./canonical.js";
 import type { ConversationDistillationConfig } from "./conversation-config.js";
 import {
-  isUnfinished,
   type ConversationDistillJob,
+  isUnfinished,
 } from "./conversation-job-state.js";
 import type { ConversationKey } from "./conversation-key.js";
 import {
@@ -192,19 +192,41 @@ export function countedMembers(
     record,
     session: key.sessionKey(record.source, record.session_id),
   }));
-  return all.filter(
-    (member) =>
-      member.real ||
-      !all.some(
-        (other) =>
-          other.real &&
-          other.project === member.project &&
-          Math.abs(
-            Date.parse(other.record.timestamp) -
-              Date.parse(member.record.timestamp),
-          ) <= PSEUDO_SESSION_OVERLAP_MS,
-      ),
-  );
+  // Sorted real-session times per project, so each pseudo-session member
+  // is a binary search rather than a scan of every member.
+  const realTimes = new Map<string, number[]>();
+  for (const member of all) {
+    if (!member.real) continue;
+    const time = Date.parse(member.record.timestamp);
+    if (Number.isNaN(time)) continue;
+    const times = realTimes.get(member.project) ?? [];
+    times.push(time);
+    realTimes.set(member.project, times);
+  }
+  for (const times of realTimes.values()) times.sort((a, b) => a - b);
+  return all.filter((member) => {
+    if (member.real) return true;
+    const times = realTimes.get(member.project);
+    const time = Date.parse(member.record.timestamp);
+    if (times === undefined || Number.isNaN(time)) return true;
+    return !hasTimeWithin(times, time, PSEUDO_SESSION_OVERLAP_MS);
+  });
+}
+
+/** True when sorted `times` holds a value within `window` of `time`. */
+function hasTimeWithin(
+  times: readonly number[],
+  time: number,
+  window: number,
+): boolean {
+  let low = 0;
+  let high = times.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if ((times[middle] as number) < time - window) low = middle + 1;
+    else high = middle;
+  }
+  return low < times.length && (times[low] as number) <= time + window;
 }
 
 /** True when one session carries an explicit, repeated or post-reject ask. */

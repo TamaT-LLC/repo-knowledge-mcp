@@ -1,21 +1,21 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  parseConversationDistillationConfig,
   type ConversationDistillationConfig,
+  parseConversationDistillationConfig,
 } from "../src/conversation-config.js";
-import { ConversationKey } from "../src/conversation-key.js";
-import type { ConversationDistillJob } from "../src/conversation-job-state.js";
 import {
+  type ClusterPlan,
   conversationDistillationKey,
   countedMembers,
   decideStore,
   MAX_CONVERSATION_JOB_ATTEMPTS,
+  type PlanContext,
   planCluster,
   projectKeyOf,
-  type ClusterPlan,
-  type PlanContext,
 } from "../src/conversation-job-planner.js";
+import type { ConversationDistillJob } from "../src/conversation-job-state.js";
+import { ConversationKey } from "../src/conversation-key.js";
 import type { UtteranceRecord } from "../src/conversation-records.js";
 import { GLOBAL_STORE_ID } from "../src/global-always-return.js";
 import { at, PROJECTS, utterance } from "./helpers/conversation-fixtures.js";
@@ -141,6 +141,47 @@ describe("thresholds (design: 閾値)", () => {
     ];
     expect(countedMembers(members, KEY)).toHaveLength(counted ? 2 : 1);
     expect(plan(members).action).toBe(counted ? "create" : "hold");
+  });
+
+  it.each<[string, number, boolean]>([
+    ["exactly 10 minutes before a real session is not counted", 10, false],
+    ["just over 10 minutes before a real session is counted", 10.001, true],
+  ])("a pseudo-session utterance %s", (_name, minutes, counted) => {
+    const members = [
+      utterance({ session_id: "real", timestamp: at(minutes) }),
+      utterance({ session_id: "pseudo", session_kind: "pseudo" }),
+    ];
+    expect(countedMembers(members, KEY)).toHaveLength(counted ? 2 : 1);
+  });
+
+  it("finds the nearest real session among many in any order", () => {
+    const real = [30, 0, 60, 45, 15].map((minutes, index) =>
+      utterance({ session_id: `real-${index}`, timestamp: at(minutes) }),
+    );
+    const pseudo = [7, 22.5, 38, 52.4, 69, 70.001].map((minutes, index) =>
+      utterance({
+        session_id: `pseudo-${index}`,
+        session_kind: "pseudo",
+        timestamp: at(minutes),
+      }),
+    );
+    const counted = countedMembers([...pseudo, ...real], KEY)
+      .filter((member) => !member.real)
+      .map((member) => member.record.session_id);
+    expect(counted).toEqual(["pseudo-5"]);
+  });
+
+  it("counts 20,000 members without comparing every pair", () => {
+    const members = Array.from({ length: 20_000 }, (_, index) =>
+      utterance({
+        session_id: `s-${index}`,
+        session_kind: index % 2 === 0 ? "real" : "pseudo",
+        timestamp: at(index * 7),
+      }),
+    );
+    const started = performance.now();
+    expect(countedMembers(members, KEY)).toHaveLength(10_000);
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it("counts a pseudo session near a real one of another project", () => {
