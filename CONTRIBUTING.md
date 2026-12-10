@@ -63,7 +63,7 @@ Pull RequestのCIはNode.js 22、24、26で全gateを再実行します。
 
 ### Coverage gate
 
-`npm run check`は全テストを1回だけcoverage付きで実行し、4指標の最低値を検証します。
+`npm run check`は全テストをcoverage付きで1回実行して4指標の最低値を検証し、続けて`npm run test:compiled:run`で、`compileWhenHot`の印を付けたスキーマを最初の使用でコンパイルした状態のテストをもう一度実行します（子プロセスで動くe2eは除きます）。
 coverageだけを確認する場合は`npm run test:coverage`を実行してください。
 閾値検査そのものの回帰テストは`npm run test:coverage-thresholds`で実行できます。
 

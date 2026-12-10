@@ -38,6 +38,7 @@ import {
   KnowledgeStoreInvalidError,
   type KnowledgeDocument,
 } from "./knowledge-document.js";
+import { compileWhenHot } from "./zod-compile-when-hot.js";
 
 const EVIDENCE_RECORD_TYPES = new Set([
   "EvidenceCreated",
@@ -52,18 +53,20 @@ const PROPOSAL_RECORD_TYPES = new Set([
   "KnowledgeRevisionProposalRejected",
 ]);
 
-const KnowledgeProjectionFrontmatterSchema = z.looseObject({
-  category: KnowledgeCategorySchema,
-  created_at: z.iso.datetime({ offset: true }),
-  id: KnowledgeIdSchema,
-  repo_id: RepositoryIdSchema,
-  revision: z.number().int().positive(),
-  rule: z.string().min(1),
-  scope: z.array(ScopePatternSchema),
-  severity: SeveritySchema,
-  status: KnowledgeStatusSchema,
-  updated_at: z.iso.datetime({ offset: true }),
-});
+const KnowledgeProjectionFrontmatterSchema = compileWhenHot(
+  z.looseObject({
+    category: KnowledgeCategorySchema,
+    created_at: z.iso.datetime({ offset: true }),
+    id: KnowledgeIdSchema,
+    repo_id: RepositoryIdSchema,
+    revision: z.number().int().positive(),
+    rule: z.string().min(1),
+    scope: z.array(ScopePatternSchema),
+    severity: SeveritySchema,
+    status: KnowledgeStatusSchema,
+    updated_at: z.iso.datetime({ offset: true }),
+  }),
+);
 
 export type DomainProjectionErrorCode = "INVALID_DOMAIN_RECORD";
 
@@ -296,11 +299,11 @@ export function projectKnowledgeDocuments(
   documents: readonly KnowledgeDocument[],
   domain: ReducedDomainProjection,
 ): readonly ProjectedKnowledge[] {
-  const evidenceByKnowledge = groupBy(
+  const evidenceByKnowledge = Map.groupBy(
     domain.evidence,
     (item) => item.knowledge_id,
   );
-  const outcomesByKnowledge = groupBy(
+  const outcomesByKnowledge = Map.groupBy(
     domain.outcomes,
     (item) => item.knowledge_id,
   );
@@ -408,17 +411,4 @@ function sortedValues<T>(source: ReadonlyMap<string, Sequenced<T>>): T[] {
   return [...source.entries()]
     .sort(([left], [right]) => compareCodeUnits(left, right))
     .map(([, entry]) => entry.value);
-}
-
-function groupBy<T>(
-  values: readonly T[],
-  key: (value: T) => string,
-): Map<string, T[]> {
-  const result = new Map<string, T[]>();
-  for (const value of values) {
-    const group = result.get(key(value));
-    if (group === undefined) result.set(key(value), [value]);
-    else group.push(value);
-  }
-  return result;
 }
