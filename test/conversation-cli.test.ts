@@ -20,6 +20,7 @@ import type {
 } from "../src/cli-types.js";
 import { ConversationAdminService } from "../src/conversation-admin-service.js";
 import { CONVERSATION_CONFIG_FILE_NAME } from "../src/conversation-config.js";
+import { ConversationStoreError } from "../src/conversation-key.js";
 import { ConversationStore } from "../src/conversation-store.js";
 import { inspectConversationStore } from "../src/doctor/checks-conversations.js";
 import { DoctorReportBuilder } from "../src/doctor/report-builder.js";
@@ -193,6 +194,7 @@ function harness(
 
 function fakeConversations() {
   return {
+    previewPurge: vi.fn(async () => ({ tombstones: 1, utterances: 3 })),
     purge: vi.fn(async () => ({
       expired: 0,
       filter_added: true,
@@ -271,6 +273,44 @@ describe("conversations command dispatch", () => {
         message: expect.stringContaining("No condition is added"),
       }),
     );
+    for (const prompt of [named, resume]) {
+      expect(prompt.confirm).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: expect.stringContaining(
+            "3 stored utterances and 1 expired tombstone match now",
+          ),
+        }),
+      );
+    }
+    expect(conversations.previewPurge.mock.calls).toEqual([
+      [{ project_path_prefix: "/work/acme" }],
+      [null],
+    ]);
+  });
+
+  it("counts nothing before --yes, and asks nothing when counting fails", async () => {
+    const conversations = fakeConversations();
+    const yes = harness(["conversations", "purge", "--session", "s", "--yes"], {
+      conversations,
+      tty: true,
+    });
+    conversations.previewPurge.mockRejectedValueOnce(
+      new ConversationStoreError(
+        "CONVERSATION_RESET_PENDING",
+        "a key reset is unfinished",
+      ),
+    );
+    const failing = harness(["conversations", "purge", "--session", "s"], {
+      conversations,
+      tty: true,
+    });
+
+    expect(await yes.run()).toBe(0);
+    expect(await failing.run()).toBe(1);
+    expect(conversations.previewPurge).toHaveBeenCalledTimes(1);
+    expect(failing.confirm).not.toHaveBeenCalled();
+    expect(conversations.purge).toHaveBeenCalledTimes(1);
+    expect(failing.stderr()).toContain("CONVERSATION_RESET_PENDING");
   });
 
   it("asks in a terminal and does nothing when declined", async () => {
@@ -490,6 +530,10 @@ describe("conversation admin service and doctor", () => {
   it("purges and resets keys through the store", async () => {
     const service = new ConversationAdminService(root);
 
+    await expect(service.previewPurge({ source: "codex" })).resolves.toEqual({
+      tombstones: 0,
+      utterances: 0,
+    });
     await expect(service.purge({ source: "codex" })).resolves.toMatchObject({
       filter_added: true,
     });

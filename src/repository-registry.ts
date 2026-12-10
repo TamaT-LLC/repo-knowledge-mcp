@@ -174,6 +174,20 @@ export class RepositoryRegistry {
     );
   }
 
+  /**
+   * Every registered repository, read without the lock or creating any
+   * directory: the registry is replaced by rename, so a read sees one whole
+   * version. For read-only callers (conversation ingest, its dry run).
+   */
+  async listRepositories(): Promise<ResolvedRepository[]> {
+    const { repositories } = (await this.readSnapshot()).document;
+    return Object.entries(repositories)
+      .sort(([a], [b]) => compareCodeUnits(a, b))
+      .map(([repoId, entry]) =>
+        toResolvedRepository(this.registryRoot, repoId, entry),
+      );
+  }
+
   private async ensureLayout(): Promise<void> {
     await mkdir(this.registryRoot, { mode: 0o700, recursive: true });
     await chmod(this.registryRoot, 0o700);

@@ -1,4 +1,14 @@
-import { access, mkdir, mkdtemp, rm } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -32,6 +42,20 @@ import {
 } from "../src/experimental.js";
 
 import { renderGuidedSetupSummary } from "../src/cli-render.js";
+import {
+  CONVERSATION_CONFIG_FILE_NAME,
+  enableConversationSources,
+  loadConversationDistillationConfig,
+  type ConversationSourceSelection,
+} from "../src/conversation-config.js";
+import {
+  CONVERSATION_SOURCES_NOTICE,
+  CONVERSATION_SOURCES_RACED_NOTICE,
+  CONVERSATION_SOURCES_UNCONFIRMED_NOTICE,
+  CONVERSATION_SOURCES_UNKNOWN_NOTICE,
+  CONVERSATION_SOURCES_WRITE_FAILED_NOTICE,
+  CONVERSATION_SOURCES_UNREADABLE_NOTICE,
+} from "../src/setup-service.js";
 import { checkTransmissionConfiguration } from "../src/doctor/checks-runtime.js";
 import { DoctorReportBuilder } from "../src/doctor/report-builder.js";
 
@@ -805,8 +829,261 @@ describe("setup trust candidates", () => {
   });
 });
 
+describe("guided setup: conversation sources", () => {
+  it("refuses to write the conversation config under a blank or broad root", async () => {
+    const selection = { claudeCode: true, codex: false };
+    for (const root of ["", "  ", "/", process.cwd()]) {
+      await expect(
+        enableConversationSources(root, selection, { createOnly: true }),
+      ).rejects.toMatchObject({ code: "CONFIG_PATH_UNSAFE" });
+    }
+  });
+
+  function sources(storageRoot: string) {
+    return {
+      configured: async () =>
+        (await loadConversationDistillationConfig(storageRoot)).present,
+      enable: (selection: ConversationSourceSelection) =>
+        enableConversationSources(storageRoot, selection, { createOnly: true }),
+    };
+  }
+
+  async function runWith(
+    current: Awaited<ReturnType<typeof fixture>>,
+    answers: Readonly<Record<string, boolean>>,
+  ) {
+    const asked: string[] = [];
+    const notices: string[] = [];
+    const progress: string[] = [];
+    const result = await current.service.run(
+      { repo: REPOSITORY, workspacePath: current.workspacePath },
+      {
+        async confirm(request) {
+          asked.push(request.id);
+          return answers[request.id] ?? false;
+        },
+        notice: (message) => notices.push(message),
+        progress: (update) => progress.push(`${update.id}:${update.state}`),
+      },
+    );
+    return { asked, notices, progress, result };
+  }
+
+  it("enables the chosen sources once, with a local-only notice", async () => {
+    const parent = await temporaryDirectory();
+    const storageRoot = join(parent, "storage");
+    const current = await fixture({
+      conversationSources: sources(storageRoot),
+      storageRoot,
+    });
+    const first = await runWith(current, { "conversations.claude-code": true });
+    expect(first.asked.slice(-2)).toEqual([
+      "conversations.claude-code",
+      "conversations.codex",
+    ]);
+    expect(first.notices).toContain(CONVERSATION_SOURCES_NOTICE);
+    expect(first.progress).toContain("setup.conversations:succeeded");
+    expect(first.result.conversation_sources).toEqual({
+      claude_code: true,
+      codex: false,
+    });
+    const path = join(storageRoot, CONVERSATION_CONFIG_FILE_NAME);
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+    expect(
+      (await loadConversationDistillationConfig(storageRoot)).config,
+    ).toMatchObject({
+      enabled: true,
+      sources: {
+        claudeCode: { enabled: true, home: "~/.claude" },
+        codex: { enabled: false },
+      },
+    });
+
+    // An existing conversation config is never asked about again.
+    const second = await runWith(current, {});
+    expect(second.asked).not.toContain("conversations.claude-code");
+    expect(second.result).not.toHaveProperty("conversation_sources");
+  });
+
+  it("leaves an unreadable conversation config alone and finishes setup", async () => {
+    const parent = await temporaryDirectory();
+    const storageRoot = join(parent, "storage");
+    const current = await fixture({
+      conversationSources: sources(storageRoot),
+      storageRoot,
+    });
+    const path = join(storageRoot, CONVERSATION_CONFIG_FILE_NAME);
+    await writeFile(path, "{", { mode: 0o600 });
+    const run = await runWith(current, {});
+    expect(run.notices).toContain(CONVERSATION_SOURCES_UNREADABLE_NOTICE);
+    expect(run.asked).not.toContain("conversations.claude-code");
+    expect(run.result).not.toHaveProperty("conversation_sources");
+    expect(await readFile(path, "utf8")).toBe("{");
+    await rm(path);
+    await symlink(join(parent, "elsewhere.json"), path);
+    await expect(
+      enableConversationSources(storageRoot, {
+        claudeCode: true,
+        codex: false,
+      }),
+    ).rejects.toMatchObject({ code: "CONVERSATION_CONFIG_PATH_UNSAFE" });
+  });
+
+  it("leaves a conversation config created while it waited for answers", async () => {
+    const parent = await temporaryDirectory();
+    const storageRoot = join(parent, "storage");
+    const current = await fixture({
+      conversationSources: sources(storageRoot),
+      storageRoot,
+    });
+    const path = join(storageRoot, CONVERSATION_CONFIG_FILE_NAME);
+    const notices: string[] = [];
+    const result = await current.service.run(
+      { repo: REPOSITORY, workspacePath: current.workspacePath },
+      {
+        async confirm(request) {
+          if (request.id === "conversations.codex") {
+            // Another setup enables Codex only, meanwhile.
+            await enableConversationSources(storageRoot, {
+              claudeCode: false,
+              codex: true,
+            });
+            return false;
+          }
+          return request.id === "conversations.claude-code";
+        },
+        notice: (message) => notices.push(message),
+      },
+    );
+    expect(notices).toContain(CONVERSATION_SOURCES_RACED_NOTICE);
+    expect(result).not.toHaveProperty("conversation_sources");
+    expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({
+      sources: {
+        claudeCode: { enabled: false },
+        codex: { enabled: true },
+      },
+    });
+  });
+
+  it("finishes setup with a notice when the conversation config cannot be written", async () => {
+    const parent = await temporaryDirectory();
+    const storageRoot = join(parent, "storage");
+    const current = await fixture({
+      conversationSources: {
+        configured: async () => false,
+        enable: async () => {
+          throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+        },
+      },
+      storageRoot,
+    });
+    const run = await runWith(current, { "conversations.claude-code": true });
+    expect(run.notices).toContain(CONVERSATION_SOURCES_WRITE_FAILED_NOTICE);
+    expect(run.progress).toContain("setup.conversations:failed");
+    expect(run.result).not.toHaveProperty("conversation_sources");
+    expect(run.result).toHaveProperty("config_path");
+  });
+
+  it("does not call ingest off when the write failed after publishing", async () => {
+    const parent = await temporaryDirectory();
+    const storageRoot = join(parent, "storage");
+    let published = false;
+    const current = await fixture({
+      conversationSources: {
+        configured: async () => published,
+        enable: async () => {
+          // Published, then syncing the directory failed.
+          published = true;
+          throw Object.assign(new Error("EIO"), { code: "EIO" });
+        },
+      },
+      storageRoot,
+    });
+    const run = await runWith(current, { "conversations.claude-code": true });
+    expect(run.notices).toContain(CONVERSATION_SOURCES_UNCONFIRMED_NOTICE);
+    expect(run.notices).not.toContain(CONVERSATION_SOURCES_WRITE_FAILED_NOTICE);
+    expect(run.result).not.toHaveProperty("conversation_sources");
+  });
+
+  it("says nothing about the file when its check fails after a failed write", async () => {
+    const parent = await temporaryDirectory();
+    const storageRoot = join(parent, "storage");
+    let calls = 0;
+    const current = await fixture({
+      conversationSources: {
+        configured: async () => {
+          calls += 1;
+          if (calls > 1) {
+            throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+          }
+          return false;
+        },
+        enable: async () => {
+          throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+        },
+      },
+      storageRoot,
+    });
+    const run = await runWith(current, { "conversations.claude-code": true });
+    expect(run.notices).toContain(CONVERSATION_SOURCES_UNKNOWN_NOTICE);
+    expect(run.notices).not.toContain(CONVERSATION_SOURCES_UNCONFIRMED_NOTICE);
+    expect(run.notices).not.toContain(CONVERSATION_SOURCES_WRITE_FAILED_NOTICE);
+  });
+
+  it("writes nothing when both sources are declined", async () => {
+    const parent = await temporaryDirectory();
+    const storageRoot = join(parent, "storage");
+    const current = await fixture({
+      conversationSources: sources(storageRoot),
+      storageRoot,
+    });
+    const run = await runWith(current, {});
+    expect(run.result.conversation_sources).toEqual({
+      claude_code: false,
+      codex: false,
+    });
+    expect(run.progress).not.toContain("setup.conversations:started");
+    await expect(
+      stat(join(storageRoot, CONVERSATION_CONFIG_FILE_NAME)),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("keeps other settings of an existing file and validates the result", async () => {
+    const storageRoot = await temporaryDirectory();
+    const path = join(storageRoot, CONVERSATION_CONFIG_FILE_NAME);
+    await writeFile(
+      path,
+      JSON.stringify({
+        retentionDays: 30,
+        schemaVersion: 1,
+        sources: { codex: { home: "/opt/codex" } },
+      }),
+      { mode: 0o600 },
+    );
+    await enableConversationSources(storageRoot, {
+      claudeCode: false,
+      codex: true,
+    });
+    expect(JSON.parse(await readFile(path, "utf8"))).toEqual({
+      enabled: true,
+      retentionDays: 30,
+      schemaVersion: 1,
+      sources: {
+        claudeCode: { enabled: false },
+        codex: { enabled: true, home: "/opt/codex" },
+      },
+    });
+    await writeFile(path, JSON.stringify({ schemaVersion: 2 }));
+    await expect(
+      enableConversationSources(storageRoot, { claudeCode: true, codex: true }),
+    ).rejects.toMatchObject({ code: "CONVERSATION_CONFIG_INVALID" });
+    expect(await readdir(storageRoot)).toEqual([CONVERSATION_CONFIG_FILE_NAME]);
+  });
+});
+
 interface FixtureOverrides {
   readonly candidates?: readonly SetupTrustCandidate[];
+  readonly conversationSources?: GuidedSetupDependencies["conversationSources"];
   readonly config?: Record<string, unknown>;
   readonly storageRoot?: string;
   readonly repositoryName?: string;
@@ -861,6 +1138,9 @@ async function fixture(overrides: FixtureOverrides = {}) {
   }));
   const dependencies: GuidedSetupDependencies = {
     clock: () => NOW,
+    ...(overrides.conversationSources === undefined
+      ? {}
+      : { conversationSources: overrides.conversationSources }),
     initializeStorage: () => initializeStorage(storageRoot),
     prepareRepository,
     readTrustCandidates: async (_repository, config) =>
