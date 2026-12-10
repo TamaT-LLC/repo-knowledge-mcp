@@ -1,5 +1,4 @@
-import { lstat, readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat } from "node:fs/promises";
 import { compareCodeUnits } from "./canonical.js";
 import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import {
@@ -187,19 +186,19 @@ export class ConversationJobCoordinator
     reason: "key_reset" | "utterances_purged",
   ): Promise<void> {
     for (const store of await this.#stores.existing()) {
-      // A store with no job to fail is not opened for writing: that would
-      // refresh its projection and parse every knowledge document, so a
-      // broken rule in an unrelated repository would stop purge and
-      // reset-key. Jobs are created only under the conversation lock the
-      // caller holds, so none appears between this read and the write.
-      // A transaction left in transactions/ may still add a job when it is
-      // recovered, so such a store always goes through the locked write.
-      const jobs = await readConversationJobs(store);
-      if (
-        !jobs.some((job) => isUnfinished(job) && matches(job)) &&
-        !(await hasTransactionsInFlight(store))
-      )
-        continue;
+      // The decision is made under the store lock after recovery, from the
+      // jobs' own events file: refreshing the projection would parse every
+      // knowledge document, so a broken rule in an unrelated repository
+      // would stop purge and reset-key. Jobs are created only under the
+      // conversation lock the caller holds, and recovery left no
+      // transaction for another reader to apply, so none appears between
+      // this read and the write.
+      const needed = await openStore(store).readRecovered(async () =>
+        (await readConversationJobs(store)).some(
+          (job) => isUnfinished(job) && matches(job),
+        ),
+      );
+      if (!needed) continue;
       await openStore(store).runLockedMutation((snapshot) => {
         const records: CanonicalJsonlRecord[] = [];
         const time = this.#time(snapshot.domain.conversationJobs);
@@ -275,7 +274,13 @@ export class ConversationJobCoordinator
     stores: readonly ConversationJobStore[],
     request: DistillConversationsRequest,
   ): Promise<ClusterPlan[]> {
-    const jobs = (await Promise.all(stores.map(readConversationJobs))).flat();
+    // A real run recovers each store first, as its writes will, so a job
+    // log left mid-append does not stop the plan; --plan only reads.
+    const read = request.plan
+      ? readConversationJobs
+      : (store: ConversationJobStore) =>
+          openStore(store).readRecovered(() => readConversationJobs(store));
+    const jobs = (await Promise.all(stores.map(read))).flat();
     const registered = new Set(
       stores
         .filter((store) => store.kind === "repository")
@@ -492,17 +497,6 @@ function transaction(
         fileWrites: [],
         transactionId,
       };
-}
-
-async function hasTransactionsInFlight(
-  store: Pick<ConversationJobStore, "absolutePath">,
-): Promise<boolean> {
-  try {
-    return (await readdir(join(store.absolutePath, "transactions"))).length > 0;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw error;
-  }
 }
 
 /**

@@ -12,6 +12,10 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  type CanonicalCommitPoint,
+  CanonicalTransactionStore,
+} from "../src/canonical-transaction-store.js";
 import { ConversationAdminService } from "../src/conversation-admin-service.js";
 import {
   CONVERSATION_CONFIG_FILE_NAME,
@@ -422,6 +426,78 @@ describe("ending jobs whose inputs are removed", () => {
         state: "failed",
       }),
     ]);
+  });
+
+  describe("a job write that was interrupted", () => {
+    /** Undoes the job's append and replays it through a crashing writer. */
+    async function interrupt(point: CanonicalCommitPoint, cut = 0) {
+      const storeRoot = await repositoryRoot("R_app");
+      const log = join(storeRoot, "events", "conversation_distillation.jsonl");
+      const lines = (await readFile(log, "utf8")).split("\n").filter(Boolean);
+      const records = lines.map((line) => JSON.parse(line));
+      await writeFile(log, "");
+      await rm(join(storeRoot, "index.sqlite"), { force: true });
+      await expect(
+        new CanonicalTransactionStore(storeRoot, {
+          faultInjector(at) {
+            if (at === point) throw new Error("stopped");
+          },
+        }).commit({
+          appendRecords: records.map((record) => ({
+            record,
+            targetPath: "events/conversation_distillation.jsonl",
+          })),
+          createdAt: records[0].recorded_at,
+          fileWrites: [],
+          transactionId: records[0].transaction_id,
+        }),
+      ).rejects.toThrow("stopped");
+      if (cut > 0) {
+        const bytes = await readFile(log);
+        await writeFile(log, bytes.subarray(0, bytes.length - cut));
+      }
+      return storeRoot;
+    }
+
+    it.each<[string, CanonicalCommitPoint, number]>([
+      ["before its append", "after_prepared", 0],
+      ["in the middle of its append", "after_append_write", 1],
+    ])(
+      "is recovered and failed by purge when stopped %s",
+      async (_n, point, cut) => {
+        await register(APP);
+        await save([
+          draft({ session_id: "keep" }),
+          draft({ session_id: "doomed" }),
+        ]);
+        const { conversations, distill } = setup();
+        await distill();
+        const storeRoot = await interrupt(point, cut);
+
+        await conversations.purge({ session_id: "doomed" });
+
+        expect(await jobsIn(storeRoot)).toEqual([
+          expect.objectContaining({
+            last_error: "utterances_purged",
+            state: "failed",
+          }),
+        ]);
+      },
+    );
+
+    it("is recovered before distill-conversations plans", async () => {
+      await register(APP);
+      await save([draft(), draft()]);
+      const { distill } = setup();
+      await distill();
+      const storeRoot = await interrupt("after_append_write", 1);
+
+      await expect(distill()).resolves.toMatchObject({
+        held: { in_progress: 1 },
+        jobs: [],
+      });
+      expect(await jobsIn(storeRoot)).toHaveLength(1);
+    });
   });
 
   it("M4-AC-055: recreates the job when what is left still meets the threshold", async () => {
