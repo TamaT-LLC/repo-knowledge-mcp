@@ -197,18 +197,45 @@ export class ConversationJobCoordinator
    */
   async withdrawEvidenceFor(utteranceIds: readonly string[]): Promise<void> {
     const ids = new Set(utteranceIds);
-    await this.#withdraw((evidence) => ids.has(evidence.utterance_id));
+    await this.#withdraw(
+      (evidence) => ids.has(evidence.utterance_id),
+      (job) => job.member_utterance_ids.some((id) => ids.has(id)),
+    );
   }
 
   /** Reset-key stage 3: withdraws active evidence keyed by another key. */
   async withdrawEvidenceNotFromKey(keyId: string): Promise<void> {
-    await this.#withdraw((evidence) => evidence.key_id !== keyId);
+    await this.#withdraw(
+      (evidence) => evidence.key_id !== keyId,
+      // Evidence carries the key of the job that submitted it.
+      (job) => job.key_id !== keyId,
+    );
   }
 
+  /**
+   * `couldSubmit` names the jobs whose submit could still add evidence that
+   * `matches`: an unfinished one among them keeps the store in the write.
+   */
   async #withdraw(
     matches: (evidence: ConversationEvidence) => boolean,
+    couldSubmit: (job: ConversationDistillJob) => boolean,
   ): Promise<void> {
     for (const store of await this.#stores.existing()) {
+      // As in #abandon, the store is opened for writing only when, after
+      // recovery under its lock, its own events show something to withdraw
+      // or an unfinished job that could still submit some.
+      const needed = await openStore(store).readRecovered(async () => {
+        const domain = await readConversationDomain(store);
+        return (
+          domain.conversationEvidence.some(
+            (evidence) => evidence.status === "active" && matches(evidence),
+          ) ||
+          domain.conversationJobs.some(
+            (job) => isUnfinished(job) && couldSubmit(job),
+          )
+        );
+      });
+      if (!needed) continue;
       await openStore(store).runLockedMutation((snapshot) => {
         const time = this.#time(snapshot.domain.conversationJobs);
         const transactionId = this.#nextTransactionId(time.timestamp);
@@ -584,6 +611,22 @@ export async function readConversationJobs(
       CONVERSATION_DISTILLATION_EVENTS_FILE,
     ),
   ).conversationJobs;
+}
+
+/** Conversation jobs and evidence, from their own events files only. */
+async function readConversationDomain(
+  store: Pick<ConversationJobStore, "absolutePath">,
+) {
+  const records = [];
+  for (const file of [
+    CONVERSATION_DISTILLATION_EVENTS_FILE,
+    CONVERSATION_EVIDENCE_EVENTS_FILE,
+  ]) {
+    records.push(
+      ...(await readCanonicalJsonlReadOnly(store.absolutePath, file)),
+    );
+  }
+  return reduceDomainRecords(records);
 }
 
 /**

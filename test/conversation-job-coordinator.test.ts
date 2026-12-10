@@ -125,12 +125,8 @@ function setup(options: { readonly now?: () => Date } = {}) {
   });
   const conversations = new ConversationStore(root, {
     clock: () => NOW,
-    followUp: {
-      failJobsFor: (ids) => coordinator.failJobsFor(ids),
-      failJobsNotFromKey: (keyId) => coordinator.failJobsNotFromKey(keyId),
-      withdrawEvidenceFor: async () => undefined,
-      withdrawEvidenceNotFromKey: async () => undefined,
-    },
+    // The same follow-up the admin service wires in.
+    followUp: coordinator,
   });
   const distill = (request: Partial<DistillConversationsRequest> = {}) =>
     coordinator.distill(conversations, {
