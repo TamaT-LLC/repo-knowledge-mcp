@@ -650,6 +650,19 @@ describe("ConversationAdminService distill and job counts", () => {
     expect(status).toHaveProperty("utterances");
   });
 
+  it("keeps the rest of status when the registry cannot be read", async () => {
+    await register(LIB);
+    await save([draft({ project: LIB })]);
+    const admin = await service({ enabled: true, schemaVersion: 1 });
+    await writeFile(join(root, "repositories.json"), "{not json");
+
+    const status = await admin.status();
+
+    expect(status.jobs).toBeNull();
+    expect(status.jobs_error).toMatchObject({ store_id: null });
+    expect(status).toHaveProperty("utterances");
+  });
+
   it("refuses a --repo name two registered repositories answer to", async () => {
     await register(APP);
     await new RepositoryRegistry(root).register({

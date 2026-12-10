@@ -12,6 +12,7 @@ import {
 } from "./conversation-config.js";
 import {
   ConversationJobCoordinator,
+  type ConversationJobStore,
   type ConversationJobStores,
   type ConversationStoreScope,
   type DistillConversationsReport,
@@ -34,8 +35,11 @@ import type { ResolvedRepository } from "./repository-registry.js";
 /** Which store's jobs could not be read; the message is left out. */
 export interface ConversationJobsError {
   readonly code: string;
-  /** The repository's repo_id, or `rk:global` for the global store. */
-  readonly store_id: string;
+  /**
+   * The repository's repo_id, or `rk:global` for the global store; `null`
+   * when the list of stores (the repository registry) could not be read.
+   */
+  readonly store_id: string | null;
 }
 
 /** `conversations status`: settings summary plus data-area counts. */
@@ -358,19 +362,29 @@ export class ConversationAdminService implements ConversationAdminOperations {
       processing: 0,
       skipped: 0,
     };
-    for (const store of await this.#jobStores.existing()) {
+    const failed = (error: unknown, storeId: string | null) => {
+      const code = (error as { code?: unknown }).code;
+      return {
+        jobs: null,
+        jobs_error: {
+          code: typeof code === "string" ? code : "UNKNOWN",
+          store_id: storeId,
+        },
+      };
+    };
+    let stores: readonly ConversationJobStore[];
+    try {
+      // A damaged registry hides which stores exist, not the rest of status.
+      stores = await this.#jobStores.existing();
+    } catch (error) {
+      return failed(error, null);
+    }
+    for (const store of stores) {
       let jobs: readonly ConversationDistillJob[];
       try {
         jobs = await readConversationJobs(store);
       } catch (error) {
-        const code = (error as { code?: unknown }).code;
-        return {
-          jobs: null,
-          jobs_error: {
-            code: typeof code === "string" ? code : "UNKNOWN",
-            store_id: store.repoId,
-          },
-        };
+        return failed(error, store.repoId);
       }
       for (const job of jobs) counts[job.state] += 1;
     }
