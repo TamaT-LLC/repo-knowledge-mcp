@@ -5,6 +5,7 @@ import {
   characterTrigrams,
   clusterIdFor,
   clusteringCandidates,
+  type EpisodeRecord,
   EpisodesFileRecordSchema,
   episodeId,
   isDistillableUtterance,
@@ -12,7 +13,6 @@ import {
   joinNewEpisodes,
   normalizeForSimilarity,
   SIMILARITY_THRESHOLD,
-  type EpisodeRecord,
 } from "../src/conversation-clustering.js";
 import type { UtteranceRecord } from "../src/conversation-records.js";
 import { at, utterance } from "./helpers/conversation-fixtures.js";
@@ -86,6 +86,16 @@ describe("similarity", () => {
         "ＡＢＣ `npm test` を https://example.com/x と ~/work/app/src と src/a/b.ts で password=[REDACTED] ```\nrm -rf\n```",
       ),
     ).toBe("abc を と と で password=");
+  });
+
+  it("removes a two-part path with an extension but keeps two-word prose", () => {
+    expect(normalizeForSimilarity("src/a.ts を直す")).toBe("を直す");
+    expect(normalizeForSimilarity("see README.md and docs/usage.md")).toBe(
+      "see readme.md and",
+    );
+    expect(normalizeForSimilarity("use and/or with client/server")).toBe(
+      "use and/or with client/server",
+    );
   });
 
   it("uses character 3-grams by code point", () => {
@@ -175,6 +185,67 @@ describe("cluster assignment", () => {
     for (const episode of newEpisodes) {
       expect(EpisodesFileRecordSchema.parse(episode)).toEqual(episode);
     }
+  });
+
+  it("finds the same clusters as comparing every pair", () => {
+    // Texts over four letters overlap a lot, so many pairs sit near 0.35.
+    let state = 7;
+    const next = () => {
+      state = (state * 48_271) % 2_147_483_647;
+      return state;
+    };
+    const text = () =>
+      Array.from({ length: 6 + (next() % 10) }, () => "abcd"[next() % 4]).join(
+        "",
+      );
+    const records = Array.from({ length: 160 }, (_, index) =>
+      utterance({ session_id: `pairs-${String(index)}`, text: text() }),
+    );
+    const first = candidates(...records.slice(0, 60));
+    const all = candidates(...records);
+    const stored = assignEpisodes(first, []).newEpisodes;
+    for (const [input, previous] of [
+      [first, []],
+      [all, stored],
+    ] as const) {
+      expect(assignEpisodes(input, previous)).toEqual(
+        everyPair(input, previous),
+      );
+    }
+    // The four-letter texts do reach the threshold, and miss it.
+    const scores = records
+      .slice(1)
+      .map((record) =>
+        jaccard(
+          characterTrigrams(records[0]!.text),
+          characterTrigrams(record.text),
+        ),
+      );
+    expect(scores.some((score) => score >= SIMILARITY_THRESHOLD)).toBe(true);
+    expect(scores.some((score) => score < SIMILARITY_THRESHOLD)).toBe(true);
+  });
+
+  it("clusters a thousand dissimilar long episodes without comparing every pair", () => {
+    let state = 11;
+    const next = () => {
+      state = (state * 48_271) % 2_147_483_647;
+      return state;
+    };
+    const records = Array.from({ length: 1_000 }, (_, index) =>
+      utterance({
+        session_id: `long-${String(index)}`,
+        text: Array.from({ length: 2_000 }, () =>
+          String.fromCharCode(0x4e00 + (next() % 300)),
+        ).join(""),
+      }),
+    );
+    const started = performance.now();
+
+    const { clusters } = assignEpisodes(candidates(...records), []);
+
+    expect(clusters.size).toBe(1_000);
+    // Every pair took about 40 s here; the prefix filter takes a few.
+    expect(performance.now() - started).toBeLessThan(15_000);
   });
 
   it("assigns a new episode to the most similar existing cluster without rebuilding it", () => {
@@ -276,3 +347,94 @@ describe("cluster assignment", () => {
     ).toThrow();
   });
 });
+
+/**
+ * The assignment by comparing every pair, for episodes of one utterance each
+ * (as {@link assignEpisodes} documents it).
+ */
+function everyPair(
+  input: ReadonlyMap<string, UtteranceRecord>,
+  stored: readonly EpisodeRecord[],
+) {
+  const grams = (ids: readonly string[]) =>
+    characterTrigrams(
+      ids
+        .map((id) => normalizeForSimilarity(input.get(id)!.text))
+        .filter((value) => value !== "")
+        .join(" "),
+    );
+  const members = new Map<string, Set<string>>();
+  const existing = stored.map((episode) => {
+    const set = members.get(episode.cluster_id) ?? new Set<string>();
+    for (const id of episode.utterance_ids) set.add(id);
+    members.set(episode.cluster_id, set);
+    return {
+      clusterId: episode.cluster_id,
+      grams: grams(episode.utterance_ids),
+    };
+  });
+  const assigned = new Set(stored.flatMap((episode) => episode.utterance_ids));
+  const fresh = joinNewEpisodes(input, assigned)
+    .map((ids) => ({ grams: grams(ids), id: episodeId(ids), ids }))
+    .sort((left, right) => (left.id < right.id ? -1 : 1));
+  const newEpisodes: EpisodeRecord[] = [];
+  const unmatched: typeof fresh = [];
+  for (const episode of fresh) {
+    let best: { clusterId: string; score: number } | null = null;
+    for (const candidate of existing) {
+      const score = jaccard(episode.grams, candidate.grams);
+      if (
+        score >= SIMILARITY_THRESHOLD &&
+        (best === null ||
+          score > best.score ||
+          (score === best.score && candidate.clusterId < best.clusterId))
+      ) {
+        best = { clusterId: candidate.clusterId, score };
+      }
+    }
+    if (best === null) unmatched.push(episode);
+    else {
+      newEpisodes.push({
+        type: "episode",
+        episode_id: episode.id,
+        cluster_id: best.clusterId,
+        utterance_ids: episode.ids,
+      });
+    }
+  }
+  const parent = unmatched.map((_, index) => index);
+  const find = (index: number): number =>
+    parent[index] === index ? index : find(parent[index]!);
+  for (let left = 0; left < unmatched.length; left += 1) {
+    for (let right = left + 1; right < unmatched.length; right += 1) {
+      const a = find(left);
+      const b = find(right);
+      if (
+        a !== b &&
+        jaccard(unmatched[left]!.grams, unmatched[right]!.grams) >=
+          SIMILARITY_THRESHOLD
+      ) {
+        parent[Math.max(a, b)] = Math.min(a, b);
+      }
+    }
+  }
+  unmatched.forEach((episode, index) => {
+    newEpisodes.push({
+      type: "episode",
+      episode_id: episode.id,
+      cluster_id: clusterIdFor(unmatched[find(index)]!.id),
+      utterance_ids: episode.ids,
+    });
+  });
+  for (const episode of newEpisodes) {
+    const set = members.get(episode.cluster_id) ?? new Set<string>();
+    for (const id of episode.utterance_ids) set.add(id);
+    members.set(episode.cluster_id, set);
+  }
+  const clusters = new Map<string, readonly string[]>(
+    [...members.entries()]
+      .sort(([left], [right]) => (left < right ? -1 : 1))
+      .map(([id, set]) => [id, [...set].sort()]),
+  );
+  return { clusters, newEpisodes };
+}

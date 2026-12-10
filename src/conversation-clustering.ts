@@ -3,12 +3,12 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 
 import { compareCodeUnits } from "./canonical.js";
+import { ClusterIdSchema } from "./conversation-job-state.js";
 import {
-  UtteranceIdSchema,
   type ConversationDataRecord,
+  UtteranceIdSchema,
   type UtteranceRecord,
 } from "./conversation-records.js";
-import { ClusterIdSchema } from "./conversation-job-state.js";
 
 /** Candidates in one session this close (inclusive) form one episode. */
 const EPISODE_GAP_MS = 10 * 60 * 1_000;
@@ -87,9 +87,13 @@ export function clusteringCandidates(
 const CODE_FENCE = /```[\s\S]*?(?:```|$)/gu;
 const INLINE_CODE = /`[^`\n]*`/gu;
 const URL = /\b[a-z][a-z0-9+.-]*:\/\/\S+/giu;
-/** A path: `~/…`, `/…`, `./…`, `../…`, or `a/b/…` with two or more parts. */
+/**
+ * A path: `~/…`, `/…`, `./…`, `../…`, `a/b/c…` with three or more parts, or
+ * `a/b.ext` (two parts, the last with an extension). Two parts without an
+ * extension are prose as often as a path (`and/or`, `client/server`).
+ */
 const PATH =
-  /(?:^|(?<=[\s(["'=:]))(?:~|\.{1,2})?\/[^\s)"'\]]*|\b[\w.-]+(?:\/[\w.-]+){2,}/gu;
+  /(?:^|(?<=[\s(["'=:]))(?:~|\.{1,2})?\/[^\s)"'\]]*|\b[\w.-]+(?:\/[\w.-]+){2,}|\b[\w.-]+\/[\w-]+\.[a-z0-9]{1,10}\b/gu;
 const PLACEHOLDER = /\[REDACTED\]/gu;
 
 /**
@@ -135,6 +139,116 @@ export function jaccard(
   let shared = 0;
   for (const gram of small) if (large.has(gram)) shared += 1;
   return shared / (left.size + right.size - shared);
+}
+
+/**
+ * Pairs that may reach {@link SIMILARITY_THRESHOLD}, found without comparing
+ * every pair (prefix filtering): with the grams of every set in one global
+ * order, rarest first, two sets whose Jaccard is at least `t` share a gram
+ * among the first `n - ⌈t·n⌉ + 1` grams of each. The prefix kept here is one
+ * gram longer than that bound, so floating-point rounding cannot cut a
+ * qualifying pair. Candidates are still checked with {@link jaccard}, so the
+ * result is exactly the pairs at or above the threshold.
+ *
+ * `right` omitted pairs `left` with itself (each unordered pair once, the
+ * lower index first).
+ */
+function candidatePairs(
+  left: readonly ReadonlySet<string>[],
+  right?: readonly ReadonlySet<string>[],
+): Array<readonly [number, number]> {
+  // One global order: rarest gram first, then the gram seen first (the
+  // inputs come in a fixed order). Each set becomes the keys of its grams in
+  // ascending order; a key is unique to its gram.
+  const counts = new Map<string, { count: number; first: number }>();
+  const entriesOf = (sets: readonly ReadonlySet<string>[]) =>
+    sets.map((grams) => {
+      const entries: { count: number; first: number }[] = [];
+      for (const gram of grams) {
+        let entry = counts.get(gram);
+        if (entry === undefined) {
+          entry = { count: 0, first: counts.size };
+          counts.set(gram, entry);
+        }
+        entry.count += 1;
+        entries.push(entry);
+      }
+      return entries;
+    });
+  const leftEntries = entriesOf(left);
+  const rightEntries = right === undefined ? null : entriesOf(right);
+  const stride = counts.size;
+  const ranked = (
+    sets: readonly { count: number; first: number }[][],
+  ): Float64Array[] =>
+    sets.map((entries) =>
+      Float64Array.from(
+        entries,
+        (entry) => entry.count * stride + entry.first,
+      ).sort(),
+    );
+  const leftRanks = ranked(leftEntries);
+  const rightRanks = rightEntries === null ? leftRanks : ranked(rightEntries);
+  const prefixLength = (size: number): number =>
+    Math.min(size, size - Math.floor(SIMILARITY_THRESHOLD * size) + 2);
+  const postings = new Map<number, number[]>();
+  const addPostings = (ranks: Float64Array, index: number): void => {
+    for (const value of ranks.subarray(0, prefixLength(ranks.length))) {
+      const list = postings.get(value);
+      if (list === undefined) postings.set(value, [index]);
+      else list.push(index);
+    }
+  };
+  if (right !== undefined) rightRanks.forEach(addPostings);
+  // The last probe that reached each set, so a set is checked once per probe.
+  const seen = new Int32Array(rightRanks.length).fill(-1);
+  const pairs: Array<readonly [number, number]> = [];
+  leftRanks.forEach((ranks, index) => {
+    for (const value of ranks.subarray(0, prefixLength(ranks.length))) {
+      const list = postings.get(value);
+      if (list === undefined) continue;
+      for (const other of list) {
+        if (seen[other] === index) continue;
+        seen[other] = index;
+        if (similarEnough(ranks, rightRanks[other]!)) {
+          pairs.push(right === undefined ? [other, index] : [index, other]);
+        }
+      }
+    }
+    // A self-join indexes each set after probing it: every pair once, the
+    // lower index first.
+    if (right === undefined) addPostings(ranks, index);
+  });
+  return pairs;
+}
+
+/**
+ * Whether {@link jaccard} of two ascending key arrays of distinct values
+ * reaches the threshold. The merge stops once the grams left cannot bring
+ * the overlap up to it; the bound is rounded down, so a qualifying pair is
+ * never cut, and the answer is the same comparison {@link jaccard} makes.
+ */
+function similarEnough(left: Float64Array, right: Float64Array): boolean {
+  const total = left.length + right.length;
+  if (total === 0) return false;
+  const needed = Math.floor(
+    (SIMILARITY_THRESHOLD * total) / (1 + SIMILARITY_THRESHOLD) - 1,
+  );
+  let shared = 0;
+  let i = 0;
+  let j = 0;
+  while (i < left.length && j < right.length) {
+    if (shared + Math.min(left.length - i, right.length - j) < needed) {
+      return false;
+    }
+    if (left[i] === right[j]) {
+      shared += 1;
+      i += 1;
+      j += 1;
+    } else if (left[i]! < right[j]!) i += 1;
+    else j += 1;
+  }
+  return shared / (total - shared) >= SIMILARITY_THRESHOLD;
 }
 
 function hex32(label: string, value: string): string {
@@ -264,16 +378,25 @@ export function assignEpisodes(
 
   const newEpisodes: EpisodeRecord[] = [];
   const unmatched: typeof fresh = [];
-  for (const episode of fresh) {
+  const matches = new Map<number, number[]>();
+  for (const [index, other] of candidatePairs(
+    fresh.map((episode) => episode.grams),
+    existing.map((candidate) => candidate.grams),
+  )) {
+    const list = matches.get(index) ?? [];
+    list.push(other);
+    matches.set(index, list);
+  }
+  for (const [index, episode] of fresh.entries()) {
     let best: { clusterId: string; score: number } | null = null;
-    for (const candidate of existing) {
+    for (const other of matches.get(index) ?? []) {
+      const candidate = existing[other]!;
       const score = jaccard(episode.grams, candidate.grams);
       if (
-        score >= SIMILARITY_THRESHOLD &&
-        (best === null ||
-          score > best.score ||
-          (score === best.score &&
-            compareCodeUnits(candidate.clusterId, best.clusterId) < 0))
+        best === null ||
+        score > best.score ||
+        (score === best.score &&
+          compareCodeUnits(candidate.clusterId, best.clusterId) < 0)
       ) {
         best = { clusterId: candidate.clusterId, score };
       }
@@ -294,21 +417,15 @@ export function assignEpisodes(
     }
     return index;
   };
-  for (let left = 0; left < unmatched.length; left += 1) {
-    for (let right = left + 1; right < unmatched.length; right += 1) {
-      const a = find(left);
-      const b = find(right);
-      // Already joined: the pair cannot change the result, so skip it.
-      if (
-        a !== b &&
-        jaccard(unmatched[left]!.grams, unmatched[right]!.grams) >=
-          SIMILARITY_THRESHOLD
-      ) {
-        // The lower index (lower episode ID) stays the root: the cluster is
-        // named after its first episode.
-        parent[Math.max(a, b)] = Math.min(a, b);
-      }
-    }
+  // Only pairs at or above the threshold, found without comparing every
+  // pair. Joining is order-independent: the lower index (lower episode ID)
+  // stays the root, so the cluster is named after its first episode.
+  for (const [left, right] of candidatePairs(
+    unmatched.map((episode) => episode.grams),
+  )) {
+    const a = find(left);
+    const b = find(right);
+    if (a !== b) parent[Math.max(a, b)] = Math.min(a, b);
   }
   unmatched.forEach((episode, index) => {
     const root = unmatched[find(index)]!;
