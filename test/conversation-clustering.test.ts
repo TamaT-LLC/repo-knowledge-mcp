@@ -96,6 +96,7 @@ describe("similarity", () => {
     expect(normalizeForSimilarity("use and/or with client/server")).toBe(
       "use and/or with client/server",
     );
+    expect(normalizeForSimilarity("docs/api.v2.md を更新")).toBe("を更新");
   });
 
   it("uses character 3-grams by code point", () => {
@@ -223,6 +224,23 @@ describe("cluster assignment", () => {
       );
     expect(scores.some((score) => score >= SIMILARITY_THRESHOLD)).toBe(true);
     expect(scores.some((score) => score < SIMILARITY_THRESHOLD)).toBe(true);
+  });
+
+  it("joins two thousand copies of one text into one cluster", () => {
+    const records = Array.from({ length: 2_000 }, (_, index) =>
+      utterance({ session_id: `copy-${String(index)}`, text: "abc" }),
+    );
+    const started = performance.now();
+
+    const { clusters, newEpisodes } = assignEpisodes(
+      candidates(...records),
+      [],
+    );
+
+    expect(clusters.size).toBe(1);
+    expect(newEpisodes).toHaveLength(2_000);
+    // Pairs already joined are skipped unverified and none is kept.
+    expect(performance.now() - started).toBeLessThan(5_000);
   });
 
   it("clusters a thousand dissimilar long episodes without comparing every pair", () => {

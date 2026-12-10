@@ -93,7 +93,7 @@ const URL = /\b[a-z][a-z0-9+.-]*:\/\/\S+/giu;
  * extension are prose as often as a path (`and/or`, `client/server`).
  */
 const PATH =
-  /(?:^|(?<=[\s(["'=:]))(?:~|\.{1,2})?\/[^\s)"'\]]*|\b[\w.-]+(?:\/[\w.-]+){2,}|\b[\w.-]+\/[\w-]+\.[a-z0-9]{1,10}\b/gu;
+  /(?:^|(?<=[\s(["'=:]))(?:~|\.{1,2})?\/[^\s)"'\]]*|\b[\w.-]+(?:\/[\w.-]+){2,}|\b[\w.-]+\/[\w.-]*\.[a-z0-9]{1,10}\b/gu;
 const PLACEHOLDER = /\[REDACTED\]/gu;
 
 /**
@@ -151,12 +151,16 @@ export function jaccard(
  * result is exactly the pairs at or above the threshold.
  *
  * `right` omitted pairs `left` with itself (each unordered pair once, the
- * lower index first).
+ * lower index first). Each pair goes to `visit` as it is found, so none is
+ * kept; `skip` lets the caller pass over a pair before it is verified (one
+ * already joined, say).
  */
-function candidatePairs(
+function forEachSimilarPair(
   left: readonly ReadonlySet<string>[],
-  right?: readonly ReadonlySet<string>[],
-): Array<readonly [number, number]> {
+  right: readonly ReadonlySet<string>[] | undefined,
+  visit: (left: number, right: number) => void,
+  skip?: (left: number, right: number) => boolean,
+): void {
   // One global order: rarest gram first, then the gram seen first (the
   // inputs come in a fixed order). Each set becomes the keys of its grams in
   // ascending order; a key is unique to its gram.
@@ -202,7 +206,6 @@ function candidatePairs(
   if (right !== undefined) rightRanks.forEach(addPostings);
   // The last probe that reached each set, so a set is checked once per probe.
   const seen = new Int32Array(rightRanks.length).fill(-1);
-  const pairs: Array<readonly [number, number]> = [];
   leftRanks.forEach((ranks, index) => {
     for (const value of ranks.subarray(0, prefixLength(ranks.length))) {
       const list = postings.get(value);
@@ -210,16 +213,15 @@ function candidatePairs(
       for (const other of list) {
         if (seen[other] === index) continue;
         seen[other] = index;
-        if (similarEnough(ranks, rightRanks[other]!)) {
-          pairs.push(right === undefined ? [other, index] : [index, other]);
-        }
+        const [a, b] = right === undefined ? [other, index] : [index, other];
+        if (skip?.(a, b) === true) continue;
+        if (similarEnough(ranks, rightRanks[other]!)) visit(a, b);
       }
     }
     // A self-join indexes each set after probing it: every pair once, the
     // lower index first.
     if (right === undefined) addPostings(ranks, index);
   });
-  return pairs;
 }
 
 /**
@@ -378,30 +380,32 @@ export function assignEpisodes(
 
   const newEpisodes: EpisodeRecord[] = [];
   const unmatched: typeof fresh = [];
-  const matches = new Map<number, number[]>();
-  for (const [index, other] of candidatePairs(
+  // Only the best match of each new episode is kept: the highest score,
+  // then the lowest cluster ID.
+  const bestMatch: ({ clusterId: string; score: number } | null)[] = fresh.map(
+    () => null,
+  );
+  forEachSimilarPair(
     fresh.map((episode) => episode.grams),
     existing.map((candidate) => candidate.grams),
-  )) {
-    const list = matches.get(index) ?? [];
-    list.push(other);
-    matches.set(index, list);
-  }
-  for (const [index, episode] of fresh.entries()) {
-    let best: { clusterId: string; score: number } | null = null;
-    for (const other of matches.get(index) ?? []) {
+    (index, other) => {
       const candidate = existing[other]!;
-      const score = jaccard(episode.grams, candidate.grams);
+      const score = jaccard(fresh[index]!.grams, candidate.grams);
+      const best = bestMatch[index];
       if (
         best === null ||
+        best === undefined ||
         score > best.score ||
         (score === best.score &&
           compareCodeUnits(candidate.clusterId, best.clusterId) < 0)
       ) {
-        best = { clusterId: candidate.clusterId, score };
+        bestMatch[index] = { clusterId: candidate.clusterId, score };
       }
-    }
-    if (best === null) {
+    },
+  );
+  for (const [index, episode] of fresh.entries()) {
+    const best = bestMatch[index];
+    if (best === null || best === undefined) {
       unmatched.push(episode);
       continue;
     }
@@ -420,13 +424,18 @@ export function assignEpisodes(
   // Only pairs at or above the threshold, found without comparing every
   // pair. Joining is order-independent: the lower index (lower episode ID)
   // stays the root, so the cluster is named after its first episode.
-  for (const [left, right] of candidatePairs(
+  // A pair already in one cluster is skipped before it is verified, so
+  // many copies of one text join in about linear time.
+  forEachSimilarPair(
     unmatched.map((episode) => episode.grams),
-  )) {
-    const a = find(left);
-    const b = find(right);
-    if (a !== b) parent[Math.max(a, b)] = Math.min(a, b);
-  }
+    undefined,
+    (left, right) => {
+      const a = find(left);
+      const b = find(right);
+      if (a !== b) parent[Math.max(a, b)] = Math.min(a, b);
+    },
+    (left, right) => find(left) === find(right),
+  );
   unmatched.forEach((episode, index) => {
     const root = unmatched[find(index)]!;
     newEpisodes.push(record(episode.id, clusterIdFor(root.id), episode.ids));
