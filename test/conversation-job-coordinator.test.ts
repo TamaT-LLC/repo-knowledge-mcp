@@ -2,7 +2,6 @@ import {
   appendFile,
   mkdir,
   mkdtemp,
-  readdir,
   readFile,
   rm,
   stat,
@@ -359,6 +358,28 @@ describe("ending jobs whose inputs are removed", () => {
     expect(await jobsIn(await repositoryRoot("R_app"))).toEqual([job]);
   });
 
+  it("purges and resets the key past a broken rule in a store with no jobs", async () => {
+    await register(APP, LIB);
+    await save([
+      draft({ session_id: "keep" }),
+      draft({ session_id: "doomed" }),
+    ]);
+    const { distill, conversations } = setup();
+    await distill();
+    await writeFile(
+      join(await repositoryRoot(LIB.repo_id!), "knowledge", "broken.md"),
+      "not a rule\n",
+    );
+
+    await expect(
+      conversations.purge({ session_id: "doomed" }),
+    ).resolves.toMatchObject({ removed_utterances: 1 });
+    await expect(conversations.resetKey()).resolves.toBeDefined();
+    expect(await jobsIn(await repositoryRoot("R_app"))).toEqual([
+      expect.objectContaining({ last_error: "utterances_purged" }),
+    ]);
+  });
+
   it("M4-AC-055: recreates the job when what is left still meets the threshold", async () => {
     await register(APP);
     await save([
@@ -614,10 +635,10 @@ describe("ConversationAdminService distill and job counts", () => {
     await admin.distill({ limit: 20, plan: false, scope: "all" });
     const [repository] = await registry.listRepositories();
     const events = join(repository!.absolutePath, "events");
-    const [log] = (await readdir(events)).filter((name) =>
-      name.endsWith(".jsonl"),
+    await appendFile(
+      join(events, "conversation_distillation.jsonl"),
+      "{not json\n",
     );
-    await appendFile(join(events, log!), "{not json\n");
 
     const status = await admin.status();
 

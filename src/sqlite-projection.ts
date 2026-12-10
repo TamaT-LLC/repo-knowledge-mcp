@@ -1,21 +1,15 @@
-import { chmodSync, lstatSync, type Dirent } from "node:fs";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { chmodSync, type Dirent, lstatSync } from "node:fs";
+import { lstat, readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import Database from "better-sqlite3";
+import { compareCodeUnits, sha256Jcs } from "./canonical.js";
+import { findCanonicalJsonlPaths } from "./canonical-files.js";
 import {
-  GLOBAL_STORE_ID,
-  latestAlwaysReturn,
-  type AlwaysReturnChange,
-} from "./global-always-return.js";
-
-import {
+  type CanonicalJsonlRecord,
   canonicalJsonlLineSha256,
   parseCanonicalJsonlLine,
-  type CanonicalJsonlRecord,
 } from "./canonical-jsonl.js";
-import { findCanonicalJsonlPaths } from "./canonical-files.js";
-import { compareCodeUnits, sha256Jcs } from "./canonical.js";
 import type { JobLifecycle } from "./distill-job-state.js";
 import {
   buildDomainProjectionSnapshot,
@@ -29,21 +23,26 @@ import {
   SeveritySchema,
 } from "./domain-schemas.js";
 import {
+  type AlwaysReturnChange,
+  GLOBAL_STORE_ID,
+  latestAlwaysReturn,
+} from "./global-always-return.js";
+import {
+  computeByteSha256,
+  type KnowledgeDocument,
+  KnowledgeStoreInvalidError,
+  parseKnowledgeDocument,
+} from "./knowledge-document.js";
+import {
   computeKnowledgeSearchScore,
-  KnowledgeSearchError,
-  normalizeKnowledgeSearchQuery,
-  validateKnowledgeSearchCandidateLimit,
   type ExhaustiveKnowledgeSearchRequest,
+  KnowledgeSearchError,
   type KnowledgeSearchHit,
   type KnowledgeSearchRequest,
   type KnowledgeSearchResult,
+  normalizeKnowledgeSearchQuery,
+  validateKnowledgeSearchCandidateLimit,
 } from "./knowledge-search.js";
-import {
-  computeByteSha256,
-  KnowledgeStoreInvalidError,
-  parseKnowledgeDocument,
-  type KnowledgeDocument,
-} from "./knowledge-document.js";
 
 export interface ProjectedCanonicalRecord {
   readonly lineSha256: string;
@@ -394,6 +393,33 @@ export async function captureCanonicalStateReadOnly(
       targetPath: entry.targetPath,
     })),
   };
+}
+
+/**
+ * Reads the records of one canonical JSONL file without the rest of the
+ * store, so a damaged file elsewhere (a knowledge document, another log)
+ * does not stop a reader that needs this one only. A missing file has no
+ * records.
+ */
+export async function readCanonicalJsonlReadOnly(
+  repositoryRoot: string,
+  targetPath: string,
+): Promise<CanonicalJsonlRecord[]> {
+  const path = join(resolve(repositoryRoot), targetPath);
+  try {
+    if (!(await lstat(path)).isFile()) {
+      throw new KnowledgeStoreInvalidError(
+        targetPath,
+        "canonical JSONL entries must be regular files",
+      );
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  return parseCompleteJsonl(targetPath, await readFile(path)).map(
+    (entry) => entry.record,
+  );
 }
 
 function ensureCaptureProjected(

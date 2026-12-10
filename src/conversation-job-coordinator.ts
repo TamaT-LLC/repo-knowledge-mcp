@@ -1,7 +1,7 @@
-import { lstat } from "node:fs/promises";
-
-import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
+import { lstat, readdir } from "node:fs/promises";
+import { join } from "node:path";
 import { compareCodeUnits } from "./canonical.js";
+import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import {
   assignEpisodes,
   clusteringCandidates,
@@ -9,31 +9,31 @@ import {
 } from "./conversation-clustering.js";
 import type { ConversationDistillationConfig } from "./conversation-config.js";
 import {
-  CONVERSATION_DISTILL_JOB_TYPES,
-  CONVERSATION_DISTILLATION_EVENTS_FILE,
-  conversationJobUniqueKey,
-  createConversationDistillJobEventRecord,
-  isUnfinished,
-  type ConversationDistillJob,
-} from "./conversation-job-state.js";
-import {
-  planCluster,
   type ClusterPlan,
   type ExclusionReason,
   type HoldReason,
   type PlanReason,
+  planCluster,
 } from "./conversation-job-planner.js";
+import {
+  CONVERSATION_DISTILL_JOB_TYPES,
+  CONVERSATION_DISTILLATION_EVENTS_FILE,
+  type ConversationDistillJob,
+  conversationJobUniqueKey,
+  createConversationDistillJobEventRecord,
+  isUnfinished,
+} from "./conversation-job-state.js";
 import type { ConversationKey } from "./conversation-key.js";
 import type {
   ConversationCanonicalFollowUp,
   ConversationPlanningArea,
   ConversationStore,
 } from "./conversation-store.js";
+import { reduceDomainRecords } from "./domain-projection.js";
 import { GLOBAL_STORE_ID } from "./global-always-return.js";
 import { GlobalStore, openStore, type StoreReference } from "./global-store.js";
 import { createDomainId } from "./ids.js";
-import { reduceDomainRecords } from "./domain-projection.js";
-import { captureCanonicalStateReadOnly } from "./sqlite-projection.js";
+import { readCanonicalJsonlReadOnly } from "./sqlite-projection.js";
 
 /** Jobs created or retried per run unless `--limit` says otherwise. */
 export const DEFAULT_CONVERSATION_JOB_LIMIT = 20;
@@ -187,6 +187,19 @@ export class ConversationJobCoordinator
     reason: "key_reset" | "utterances_purged",
   ): Promise<void> {
     for (const store of await this.#stores.existing()) {
+      // A store with no job to fail is not opened for writing: that would
+      // refresh its projection and parse every knowledge document, so a
+      // broken rule in an unrelated repository would stop purge and
+      // reset-key. Jobs are created only under the conversation lock the
+      // caller holds, so none appears between this read and the write.
+      // A transaction left in transactions/ may still add a job when it is
+      // recovered, so such a store always goes through the locked write.
+      const jobs = await readConversationJobs(store);
+      if (
+        !jobs.some((job) => isUnfinished(job) && matches(job)) &&
+        !(await hasTransactionsInFlight(store))
+      )
+        continue;
       await openStore(store).runLockedMutation((snapshot) => {
         const records: CanonicalJsonlRecord[] = [];
         const time = this.#time(snapshot.domain.conversationJobs);
@@ -481,11 +494,29 @@ function transaction(
       };
 }
 
-/** Reads a store's conversation jobs without writing to it. */
+async function hasTransactionsInFlight(
+  store: Pick<ConversationJobStore, "absolutePath">,
+): Promise<boolean> {
+  try {
+    return (await readdir(join(store.absolutePath, "transactions"))).length > 0;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+/**
+ * Reads a store's conversation jobs without writing to it, from their own
+ * events file only: a damaged knowledge document or other log of the store
+ * does not hide them.
+ */
 export async function readConversationJobs(
   store: Pick<ConversationJobStore, "absolutePath">,
 ): Promise<readonly ConversationDistillJob[]> {
-  const capture = await captureCanonicalStateReadOnly(store.absolutePath);
-  return reduceDomainRecords(capture.records.map((entry) => entry.record))
-    .conversationJobs;
+  return reduceDomainRecords(
+    await readCanonicalJsonlReadOnly(
+      store.absolutePath,
+      CONVERSATION_DISTILLATION_EVENTS_FILE,
+    ),
+  ).conversationJobs;
 }
