@@ -1428,6 +1428,60 @@ describe("submit and purge", () => {
     },
   );
 
+  /** Saves a path purge condition no member matches, then removes the key. */
+  async function pathPurgeWithoutKey(context: Setup) {
+    await context.conversations.purge({
+      project_path_prefix: "/home/tester/elsewhere",
+    });
+    expect(await context.conversations.readPurgeFilters()).toHaveLength(1);
+    const keyPath = join(root, "conversations", "local.key");
+    const key = await readFile(keyPath);
+    await rm(keyPath);
+    return () => writeFile(keyPath, key, { mode: 0o600 });
+  }
+
+  it("refuses prepare without the key while a path purge condition is saved, instead of treating every job as purged", async () => {
+    const context = await setup();
+    await save([draft(), draft()]);
+    await distill(context);
+    const restore = await pathPurgeWithoutKey(context);
+    const transmission = vi.spyOn(context.conversations, "recordTransmission");
+    await expect(
+      context.service.prepare({ target: await target() }),
+    ).rejects.toMatchObject({ code: "CONVERSATION_KEY_MISSING" });
+    expect(transmission).not.toHaveBeenCalled();
+    expect((await domain(await appRoot())).conversationJobs[0]).toMatchObject({
+      lease_generation: 0,
+      state: "pending",
+    });
+    await restore();
+    expect((await prepareOne(context)).jobs).toHaveLength(1);
+  });
+
+  it("refuses an extract submit without the key while a path purge condition is saved, without ending the job", async () => {
+    const context = await setup();
+    const job = await preparedJob(context);
+    const restore = await pathPurgeWithoutKey(context);
+    await expect(
+      extract(context, job, {
+        candidates: [candidate(job.utterances.map((u) => u.id))],
+        skip_reason: null,
+      }),
+    ).rejects.toMatchObject({ code: "CONVERSATION_KEY_MISSING" });
+    const projected = await domain(await appRoot());
+    expect(projected.conversationJobs[0]).toMatchObject({
+      lease_generation: 1,
+      state: "processing",
+    });
+    expect(projected.conversationSubmissionReceipts).toEqual([]);
+    // Once the key is back, the job is prepared again after the lease ends.
+    await restore();
+    now += 6 * 60_000;
+    expect((await prepareOne(context)).jobs).toEqual([
+      expect.objectContaining({ job_id: job.job_id, lease_generation: 2 }),
+    ]);
+  });
+
   it("M4-AC-022: a purge cannot save its condition between prepare's purge check and its lease", async () => {
     let purge: Promise<unknown> | undefined;
     const context = await setup({

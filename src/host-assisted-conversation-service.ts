@@ -884,12 +884,20 @@ export class HostAssistedConversationService {
     const conversations = this.#options.conversations;
     await this.#assertNoResetPending();
     const filters = await conversations.readEffectivePurgeFilters();
+    let keyMissing = false;
     const matched = new Set(
       filters.length === 0
         ? []
         : ((await conversations
             .findMatchingIds({ filters })
             .catch((error: unknown) => {
+              if (
+                error instanceof ConversationStoreError &&
+                error.code === "CONVERSATION_KEY_MISSING"
+              ) {
+                keyMissing = true;
+                return [];
+              }
               // Without a usable key a path condition cannot be checked:
               // refuse rather than accept a possibly purged member.
               if (error instanceof ConversationStoreError) return null;
@@ -908,12 +916,24 @@ export class HostAssistedConversationService {
       if (record.type === "utterance") records.set(record.utterance_id, record);
     }
     return {
-      purged: (job) =>
-        matched.has("*") ||
-        job.member_utterance_ids.some(
-          (id) =>
-            matched.has(id) || !known.has(resolveUtteranceId(id, superseded)),
-        ),
+      purged: (job) => {
+        // A missing key is not a purge: refuse until it is restored (or
+        // reset-key runs), so the job is neither sent nor ended. Checked
+        // per job, so a prepare with nothing to lease still answers.
+        if (keyMissing) {
+          throw new HostAssistedConversationError(
+            "CONVERSATION_KEY_MISSING",
+            "the conversation key is missing; run repo-knowledge doctor",
+          );
+        }
+        return (
+          matched.has("*") ||
+          job.member_utterance_ids.some(
+            (id) =>
+              matched.has(id) || !known.has(resolveUtteranceId(id, superseded)),
+          )
+        );
+      },
       records,
       superseded,
     };
