@@ -2283,6 +2283,24 @@ describe("an empty or damaged data area", () => {
 });
 
 describe("status", () => {
+  it("reports an unreadable episodes file and still counts the rest", async () => {
+    await store().saveUtterances([draft()], config());
+    const current = store();
+    vi.spyOn(current, "readEpisodes").mockRejectedValueOnce(
+      Object.assign(new Error("EACCES: permission denied"), {
+        code: "EACCES",
+      }),
+    );
+
+    const status = await current.status();
+
+    expect(status).toMatchObject({ clusters: null, utterances: { total: 1 } });
+    expect(status.warnings.map((warning) => warning.code)).toContain(
+      "CONVERSATION_DATA_UNREADABLE",
+    );
+    expect(await current.status()).toMatchObject({ clusters: 0 });
+  });
+
   it("reports an episodes path that is not a file and still counts the rest", async () => {
     await store().saveUtterances([draft()], config());
     await mkdir(join(root, "conversations", "episodes.jsonl"));

@@ -1542,7 +1542,7 @@ export class ConversationStore {
         damaged.push(error.file!);
         return fallback;
       });
-    let episodesUnsafe = false;
+    let episodesUnreadable: "denied" | "unsafe" | null = null;
     const projects: (UtteranceRecord["project"] & { readonly id: string })[] =
       [];
     const supersededIds = new Set<string>();
@@ -1576,15 +1576,22 @@ export class ConversationStore {
             ),
             orDamaged<EpisodesFileRecord[] | null>(
               this.readEpisodes().catch((error: unknown) => {
-                // Not a regular file: refused as on every read, but only the
-                // cluster count is lost, not the rest of status.
+                // Not a regular file, or not readable: refused as on every
+                // read, but only the cluster count is lost, not the rest of
+                // status.
+                const code = (error as { code?: unknown }).code;
                 if (
-                  !(error instanceof ConversationStoreError) ||
-                  error.code !== "CONVERSATION_DATA_PATH_UNSAFE"
-                )
-                  throw error;
-                episodesUnsafe = true;
-                return null;
+                  error instanceof ConversationStoreError &&
+                  code === "CONVERSATION_DATA_PATH_UNSAFE"
+                ) {
+                  episodesUnreadable = "unsafe";
+                  return null;
+                }
+                if (code === "EACCES" || code === "EPERM") {
+                  episodesUnreadable = "denied";
+                  return null;
+                }
+                throw error;
               }),
               null,
             ),
@@ -1628,7 +1635,7 @@ export class ConversationStore {
       projects: tally.summary(),
       warnings: [
         ...status.warnings,
-        ...(episodesUnsafe
+        ...(episodesUnreadable === "unsafe"
           ? [
               {
                 code: "CONVERSATION_DATA_PATH_UNSAFE",
@@ -1636,7 +1643,15 @@ export class ConversationStore {
                 remedy: `Restore ${FILES.episodes} as a regular file, or move it aside so the next distill-conversations clusters every utterance again`,
               },
             ]
-          : []),
+          : episodesUnreadable === "denied"
+            ? [
+                {
+                  code: "CONVERSATION_DATA_UNREADABLE",
+                  message: `${FILES.episodes} cannot be read by this user; clusters are not counted.`,
+                  remedy: `Give this user read and write access to ${FILES.episodes} (mode 0600, owned by this user)`,
+                },
+              ]
+            : []),
         ...filesWithUnknownFormat(read).map((file) => ({
           code: "CONVERSATION_SOURCE_FORMAT_UNKNOWN",
           // The file name only: the directories above it name the user.
