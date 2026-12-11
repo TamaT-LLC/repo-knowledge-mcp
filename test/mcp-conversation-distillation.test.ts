@@ -15,11 +15,12 @@ import { DistillJobCoordinatorError } from "../src/distill-job-coordinator.js";
 import type { ConversationDistillationTools } from "../src/host-assisted-conversation-runtime.js";
 import { HostAssistedConversationError } from "../src/host-assisted-conversation-service.js";
 import { parseStdioEntryArguments } from "../src/stdio-entry.js";
+import type { Client } from "@modelcontextprotocol/client";
+
 import {
-  WireClient,
   callTool,
-  readTools,
-  toolResult,
+  connectClient,
+  listTools,
   toolStructuredContent,
   toolText,
 } from "./support/mcp-test-client.js";
@@ -40,23 +41,11 @@ const unavailable = {
   },
 } as unknown as KnowledgeMutationServiceResolver & KnowledgeReadServiceResolver;
 
-async function initialize(client: WireClient): Promise<WireClient> {
-  await client.request("initialize", {
-    capabilities: {},
-    clientInfo: { name: "conversation-distillation-test", version: "1.0.0" },
-    protocolVersion: "2025-11-25",
-  });
-  await client.notify("notifications/initialized", {});
-  return client;
-}
-
 async function connect(
   conversationDistillation: ConversationDistillationTools,
-): Promise<WireClient> {
+): Promise<Client> {
   const [clientTransport, serverTransport] =
     InMemoryTransport.createLinkedPair();
-  const client = new WireClient(clientTransport);
-  await client.start();
   const handle = serveRepoKnowledgeStdio({
     conversationDistillation,
     logger: { error: vi.fn() },
@@ -64,17 +53,16 @@ async function connect(
     readServiceResolver: unavailable,
     transport: serverTransport,
   });
+  const client = await connectClient(clientTransport, "legacy");
   cleanups.push(async () => {
-    await handle.close();
     await client.close();
+    await handle.close();
   });
-  return initialize(client);
+  return client;
 }
 
-async function toolNames(client: WireClient): Promise<string[]> {
-  return readTools(await client.request("tools/list", {})).map(
-    (tool) => tool.name,
-  );
+async function toolNames(client: Client): Promise<string[]> {
+  return (await listTools(client)).map((tool) => tool.name);
 }
 
 describe("conversation distillation MCP tools", () => {
@@ -85,9 +73,6 @@ describe("conversation distillation MCP tools", () => {
     const serve = async (argv: string[]) => {
       const [clientTransport, serverTransport] =
         InMemoryTransport.createLinkedPair();
-      const client = new WireClient(clientTransport);
-      await client.start();
-      cleanups.push(() => client.close());
       await runDefaultRepoKnowledgeCli({
         argv,
         io: {
@@ -99,7 +84,9 @@ describe("conversation distillation MCP tools", () => {
         storageRoot,
         transport: serverTransport,
       });
-      return initialize(client);
+      const client = await connectClient(clientTransport, "legacy");
+      cleanups.push(() => client.close());
+      return client;
     };
     const plain = await toolNames(await serve(["serve"]));
     for (const name of TOOLS) expect(plain).not.toContain(name);
@@ -174,7 +161,7 @@ describe("conversation distillation MCP tools", () => {
     const reply = await callTool(client, "prepare_conversation_distillation", {
       limit: 4,
     });
-    expect(toolResult(reply)).toMatchObject({ isError: true });
+    expect(reply).toMatchObject({ isError: true });
     expect(tools.prepare).not.toHaveBeenCalled();
   });
 
@@ -197,7 +184,7 @@ describe("conversation distillation MCP tools", () => {
       phase: "extract",
       submission_id: "sub-1",
     });
-    expect(toolResult(reply)).toMatchObject({ isError: true });
+    expect(reply).toMatchObject({ isError: true });
     expect(toolText(reply)).toContain("CONVERSATION_SUBMISSION_REUSED");
   });
 
@@ -220,7 +207,7 @@ describe("conversation distillation MCP tools", () => {
       phase: "extract",
       submission_id: "sub-1",
     });
-    expect(toolResult(reply)).toMatchObject({ isError: true });
+    expect(reply).toMatchObject({ isError: true });
     expect(toolText(reply)).toContain(
       "Next action: Call prepare_conversation_distillation again",
     );
