@@ -1,12 +1,26 @@
 import { randomUUID } from "node:crypto";
-import { userInfo } from "node:os";
 import { open, readdir, rename, unlink } from "node:fs/promises";
+import { userInfo } from "node:os";
 import { basename, join } from "node:path";
 
 import { z } from "zod";
 
 import { canonicalizeJson, compareCodeUnits } from "./canonical.js";
 import { ensurePrivateDirectory, resolveStorageRoot } from "./config.js";
+import {
+  CheckpointsFileSchema,
+  emptyCheckpoints,
+  filesWithUnknownFormat,
+  type IngestStatus,
+  type ProjectStatus,
+  ProjectTally,
+  summarizeIngest,
+} from "./conversation-checkpoint-store.js";
+import {
+  type EpisodeRecord,
+  type EpisodesFileRecord,
+  EpisodesFileRecordSchema,
+} from "./conversation-clustering.js";
 import type { ConversationDistillationConfig } from "./conversation-config.js";
 import {
   ConversationKey,
@@ -20,42 +34,33 @@ import {
   projectPathMatchKey,
 } from "./conversation-paths.js";
 import {
-  CheckpointsFileSchema,
-  ProjectTally,
-  emptyCheckpoints,
-  filesWithUnknownFormat,
-  summarizeIngest,
-  type IngestStatus,
-  type ProjectStatus,
-} from "./conversation-checkpoint-store.js";
-import { IsoDateTimeSchema, NonEmptyStringSchema } from "./domain-schemas.js";
-import {
+  type ConversationDataRecord,
   ConversationDataRecordSchema,
+  type ConversationSource,
   ConversationSourceSchema,
   MAX_UTTERANCE_TEXT_CHARACTERS,
-  PurgeFilterSchema,
-  UtteranceIdSchema,
-  purgeBoundMilliseconds,
-  UtteranceRecordSchema,
   matchesExcludedProject,
   matchesPurgeFilter,
+  type PurgeCriteria,
+  type PurgeFilter,
+  PurgeFilterSchema,
+  purgeBoundMilliseconds,
   rawMatchTarget,
   storedMatchTarget,
   toExpiredTombstone,
-  type ConversationDataRecord,
-  type ConversationSource,
-  type PurgeCriteria,
-  type PurgeFilter,
+  UtteranceIdSchema,
   type UtteranceRecord,
+  UtteranceRecordSchema,
 } from "./conversation-records.js";
 import {
+  type ConversationRedactionCount,
+  type ConversationRedactionOptions,
   computeConversationMaskingVersion,
   mergeRedactionCounts,
   redactConversationText,
   truncateMaskedText,
-  type ConversationRedactionCount,
-  type ConversationRedactionOptions,
 } from "./conversation-redaction.js";
+import { IsoDateTimeSchema, NonEmptyStringSchema } from "./domain-schemas.js";
 import {
   appendDurable,
   fsyncDirectory,
@@ -80,6 +85,7 @@ const FILES = Object.freeze({
   purgeProgress: "purge-progress.json",
   resetPending: "reset-pending.json",
   routeCache: "route-cache.json",
+  transmission: "transmission-stats.json",
   utterances: "utterances.jsonl",
 });
 
@@ -93,6 +99,7 @@ const ATOMICALLY_WRITTEN_FILES: ReadonlySet<string> = new Set([
   FILES.purgeProgress,
   FILES.resetPending,
   FILES.routeCache,
+  FILES.transmission,
   FILES.utterances,
 ]);
 
@@ -117,11 +124,13 @@ const WRITE_CHUNK_BYTES = 1 << 20;
 /** Named points where tests inject a crash to prove every stage resumes. */
 export type ConversationStoreCheckpoint =
   | "compaction:before-rename"
+  | "episodes:before-rename"
   | "purge:progress-recorded"
   | "purge:filter-appended"
   | "purge:ids-recorded"
   | "purge:compacted"
   | "purge:evidence-withdrawn"
+  | "purge:jobs-failed"
   | "reset-key:next-key-written"
   | "reset-key:marker-written"
   | "reset-key:renamed"
@@ -130,18 +139,23 @@ export type ConversationStoreCheckpoint =
   | "reset-key:stage-3";
 
 /**
- * Canonical follow-ups that later phases plug in: purge stage 4 (PR4b) and
- * stage 5 (PR4a), and reset-key stage 3. Until then there is no
- * conversation evidence or job, so the defaults have nothing to do.
+ * Canonical follow-ups run under `.lock`, each taking store writer locks:
+ * purge stage 4 (evidence, PR4b) and stage 5 (jobs), and reset-key stage 3
+ * (both). Each must be safe to repeat. The defaults do nothing, for callers
+ * that touch no store.
  */
 export interface ConversationCanonicalFollowUp {
+  /** Purge stage 5: fails unfinished jobs with any of these members. */
   failJobsFor(utteranceIds: readonly string[]): Promise<void>;
+  /** Reset-key stage 3: fails unfinished jobs from another key. */
+  failJobsNotFromKey(keyId: string): Promise<void>;
   withdrawEvidenceFor(utteranceIds: readonly string[]): Promise<void>;
   withdrawEvidenceNotFromKey(keyId: string): Promise<void>;
 }
 
 const NO_CANONICAL_FOLLOW_UP: ConversationCanonicalFollowUp = {
   async failJobsFor() {},
+  async failJobsNotFromKey() {},
   async withdrawEvidenceFor() {},
   async withdrawEvidenceNotFromKey() {},
 };
@@ -228,6 +242,15 @@ export interface ConversationIngestSession {
     excludeProjects: readonly string[],
   ): Promise<number>;
   writeState(file: IngestStateFile, value: unknown): Promise<void>;
+}
+
+/** What job planning reads and writes in the data area, under `.lock`. */
+export interface ConversationPlanningArea {
+  appendEpisodes(episodes: readonly EpisodeRecord[]): Promise<void>;
+  /** The current key, or `null` when nothing was ever stored. */
+  key(): Promise<ConversationKey | null>;
+  readEpisodes(): Promise<EpisodesFileRecord[]>;
+  readRecords(): Promise<ConversationDataRecord[]>;
 }
 
 export interface SupersededPair {
@@ -327,7 +350,12 @@ const PurgeProgressSchema = z.discriminatedUnion("stage", [
   }),
   z.strictObject({
     schema_version: z.literal(1),
-    stage: z.enum(["ids_recorded", "compacted", "evidence_withdrawn"]),
+    stage: z.enum([
+      "ids_recorded",
+      "compacted",
+      "evidence_withdrawn",
+      "jobs_failed",
+    ]),
     utterance_ids: z.array(UtteranceIdSchema),
   }),
 ]);
@@ -400,6 +428,8 @@ export interface ConversationWarning {
 }
 
 export interface ConversationStatus {
+  /** Clusters in episodes.jsonl; `null` when it is damaged (see warnings). */
+  readonly clusters: number | null;
   readonly data_directory: { readonly present: boolean };
   readonly ingest: IngestStatus;
   readonly projects: ProjectStatus;
@@ -413,6 +443,8 @@ export interface ConversationStatus {
     } | null;
   };
   readonly reset_pending: ResetPendingState | null;
+  /** Characters of conversation content sent so far, by route. */
+  readonly transmitted_characters: TransmissionTotals;
   readonly utterances: {
     readonly by_source: Readonly<Record<ConversationSource, number>>;
     readonly superseded: number;
@@ -495,21 +527,20 @@ const COMPACTION_TARGETS: readonly CompactionTarget[] = [
     },
   },
   {
-    // Episodes are rebuilt from utterances, so an episode that mentions any
-    // removed utterance is dropped whole. Matching every `utt_` string keeps
-    // this correct whatever shape PR4a gives the episode records.
+    // An episode that names a purged utterance is dropped whole, so no
+    // episode outlives the text it was built from; its surviving members
+    // are joined as new episodes by the next distill-conversations. Expiry
+    // keeps the episode, and so its cluster, while any member is left: an
+    // expired ID is only a tombstone's. Once a tombstone exists this reads
+    // all of episodes.jsonl on each retention run.
     file: FILES.episodes,
-    // An episode built from an expired utterance goes with its text too.
-    // Once a tombstone exists this reads all of episodes.jsonl on each
-    // retention run; nothing writes that file before PR4a, which must keep
-    // the episodes it writes small or record which tombstones it has seen.
     applies: (context) =>
       context.removeIds.size > 0 || context.expiredIds.size > 0,
     rewrite(line, context) {
       const value = parseJsonLine(line, FILES.episodes);
       if (
         !referencesAny(value, context.removeIds) &&
-        !referencesAny(value, context.expiredIds)
+        !allExpired(value, context.expiredIds)
       )
         return line;
       context.counts.removed_episodes += 1;
@@ -526,6 +557,16 @@ const COMPACTION_TARGETS: readonly CompactionTarget[] = [
  * lock, so purge and reset-key (and job creation, in a later phase) can
  * never deadlock.
  */
+const TransmissionTotalsSchema = z.strictObject({
+  host_assisted: z.number().int().nonnegative(),
+  provider: z.number().int().nonnegative(),
+});
+
+/** Conversation content characters sent, by route (`conversations status`). */
+export type TransmissionTotals = z.infer<typeof TransmissionTotalsSchema>;
+
+const NO_TRANSMISSION: TransmissionTotals = { host_assisted: 0, provider: 0 };
+
 export class ConversationStore {
   readonly directory: string;
   readonly #accountNames: readonly string[];
@@ -609,6 +650,55 @@ export class ConversationStore {
   /** The user's purge conditions (not the identities of linked copies). */
   async readPurgeFilters(): Promise<PurgeFilter[]> {
     return (await this.#readPurgeState()).filters;
+  }
+
+  /**
+   * The saved purge conditions plus the one an interrupted purge recorded
+   * but did not save yet: what ingest honors, and what must never be sent.
+   */
+  async readEffectivePurgeFilters(): Promise<PurgeFilter[]> {
+    return (await this.#effectivePurgeState()).filters;
+  }
+
+  /** Characters of conversation content sent so far, by route. */
+  async readTransmissionTotals(): Promise<TransmissionTotals> {
+    if (!(await this.#directoryExists())) return { ...NO_TRANSMISSION };
+    return (
+      (await this.#readJsonFile(
+        FILES.transmission,
+        TransmissionTotalsSchema,
+      )) ?? {
+        ...NO_TRANSMISSION,
+      }
+    );
+  }
+
+  /**
+   * Adds characters sent on a route. Takes `.lock`, so a caller must not
+   * hold a store writer lock (lock order: `.lock`, then a store).
+   */
+  async recordTransmission(
+    route: keyof TransmissionTotals,
+    characters: number,
+  ): Promise<void> {
+    if (characters === 0) return;
+    await this.#withLock(async () => {
+      const totals = await this.readTransmissionTotals();
+      await this.#writeJsonFile(FILES.transmission, {
+        ...totals,
+        [route]: totals[route] + characters,
+      });
+    });
+  }
+
+  /**
+   * Runs work under `.lock` without writing here, so no ingest, purge, or
+   * reset-key changes the data area (purge conditions included) until it
+   * returns. The work may take store writer locks after this one (lock
+   * order) but must not call a method here that takes `.lock`.
+   */
+  async withDataAreaLock<T>(work: () => Promise<T>): Promise<T> {
+    return this.#withLock(work);
   }
 
   /** Every record in `utterances.jsonl` (an incomplete last line is ignored). */
@@ -1010,6 +1100,103 @@ export class ConversationStore {
     }, options.lockTimeoutMs);
   }
 
+  /** Every record in `episodes.jsonl` (an incomplete last line is ignored). */
+  async readEpisodes(): Promise<EpisodesFileRecord[]> {
+    const episodes: EpisodesFileRecord[] = [];
+    if (!(await this.#directoryExists())) return episodes;
+    await this.#forEachLine(FILES.episodes, (line) => {
+      const parsed = EpisodesFileRecordSchema.safeParse(
+        parseJsonLine(line, FILES.episodes),
+      );
+      if (!parsed.success) throw corrupt(FILES.episodes);
+      episodes.push(parsed.data);
+    });
+    return episodes;
+  }
+
+  /**
+   * Runs job planning under `.lock` (design: 同時実行), so no ingest,
+   * purge, or reset-key changes the clusters while jobs are written; the
+   * work takes store writer locks after this one. Refused while a key reset
+   * or a purge is unfinished: either may still remove members.
+   */
+  async withJobPlanningLock<T>(
+    work: (area: ConversationPlanningArea) => Promise<T>,
+  ): Promise<T> {
+    return this.#withLock(async () => {
+      await this.#assertNothingPending();
+      await this.#recoverInterruptedWrites();
+      return work(
+        this.#planningArea((episodes) =>
+          this.#appendWhole(
+            FILES.episodes,
+            episodes.map((episode) => JSON.stringify(episode)),
+          ),
+        ),
+      );
+    });
+  }
+
+  /**
+   * The same area for `--plan`: refused in the same states, without the
+   * lock, and episodes are not written.
+   */
+  async readOnlyPlanningArea(): Promise<ConversationPlanningArea> {
+    await this.#assertNothingPending();
+    const area = this.#planningArea(async () => undefined);
+    // Without the lock a purge or key reset can start after the check
+    // above; checking again after each read refuses a plan built from data
+    // it is removing, as a --plan started then would be refused.
+    const checked =
+      <T>(read: () => Promise<T>) =>
+      async (): Promise<T> => {
+        const value = await read();
+        await this.#assertNothingPending();
+        return value;
+      };
+    return {
+      ...area,
+      key: checked(area.key),
+      readEpisodes: checked(area.readEpisodes),
+      readRecords: checked(area.readRecords),
+    };
+  }
+
+  #planningArea(
+    appendEpisodes: ConversationPlanningArea["appendEpisodes"],
+  ): ConversationPlanningArea {
+    return {
+      appendEpisodes,
+      key: async () => {
+        const key = await this.readKey();
+        // Stored data without its key is damage to report, not an empty
+        // store to plan nothing for.
+        if (key === null && (await this.#hasStoredUtterances())) {
+          throw missingKeyWithData();
+        }
+        return key;
+      },
+      readEpisodes: () => this.readEpisodes(),
+      readRecords: () => this.readRecords(),
+    };
+  }
+
+  async #assertNothingPending(): Promise<void> {
+    await this.assertNoResetPending();
+    await this.#assertNoPurgeInProgress();
+  }
+
+  async #assertNoPurgeInProgress(): Promise<void> {
+    const opened = await this.#openData(FILES.purgeProgress);
+    if (opened === null) return;
+    await opened.handle.close();
+    throw new ConversationStoreError(
+      "CONVERSATION_PURGE_PENDING",
+      "a purge is unfinished; run repo-knowledge conversations purge --resume to finish it",
+      { file: FILES.purgeProgress },
+    );
+  }
+
   /**
    * The same session for `--dry-run`: reads what is there and writes
    * nothing, not even the data area or the key.
@@ -1104,7 +1291,7 @@ export class ConversationStore {
     // would find those copies already gone and keep nothing, so a key
     // reset could let one be ingested again. This can also finish an
     // interrupted purge, with this store's follow-ups: the ingest's store
-    // must carry the canonical ones once they exist.
+    // carries the canonical ones (evidence withdrawal, job failure).
     const purge = await this.#effectivePurgeState();
     if (purge.filters.some((filter) => filter.name_with_owner !== undefined)) {
       await this.#purgeLocked(null);
@@ -1378,6 +1565,7 @@ export class ConversationStore {
       }
       if (marker.completed_stage < 3) {
         await this.#followUp.withdrawEvidenceNotFromKey(marker.key_id);
+        await this.#followUp.failJobsNotFromKey(marker.key_id);
         marker = await this.#writeMarker({ ...marker, completed_stage: 3 });
         await this.#checkpoint("reset-key:stage-3");
       }
@@ -1417,10 +1605,20 @@ export class ConversationStore {
         damaged.push(error.file!);
         return fallback;
       });
+    let episodesUnreadable: "denied" | "unsafe" | null = null;
     const projects: (UtteranceRecord["project"] & { readonly id: string })[] =
       [];
     const supersededIds = new Set<string>();
-    const [key, resetPending, progress, filters, , checkpoints] = present
+    const [
+      key,
+      resetPending,
+      progress,
+      filters,
+      ,
+      checkpoints,
+      episodes,
+      transmitted,
+    ] = present
       ? await Promise.all([
           this.#keyState(),
           this.readResetPending(),
@@ -1447,6 +1645,28 @@ export class ConversationStore {
             this.#readJsonFile(FILES.checkpoints, CheckpointsFileSchema),
             null,
           ),
+          orDamaged<EpisodesFileRecord[] | null>(
+            this.readEpisodes().catch((error: unknown) => {
+              // Not a regular file, or not readable: refused as on every
+              // read, but only the cluster count is lost, not the rest of
+              // status.
+              const code = (error as { code?: unknown }).code;
+              if (
+                error instanceof ConversationStoreError &&
+                code === "CONVERSATION_DATA_PATH_UNSAFE"
+              ) {
+                episodesUnreadable = "unsafe";
+                return null;
+              }
+              if (code === "EACCES" || code === "EPERM") {
+                episodesUnreadable = "denied";
+                return null;
+              }
+              throw error;
+            }),
+            null,
+          ),
+          orDamaged(this.readTransmissionTotals(), { ...NO_TRANSMISSION }),
         ])
       : ([
           { key_id: null, state: "missing" },
@@ -1455,6 +1675,8 @@ export class ConversationStore {
           [],
           undefined,
           null,
+          [],
+          { ...NO_TRANSMISSION },
         ] as const);
     // A history copy linked to its transcript copy is one utterance.
     const tally = new ProjectTally();
@@ -1474,10 +1696,36 @@ export class ConversationStore {
     const read = checkpoints ?? emptyCheckpoints();
     return {
       ...status,
+      clusters:
+        episodes === null
+          ? null
+          : new Set(
+              episodes.flatMap((record) =>
+                record.type === "episode" ? [record.cluster_id] : [],
+              ),
+            ).size,
       ingest: summarizeIngest(read),
       projects: tally.summary(),
+      transmitted_characters: transmitted,
       warnings: [
         ...status.warnings,
+        ...(episodesUnreadable === "unsafe"
+          ? [
+              {
+                code: "CONVERSATION_DATA_PATH_UNSAFE",
+                message: `${FILES.episodes} is not a regular file; clusters are not counted.`,
+                remedy: `Restore ${FILES.episodes} as a regular file, or move it aside so the next distill-conversations clusters every utterance again`,
+              },
+            ]
+          : episodesUnreadable === "denied"
+            ? [
+                {
+                  code: "CONVERSATION_DATA_UNREADABLE",
+                  message: `${FILES.episodes} cannot be read by this user; clusters are not counted.`,
+                  remedy: `Give this user read and write access to ${FILES.episodes} (mode 0600, owned by this user)`,
+                },
+              ]
+            : []),
         ...filesWithUnknownFormat(read).map((file) => ({
           code: "CONVERSATION_SOURCE_FORMAT_UNKNOWN",
           // The file name only: the directories above it name the user.
@@ -1550,7 +1798,11 @@ export class ConversationStore {
       current = await this.#writePurgeStage(current, "evidence_withdrawn");
       await this.#checkpoint("purge:evidence-withdrawn");
     }
-    await this.#followUp.failJobsFor(current.utterance_ids);
+    if (current.stage === "evidence_withdrawn") {
+      await this.#followUp.failJobsFor(current.utterance_ids);
+      current = await this.#writePurgeStage(current, "jobs_failed");
+      await this.#checkpoint("purge:jobs-failed");
+    }
     await this.#unlinkDurably(FILES.purgeProgress);
     return counts;
   }
@@ -1774,6 +2026,32 @@ export class ConversationStore {
         await write(Buffer.from(chunk, "utf8"));
       },
       "compaction:before-rename",
+    );
+  }
+
+  /**
+   * Appends `lines` all or none: the kept lines and the new ones go to a
+   * temporary file that is renamed over `file`. A partial append would
+   * leave some of one run's episodes stored, and the next run would
+   * cluster the rest apart from them.
+   */
+  async #appendWhole(file: string, lines: readonly string[]): Promise<void> {
+    if (lines.length === 0) return;
+    await this.#writeAtomically(
+      file,
+      async (write) => {
+        let chunk = "";
+        await this.#forEachLine(file, async (line) => {
+          chunk += `${line}\n`;
+          if (chunk.length >= WRITE_CHUNK_BYTES) {
+            await write(Buffer.from(chunk, "utf8"));
+            chunk = "";
+          }
+        });
+        chunk += `${lines.join("\n")}\n`;
+        await write(Buffer.from(chunk, "utf8"));
+      },
+      "episodes:before-rename",
     );
   }
 
@@ -2022,7 +2300,10 @@ function buildStatus(
   filters: number | null,
   utterances: ConversationStatus["utterances"],
   damaged: readonly string[],
-): Omit<ConversationStatus, "ingest" | "projects"> {
+): Omit<
+  ConversationStatus,
+  "clusters" | "ingest" | "projects" | "transmitted_characters"
+> {
   const warnings: ConversationWarning[] = damaged.map((file) => ({
     code: "CONVERSATION_DATA_CORRUPT",
     message: `${file} contains a record that does not match its schema; counts may be incomplete.`,
@@ -2423,6 +2704,16 @@ function parseJsonLine(line: string, file: string): unknown {
   } catch {
     throw corrupt(file);
   }
+}
+
+/** An episode every member of which has expired. */
+function allExpired(value: unknown, expiredIds: ReadonlySet<string>): boolean {
+  const ids = (value as { utterance_ids?: unknown } | null)?.utterance_ids;
+  return (
+    Array.isArray(ids) &&
+    ids.length > 0 &&
+    ids.every((id) => typeof id === "string" && expiredIds.has(id))
+  );
 }
 
 function referencesAny(value: unknown, ids: ReadonlySet<string>): boolean {

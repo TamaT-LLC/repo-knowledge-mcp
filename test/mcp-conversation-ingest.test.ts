@@ -2,6 +2,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { type CallToolResult, Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -13,14 +14,6 @@ import {
   type KnowledgeReadServiceResolver,
 } from "../src/experimental.js";
 import { parseStdioEntryArguments } from "../src/stdio-entry.js";
-import {
-  WireClient,
-  callTool,
-  readTools,
-  toolResult,
-  toolStructuredContent,
-  toolText,
-} from "./support/mcp-test-client.js";
 
 const cleanups: (() => Promise<void>)[] = [];
 
@@ -36,11 +29,9 @@ const unavailable = {
 
 async function connect(
   conversationIngest?: Pick<ConversationIngestService, "ingestFromMcp">,
-): Promise<WireClient> {
+): Promise<Client> {
   const [clientTransport, serverTransport] =
     InMemoryTransport.createLinkedPair();
-  const client = new WireClient(clientTransport);
-  await client.start();
   const handle = serveRepoKnowledgeStdio({
     ...(conversationIngest === undefined ? {} : { conversationIngest }),
     logger: { error: vi.fn() },
@@ -48,17 +39,41 @@ async function connect(
     readServiceResolver: unavailable,
     transport: serverTransport,
   });
+  const client = await connectClient(clientTransport);
   cleanups.push(async () => {
     await handle.close();
     await client.close();
   });
-  await client.request("initialize", {
-    capabilities: {},
-    clientInfo: { name: "conversation-ingest-test", version: "1.0.0" },
-    protocolVersion: "2025-11-25",
-  });
-  await client.notify("notifications/initialized", {});
   return client;
+}
+
+async function connectClient(transport: InMemoryTransport): Promise<Client> {
+  const client = new Client({
+    name: "conversation-ingest-test",
+    version: "1.0.0",
+  });
+  await client.connect(transport);
+  return client;
+}
+
+async function toolNames(client: Client): Promise<string[]> {
+  return (await client.listTools()).tools.map((tool) => tool.name);
+}
+
+function ingest(
+  client: Client,
+  toolArguments: Record<string, unknown>,
+): Promise<CallToolResult> {
+  return client.callTool({
+    arguments: toolArguments,
+    name: "ingest_conversations",
+  });
+}
+
+function toolText(result: CallToolResult): string {
+  const [first] = result.content;
+  if (first?.type !== "text") throw new TypeError("tool returned no text");
+  return first.text;
 }
 
 const COMPLETED = {
@@ -77,10 +92,7 @@ const COMPLETED = {
 describe("ingest_conversations MCP tool (M4-AC-039)", () => {
   it("is absent without the flag", async () => {
     const client = await connect();
-    const names = readTools(await client.request("tools/list", {})).map(
-      (tool) => tool.name,
-    );
-    expect(names).not.toContain("ingest_conversations");
+    expect(await toolNames(client)).not.toContain("ingest_conversations");
   });
 
   it("is listed with the flag, takes dry_run only, and returns counts", async () => {
@@ -88,7 +100,7 @@ describe("ingest_conversations MCP tool (M4-AC-039)", () => {
       async () => COMPLETED,
     );
     const client = await connect({ ingestFromMcp });
-    const tool = readTools(await client.request("tools/list", {})).find(
+    const tool = (await client.listTools()).tools.find(
       (entry) => entry.name === "ingest_conversations",
     );
     expect(tool).toMatchObject({
@@ -110,10 +122,8 @@ describe("ingest_conversations MCP tool (M4-AC-039)", () => {
       ),
     ).toEqual(["dry_run"]);
 
-    const reply = await callTool(client, "ingest_conversations", {
-      dry_run: true,
-    });
-    expect(toolStructuredContent(reply)).toEqual(COMPLETED);
+    const reply = await ingest(client, { dry_run: true });
+    expect(reply.structuredContent).toEqual(COMPLETED);
     expect(toolText(reply)).toContain("3 stored from 3 files");
     expect(ingestFromMcp).toHaveBeenCalledWith({ dryRun: true });
 
@@ -123,10 +133,12 @@ describe("ingest_conversations MCP tool (M4-AC-039)", () => {
       { source: "codex" },
       { since: "2026-01-01T00:00:00.000Z" },
     ]) {
-      const rejected = await callTool(client, "ingest_conversations", argument);
-      expect(
-        rejected.error !== undefined || toolResult(rejected).isError === true,
-      ).toBe(true);
+      // A protocol error rejects; a tool error comes back with isError.
+      const rejected = await ingest(client, argument).then(
+        (result) => result.isError === true,
+        () => true,
+      );
+      expect(rejected).toBe(true);
     }
     expect(ingestFromMcp).toHaveBeenCalledTimes(1);
   });
@@ -141,8 +153,8 @@ describe("ingest_conversations MCP tool (M4-AC-039)", () => {
     [{ ...COMPLETED, dry_run: true }, "dry run; nothing written"],
   ] as const)("summarizes %o", async (result, text) => {
     const client = await connect({ ingestFromMcp: async () => result });
-    const reply = await callTool(client, "ingest_conversations", {});
-    expect(toolStructuredContent(reply)).toEqual(result);
+    const reply = await ingest(client, {});
+    expect(reply.structuredContent).toEqual(result);
     expect(toolText(reply)).toContain(text);
   });
 
@@ -160,8 +172,8 @@ describe("ingest_conversations MCP tool (M4-AC-039)", () => {
           throw error;
         },
       });
-      const reply = await callTool(client, "ingest_conversations", {});
-      expect(toolResult(reply)).toMatchObject({ isError: true });
+      const reply = await ingest(client, {});
+      expect(reply.isError).toBe(true);
       expect(toolText(reply)).toContain(code);
       expect(toolText(reply)).not.toContain("/home/someone");
     }
@@ -174,9 +186,6 @@ describe("ingest_conversations MCP tool (M4-AC-039)", () => {
     const list = async (argv: string[]) => {
       const [clientTransport, serverTransport] =
         InMemoryTransport.createLinkedPair();
-      const client = new WireClient(clientTransport);
-      await client.start();
-      cleanups.push(() => client.close());
       await runDefaultRepoKnowledgeCli({
         argv,
         io: {
@@ -188,29 +197,19 @@ describe("ingest_conversations MCP tool (M4-AC-039)", () => {
         storageRoot,
         transport: serverTransport,
       });
-      await client.request("initialize", {
-        capabilities: {},
-        clientInfo: { name: "conversation-ingest-test", version: "1.0.0" },
-        protocolVersion: "2025-11-25",
-      });
-      await client.notify("notifications/initialized", {});
+      const client = await connectClient(clientTransport);
+      cleanups.push(() => client.close());
       return client;
     };
     const plain = await list(["serve"]);
-    expect(
-      readTools(await plain.request("tools/list", {})).map((tool) => tool.name),
-    ).not.toContain("ingest_conversations");
+    expect(await toolNames(plain)).not.toContain("ingest_conversations");
 
     const allowed = await list(["serve", "--allow-conversation-ingest"]);
-    expect(
-      readTools(await allowed.request("tools/list", {})).map(
-        (tool) => tool.name,
-      ),
-    ).toContain("ingest_conversations");
+    expect(await toolNames(allowed)).toContain("ingest_conversations");
     // Without a conversation config the tool reports what is missing and
     // creates no conversation data.
-    const reply = await callTool(allowed, "ingest_conversations", {});
-    expect(toolStructuredContent(reply)).toMatchObject({ state: "disabled" });
+    const reply = await ingest(allowed, {});
+    expect(reply.structuredContent).toMatchObject({ state: "disabled" });
     expect(await readdir(storageRoot)).not.toContain("conversations");
   });
 });

@@ -1,12 +1,17 @@
+import {
+  conversationEvidenceKeyWarnings,
+  storageRootJobStores,
+} from "../conversation-job-coordinator.js";
 import { ConversationStoreError } from "../conversation-key.js";
 import { ConversationStore } from "../conversation-store.js";
+import { RepositoryRegistry } from "../repository-registry.js";
 import type { DoctorReportBuilder } from "./report-builder.js";
 import { errorMessage } from "./util.js";
 
 /**
  * Reports the conversation data area without reading utterance text: an
- * unfinished or unrecoverable key reset, an unusable key, or an interrupted
- * purge is a warning with the command that resolves it.
+ * unfinished or unrecoverable key reset, an unusable key, active evidence
+ * without the key or under another key, or an interrupted purge is a warning with the command that resolves it.
  */
 export async function inspectConversationStore(
   report: DoctorReportBuilder,
@@ -15,7 +20,25 @@ export async function inspectConversationStore(
   const store = new ConversationStore(storageRoot);
   try {
     const status = await store.status();
-    const { warnings } = status;
+    // Evidence in canonical stores against the key (M4-AC-024). The store
+    // checks read only the selected repository's store, so a store that
+    // cannot be read is still warned about here, pointing at the per-store
+    // doctor run instead of doctor itself.
+    const warnings = [
+      ...status.warnings,
+      ...(
+        await conversationEvidenceKeyWarnings(
+          storageRootJobStores(storageRoot, () =>
+            new RepositoryRegistry(storageRoot).listRepositories(),
+          ),
+          status.key,
+        ).catch(() => [])
+      ).map((entry) =>
+        entry.code === "CONVERSATION_EVIDENCE_UNCHECKED"
+          ? { ...entry, remedy: "repo-knowledge doctor <owner/repository>" }
+          : entry,
+      ),
+    ];
     report.add({
       id: "conversations.store",
       path: store.directory,
