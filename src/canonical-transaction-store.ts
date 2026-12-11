@@ -118,8 +118,9 @@ export type CanonicalLockedMutationPlanner<T> = (
   snapshot: CanonicalProjectionSnapshot,
 ) => CanonicalLockedMutation<T>;
 
-export type CanonicalLockedSearchMutationPlanner<T> = (
+export type CanonicalLockedSearchMutationPlanner<T, P = undefined> = (
   view: CanonicalKnowledgeSearchView,
+  preloaded: P,
 ) => CanonicalLockedMutation<T>;
 
 export interface KnowledgeUpdateRequest {
@@ -231,17 +232,21 @@ export class CanonicalTransactionStore {
    * Runs exhaustive FTS searches and a conditional canonical commit under one
    * repository lock. This is the finalize-time counterpart to
    * readKnowledgeSearchView: the match set cannot change between search and
-   * commit. Planners must remain synchronous and bounded.
+   * commit. Planners must remain synchronous and bounded. `preload` reads
+   * other state under the same lock, before planning; it must not take
+   * another lock that a holder of this one may wait for.
    */
-  async runLockedKnowledgeSearchMutation<T>(
+  async runLockedKnowledgeSearchMutation<T, P = undefined>(
     searchRequests: readonly ExhaustiveKnowledgeSearchRequest[],
-    planner: CanonicalLockedSearchMutationPlanner<T>,
+    planner: CanonicalLockedSearchMutationPlanner<T, P>,
+    preload?: () => Promise<P>,
   ): Promise<T> {
     return this.withRepoLock(async () => {
       await this.recoverLocked();
+      const preloaded = (await preload?.()) as P;
       const view =
         await this.projection.readKnowledgeSearchView(searchRequests);
-      const planned: unknown = planner(view);
+      const planned: unknown = planner(view, preloaded);
       if (isPromiseLike(planned)) {
         void Promise.resolve(planned).catch(() => undefined);
         throw new CanonicalStoreError(

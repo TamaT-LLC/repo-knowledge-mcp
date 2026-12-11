@@ -48,6 +48,7 @@ export interface RepoKnowledgeCliIo {
 
 export interface RepoKnowledgeServeRequest {
   readonly allowAlwaysReturnChanges?: boolean;
+  readonly allowConversationDistillation?: boolean;
   readonly allowConversationIngest?: boolean;
   readonly startupRepo?: string;
   readonly startupWorkspace?: string;
@@ -216,6 +217,7 @@ export type ParsedCliCommand =
   | {
       readonly kind: "serve";
       readonly allowAlwaysReturnChanges?: true;
+      readonly allowConversationDistillation?: true;
       readonly allowConversationIngest?: true;
       readonly selection: CliRepositorySelection;
     }

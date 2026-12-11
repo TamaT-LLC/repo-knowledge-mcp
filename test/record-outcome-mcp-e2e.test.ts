@@ -496,16 +496,28 @@ finally:
           : { rule: "Validate schema" },
       );
     const timestamp = CREATED_AT;
+    // Canonical conversation evidence never carries utterance text; the
+    // summary must still not echo the utterance or evidence identifiers.
     const evidence = {
       knowledge_id: conversationId,
       evidence_id: createDomainId("evidence"),
-      utterance_id: "utt-private",
-      excerpt: "confidential-snippet",
-      status: "active",
-      polarity: "supports",
-      session_key: "s1",
+      utterance_id: `utt_${"ab".repeat(16)}`,
+      source: "claude-code",
+      session_key: `ses_${"1".repeat(32)}`,
+      session_kind: "real",
+      key_id: "0123456789abcdef",
       project_key: "p1",
       observed_at: timestamp,
+      polarity: "supports",
+      signals: [],
+      human_tier: "human",
+      status: "active",
+    };
+    const withdrawn = {
+      ...evidence,
+      evidence_id: createDomainId("evidence"),
+      session_key: `ses_${"2".repeat(32)}`,
+      project_key: "p2",
     };
     const transactionId = createDomainId("transaction");
     await global.store.commit({
@@ -513,19 +525,17 @@ finally:
       transactionId,
       fileWrites: [],
       appendRecords: [
-        evidence,
-        {
-          ...evidence,
-          evidence_id: createDomainId("evidence"),
-          session_key: "invalid-session",
-          project_key: "invalid-project",
-          observed_at: "2026-01-01",
-        },
-      ].map((payload) => ({
+        ["ConversationEvidenceCreated", evidence],
+        ["ConversationEvidenceCreated", withdrawn],
+        [
+          "ConversationEvidenceWithdrawn",
+          { ...withdrawn, status: "withdrawn" },
+        ],
+      ].map(([recordType, payload]) => ({
         targetPath: "events/conversation_evidence.jsonl",
         record: {
           schema_version: 1,
-          record_type: "ConversationEvidenceCreated",
+          record_type: recordType as string,
           recorded_at: timestamp,
           record_id: createDomainId("event"),
           transaction_id: transactionId,
@@ -648,9 +658,16 @@ finally:
         has_conflict: false,
       },
     });
-    expect(JSON.stringify(detail)).not.toMatch(
-      /utt-private|confidential-snippet|utterance-private|Record outcome E2E fixture detail/,
-    );
+    const serialized = JSON.stringify(detail);
+    for (const hidden of [
+      evidence.evidence_id,
+      evidence.utterance_id,
+      evidence.session_key,
+      "utterance-private",
+      "Record outcome E2E fixture detail",
+    ]) {
+      expect(serialized).not.toContain(hidden);
+    }
   });
 });
 

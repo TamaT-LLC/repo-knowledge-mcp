@@ -3,6 +3,10 @@ import { createHash } from "node:crypto";
 import { compareCodeUnits, sha256Jcs } from "./canonical.js";
 import type { ConversationDistillationConfig } from "./conversation-config.js";
 import {
+  CONVERSATION_OUTPUT_SCHEMA_DIGEST,
+  CONVERSATION_PROMPT_DIGEST,
+} from "./conversation-distillation-prompt.js";
+import {
   type ConversationDistillJob,
   isUnfinished,
 } from "./conversation-job-state.js";
@@ -16,20 +20,6 @@ import { GLOBAL_STORE_ID } from "./global-always-return.js";
 
 /** A pseudo-session utterance this close (inclusive) to a real one is not counted. */
 const PSEUDO_SESSION_OVERLAP_MS = 10 * 60 * 1_000;
-
-/**
- * Placeholders until PR4b adds `prompts/distill-conversation.md` and the
- * output schema: they are part of the key now so that the key's shape does
- * not change, and their values change (with every key) when PR4b lands.
- */
-const CONVERSATION_PROMPT_DIGEST = sha256Jcs({
-  prompt: "repo-knowledge/distill-conversation",
-  status: "unreleased",
-});
-const CONVERSATION_OUTPUT_SCHEMA_DIGEST = sha256Jcs({
-  schema: "repo-knowledge/distill-conversation-output",
-  status: "unreleased",
-});
 
 /** Reasons a job's `last_error` takes when purge or reset-key ended it. */
 const ABANDON_REASONS: ReadonlySet<string> = new Set([

@@ -233,8 +233,8 @@ describe("domain SQLite projection", () => {
     }
   });
 
-  it("projects conversation jobs into conversation_jobs at schema version 4", async () => {
-    expect(PROJECTION_SCHEMA_VERSION).toBe("4");
+  it("projects conversation jobs into conversation_jobs at schema version 5", async () => {
+    expect(PROJECTION_SCHEMA_VERSION).toBe("5");
     const repository = await createRepository();
     const jobId = createDomainId("job");
     const created = {
@@ -301,6 +301,102 @@ describe("domain SQLite projection", () => {
     } finally {
       reopened.close();
     }
+  });
+
+  it("folds conversation records apart from review evidence and adds their sessions to evidence_count", async () => {
+    const repository = await createRepository();
+    const knowledgeId = createDomainId("knowledge");
+    const otherId = createDomainId("knowledge");
+    await writeKnowledge(repository, knowledgeId, "repo-1");
+    const conversation = (session: string, human_tier = "human") => ({
+      evidence_id: createDomainId("evidence"),
+      human_tier,
+      key_id: "0123456789abcdef",
+      knowledge_id: knowledgeId,
+      observed_at: NOW,
+      polarity: "supports",
+      project_key: "repo-1",
+      session_key: `ses_${session.repeat(32)}`,
+      session_kind: "real",
+      signals: ["correction_keyword"],
+      source: "claude-code",
+      status: "active",
+      utterance_id: `utt_${session.repeat(32)}`,
+    });
+    const first = conversation("1");
+    const second = conversation("2", "sdk_allowlisted");
+    const withdrawn = conversation("3");
+    const proposalId = "proposal_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const [low, high] = [knowledgeId, otherId].sort();
+    await writeRecords(repository, [
+      canonicalRecord("ConversationEvidenceCreated", first),
+      canonicalRecord("ConversationEvidenceCreated", second),
+      canonicalRecord("ConversationEvidenceCreated", withdrawn),
+      canonicalRecord("ConversationEvidenceWithdrawn", {
+        ...withdrawn,
+        status: "withdrawn",
+      }),
+      canonicalRecord("ConversationConflictRecorded", {
+        conflict_id: "conflict_1",
+        job_id: createDomainId("job"),
+        knowledge_ids: [low, high],
+        newer_knowledge_id: knowledgeId,
+        recorded_at: NOW,
+      }),
+      canonicalRecord("ConversationRevisionEvidenceLinked", {
+        evidence_ids: [second.evidence_id, first.evidence_id],
+        proposal_id: proposalId,
+      }),
+    ]);
+
+    const projection = new SqliteCanonicalProjection(repository);
+    await projection.rebuild();
+    // Read back from SQLite, not from the in-memory rebuild.
+    const snapshot = await projection.ensureCurrent();
+
+    expect(snapshot.domain.evidence).toEqual([]);
+    expect(
+      snapshot.domain.conversationEvidence.map((item) => item.status),
+    ).toEqual(
+      [first, second, withdrawn]
+        .sort((left, right) => (left.evidence_id < right.evidence_id ? -1 : 1))
+        .map((item) => (item === withdrawn ? "withdrawn" : "active")),
+    );
+    expect(snapshot.domain.conversationConflicts).toHaveLength(1);
+    expect(snapshot.domain.conversationRevisionLinks).toEqual([
+      {
+        evidence_ids: [first.evidence_id, second.evidence_id].sort(),
+        proposal_id: proposalId,
+      },
+    ]);
+    expect(snapshot.domain.conversationCounts).toEqual([
+      expect.objectContaining({
+        by_human_tier: {
+          human: { projects: 1, sessions: 1 },
+          sdk_allowlisted: { projects: 1, sessions: 1 },
+        },
+        knowledge_id: knowledgeId,
+        project_count: 1,
+        session_count: 2,
+      }),
+    ]);
+    expect(snapshot.domain.knowledge[0]!.evidenceCount).toBe(2);
+  });
+
+  it("fails closed on a malformed conversation record instead of reading it as review evidence", async () => {
+    const repository = await createRepository();
+    await writeRecords(repository, [
+      canonicalRecord("ConversationEvidenceCreated", {
+        evidence_id: createDomainId("evidence"),
+      }),
+    ]);
+
+    await expect(
+      new SqliteCanonicalProjection(repository).rebuild(),
+    ).rejects.toMatchObject({
+      name: "DomainProjectionError",
+      recordType: "ConversationEvidenceCreated",
+    });
   });
 
   // The compiled observation parsers must accept and reject what the runtime

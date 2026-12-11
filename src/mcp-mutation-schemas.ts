@@ -623,3 +623,41 @@ export const INGEST_CONVERSATIONS_ANNOTATIONS = Object.freeze({
   openWorldHint: false,
   readOnlyHint: false,
 });
+
+export const PrepareConversationDistillationInputSchema = z.strictObject({
+  limit: z.number().int().min(1).max(3).optional(),
+  repo: z.string().min(1).optional(),
+  store: z.enum(["repository", "global"]).optional(),
+  workspace_path: z.string().min(1).optional(),
+});
+
+/** Prepared jobs carry conversation data; the service defines their shape. */
+export const PrepareConversationDistillationOutputSchema = z.looseObject({
+  state: z.enum(["prepared", "disabled"]),
+});
+
+export const SubmitConversationDistillationInputSchema = z.strictObject({
+  candidate_set_sha256: z.string().min(1).optional(),
+  decisions: z.array(z.record(z.string(), z.unknown())).optional(),
+  finalize_handle: z
+    .strictObject({
+      expires_at: z.string().min(1),
+      finalize_token: z.string().min(1),
+      lease_generation: z.number().int().positive(),
+    })
+    .optional(),
+  job_id: z.string().min(1),
+  lease_generation: z.number().int().positive(),
+  lease_token: z.string().min(1),
+  match_set_digest: z.string().min(1).optional(),
+  output: z.record(z.string(), z.unknown()).optional(),
+  phase: z.enum(["extract", "finalize"]),
+  submission_id: z.string().min(1).max(256),
+});
+
+export const SubmitConversationDistillationOutputSchema = z.looseObject({
+  state: z.enum(["merge_decision_required", "completed", "skipped"]),
+});
+
+export const CONVERSATION_DISTILLATION_ANNOTATIONS =
+  INGEST_CONVERSATIONS_ANNOTATIONS;
