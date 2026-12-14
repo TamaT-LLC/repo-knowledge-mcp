@@ -22,6 +22,7 @@ import {
 } from "../src/experimental.js";
 import { renderRuleExport } from "../src/cli-render.js";
 import { RuleExportError } from "../src/rule-export-service.js";
+import type { SessionHookAgent } from "../src/session-hook.js";
 
 const REPOSITORY = "owner/repository";
 const KNOWLEDGE_ID = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -1682,3 +1683,148 @@ function zeroStats(): RepositoryStats {
     window: { bucket: "total", since: null, timezone: "UTC", until: null },
   };
 }
+
+describe("hook and skill commands", () => {
+  const TARGET = {
+    binPath: "/opt/rk/dist/bin.js",
+    nodePath: "/usr/bin/node",
+    storageRoot: "/home/me/.repo-knowledge",
+  };
+  const skillService = () => ({
+    install: vi.fn(async (agents: readonly SessionHookAgent[]) => ({
+      agents,
+      digest: "d".repeat(64),
+      paths: [],
+      rules: 0,
+    })),
+    refresh: vi.fn(async () => ({ state: "not-installed" as const })),
+    skillName: "repo-knowledge-global-rules" as const,
+    status: vi.fn(async () => ({
+      agents: [],
+      installed: false,
+      present_agents: [],
+      up_to_date: false,
+    })),
+    uninstall: vi.fn(async () => ({ removed: false })),
+  });
+
+  it("parses skill commands and rejects unknown actions and agents", () => {
+    expect(parseRepoKnowledgeCliArguments(["skill", "install"], false)).toEqual(
+      {
+        agents: ["claude-code", "codex", "antigravity"],
+        kind: "skill-install",
+      },
+    );
+    expect(
+      parseRepoKnowledgeCliArguments(
+        ["skill", "install", "--agent", "codex", "--agent", "codex"],
+        false,
+      ),
+    ).toEqual({ agents: ["codex"], kind: "skill-install" });
+    expect(parseRepoKnowledgeCliArguments(["skill", "status"], false)).toEqual({
+      kind: "skill-status",
+    });
+    expect(
+      parseRepoKnowledgeCliArguments(["skill", "uninstall"], false),
+    ).toEqual({ kind: "skill-uninstall" });
+    expect(() => parseRepoKnowledgeCliArguments(["skill"], false)).toThrow(
+      "skill requires install, uninstall, or status",
+    );
+    expect(() =>
+      parseRepoKnowledgeCliArguments(["skill", "status", "extra"], false),
+    ).toThrow("skill status");
+    expect(() =>
+      parseRepoKnowledgeCliArguments(
+        ["skill", "install", "--agent", "cursor"],
+        false,
+      ),
+    ).toThrow("agent is invalid");
+  });
+
+  it("runs the session hook without failing the session", async () => {
+    const missing = fixture(["hook", "session-start", "--agent", "codex"]);
+    await expect(runRepoKnowledgeCli(missing.options)).resolves.toBe(
+      REPO_KNOWLEDGE_CLI_EXIT.success,
+    );
+    expect(missing.stdout()).toBe("");
+    expect(missing.stderr()).toBe(
+      "repo-knowledge hook: CLI_COMMAND_UNAVAILABLE; no personal rules were added to this session\n",
+    );
+
+    const empty = fixture(["hook", "session-start", "--agent", "codex"]);
+    const skill = skillService();
+    await expect(
+      runRepoKnowledgeCli({
+        ...empty.options,
+        globalRulesSkill: skill,
+        ruleExporter: { collect: async () => [] },
+      }),
+    ).resolves.toBe(REPO_KNOWLEDGE_CLI_EXIT.success);
+    expect(skill.refresh).toHaveBeenCalledTimes(1);
+    expect(empty.stdout()).toBe("");
+    expect(empty.stderr()).toBe("");
+
+    const rules = fixture(["hook", "session-start", "--agent", "claude-code"]);
+    await runRepoKnowledgeCli({
+      ...rules.options,
+      ruleExporter: {
+        collect: async () => [
+          {
+            hook: false,
+            id: KNOWLEDGE_ID,
+            rule: "Prefer small PRs",
+            scope: [],
+          },
+        ],
+      },
+    });
+    expect(rules.stdout()).toContain("- Prefer small PRs\n");
+  });
+
+  it("prints hook configuration only when the runtime knows its paths", async () => {
+    for (const [agent, trust] of [
+      ["codex", true],
+      ["claude-code", false],
+    ] as const) {
+      const current = fixture(["hook", "print", "--agent", agent]);
+      await expect(
+        runRepoKnowledgeCli({ ...current.options, sessionHookTarget: TARGET }),
+      ).resolves.toBe(REPO_KNOWLEDGE_CLI_EXIT.success);
+      expect(current.stdout()).toContain(`hook session-start --agent ${agent}`);
+      expect(current.stderr().includes("/hooks")).toBe(trust);
+    }
+    const unavailable = fixture(["hook", "print", "--agent", "codex"]);
+    await expect(runRepoKnowledgeCli(unavailable.options)).resolves.toBe(
+      REPO_KNOWLEDGE_CLI_EXIT.failure,
+    );
+    expect(unavailable.stderr()).toBe(
+      "CLI_COMMAND_UNAVAILABLE: hook print is unavailable in this runtime\n",
+    );
+  });
+
+  it("routes skill commands to the skill service as JSON", async () => {
+    const skill = skillService();
+    for (const argv of [
+      ["skill", "install", "--agent", "codex"],
+      ["skill", "status"],
+      ["skill", "uninstall"],
+    ]) {
+      const current = fixture(argv);
+      await expect(
+        runRepoKnowledgeCli({ ...current.options, globalRulesSkill: skill }),
+      ).resolves.toBe(REPO_KNOWLEDGE_CLI_EXIT.success);
+      expect(() => JSON.parse(current.stdout())).not.toThrow();
+    }
+    expect(skill.install).toHaveBeenCalledWith(["codex"]);
+    expect(skill.status).toHaveBeenCalledTimes(1);
+    expect(skill.uninstall).toHaveBeenCalledTimes(1);
+
+    const unavailable = fixture(["skill", "status"]);
+    await expect(runRepoKnowledgeCli(unavailable.options)).resolves.toBe(
+      REPO_KNOWLEDGE_CLI_EXIT.failure,
+    );
+    expect(unavailable.stderr()).toBe(
+      "CLI_COMMAND_UNAVAILABLE: skill commands are unavailable in this runtime\n",
+    );
+  });
+});

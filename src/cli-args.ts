@@ -28,6 +28,7 @@ import {
   RuleExportOriginSchema,
   RuleExportStoreSchema,
 } from "./rule-export-service.js";
+import { SessionHookAgentSchema } from "./session-hook.js";
 import { StatsBucketSchema } from "./stats-read-service.js";
 import { MAX_SYNC_PULL_REQUESTS_PER_RUN } from "./sync-repo-service.js";
 import {
@@ -106,6 +107,10 @@ function parseNamedCommand(
       return parseAddActive(args);
     case "conversations":
       return parseConversations(args);
+    case "hook":
+      return parseHook(args);
+    case "skill":
+      return parseSkill(args);
     default:
       throw usage(`unknown command ${name}`);
   }
@@ -208,6 +213,51 @@ function parseMaxPullRequests(value: string): number {
     );
   }
   return maxPullRequests;
+}
+
+function parseSkill(args: readonly string[]): ParsedCliCommand {
+  const action = args[0];
+  if (action === "status" || action === "uninstall") {
+    const parsed = parseOptions(args.slice(1), {});
+    assertPositionalCount(parsed, 0, 0, `skill ${action}`);
+    return { kind: action === "status" ? "skill-status" : "skill-uninstall" };
+  }
+  if (action !== "install") {
+    throw usage("skill requires install, uninstall, or status");
+  }
+  const parsed = parseOptions(args.slice(1), { repeated: ["agent"] });
+  assertPositionalCount(parsed, 0, 0, "skill install");
+  const named = parsed.repeated.get("agent") ?? [];
+  const agents =
+    named.length === 0
+      ? SessionHookAgentSchema.options
+      : [
+          ...new Set(
+            named.map((agent) =>
+              parseSchema(SessionHookAgentSchema, agent, "agent"),
+            ),
+          ),
+        ];
+  return { agents, kind: "skill-install" };
+}
+
+function parseHook(args: readonly string[]): ParsedCliCommand {
+  const action = args[0];
+  if (action !== "session-start" && action !== "print") {
+    throw usage("hook requires session-start or print");
+  }
+  const parsed = parseOptions(args.slice(1), { values: ["agent"] });
+  assertPositionalCount(parsed, 0, 0, `hook ${action}`);
+  const agent = parsed.values.get("agent");
+  if (agent === undefined) {
+    throw usage(
+      `hook ${action} requires --agent claude-code|codex|antigravity`,
+    );
+  }
+  return {
+    agent: parseSchema(SessionHookAgentSchema, agent, "agent"),
+    kind: action === "print" ? "hook-print" : "hook-session-start",
+  };
 }
 
 function parseSchedule(args: readonly string[]): ParsedCliCommand {

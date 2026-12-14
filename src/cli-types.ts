@@ -30,6 +30,8 @@ import type {
   RuleExporter,
   RuleExportRequest,
 } from "./rule-export-service.js";
+import type { GlobalRulesSkillService } from "./global-rules-skill.js";
+import type { SessionHookAgent, SessionHookTarget } from "./session-hook.js";
 import type { TerminalActivityUpdate } from "./terminal-progress.js";
 import type { SyncScheduleFormat, SyncSchedulerLike } from "./sync-schedule.js";
 
@@ -162,6 +164,13 @@ export interface RunRepoKnowledgeCliOptions {
   readonly ruleExporter?: RuleExporter;
   /** OS scheduler integration for `schedule`; unavailable when omitted. */
   readonly scheduler?: SyncSchedulerLike;
+  /** The generated personal-rules skill for `skill` and the session hook. */
+  readonly globalRulesSkill?: Pick<
+    GlobalRulesSkillService,
+    "install" | "refresh" | "skillName" | "status" | "uninstall"
+  >;
+  /** This installation's paths for `hook print`; unavailable when omitted. */
+  readonly sessionHookTarget?: SessionHookTarget;
   serve(request: RepoKnowledgeServeRequest): Promise<void> | void;
   setup(
     request: GuidedSetupRequest,
@@ -278,6 +287,15 @@ export type ParsedCliCommand =
       readonly kind: "export-rules";
       readonly request: RuleExportRequest;
     }
+  | {
+      readonly agent: SessionHookAgent;
+      readonly kind: "hook-print" | "hook-session-start";
+    }
+  | {
+      readonly agents: readonly SessionHookAgent[];
+      readonly kind: "skill-install";
+    }
+  | { readonly kind: "skill-status" | "skill-uninstall" }
   | {
       readonly id: string;
       readonly kind: "approve" | "reject";

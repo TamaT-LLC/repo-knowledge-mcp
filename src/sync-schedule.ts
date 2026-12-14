@@ -650,7 +650,7 @@ function escapeXml(value: string): string {
     .replaceAll("'", "&apos;");
 }
 
-function shellQuote(value: string): string {
+export function shellQuote(value: string): string {
   return /^[A-Za-z0-9_./:=@+-]+$/u.test(value)
     ? value
     : `'${value.replaceAll("'", "'\\''")}'`;
