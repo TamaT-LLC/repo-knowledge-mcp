@@ -61,7 +61,7 @@ jobs:
 
       - name: Run AI Code Review
         if: steps.pr.outputs.allowed == 'true'
-        uses: TamaT-LLC/ai-code-review@8904fa1679918e5176a8cc53323099bfb033617e # v1
+        uses: TamaT-LLC/ai-code-review@518ef2769bec091d998f540d86af0d862b387113 # v1
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           anthropic_organization_id: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
