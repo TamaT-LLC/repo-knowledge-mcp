@@ -36,7 +36,7 @@ jobs:
           persist-credentials: false
 
       - name: Run AI Code Review
-        uses: TamaT-LLC/ai-code-review@cb00fb1b3f2c9d8caf29c4bb1fcaa02c61830bf8 # v1
+        uses: TamaT-LLC/ai-code-review@v1
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           anthropic_organization_id: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
