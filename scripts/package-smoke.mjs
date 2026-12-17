@@ -1,4 +1,4 @@
-/* global URL, clearTimeout, process, setTimeout */
+/* global URL, process */
 
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
@@ -25,6 +25,7 @@ import {
   validatePublicApiManifest,
   validateRootDeclaration,
 } from "./package-artifact-gate.mjs";
+import { withMcpServer } from "./mcp-stdio-client.mjs";
 import { STABLE_ROOT_RUNTIME_EXPORTS } from "./public-api-inventory.mjs";
 
 const repositoryRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -302,89 +303,62 @@ async function main() {
       "installed guided setup did not complete with safe transmission defaults",
     );
 
-    const client = new JsonRpcProcess(
-      executable,
-      workspaceDirectory,
-      environment,
-    );
-    await client.start();
-    try {
-      const initialized = await client.request("initialize", {
-        capabilities: {},
-        clientInfo: { name: "package-smoke", version: "1.0.0" },
-        protocolVersion: "2025-11-25",
-      });
-      assert(
-        initialized.error === undefined,
-        "installed MCP initialize failed",
-      );
-      assert(
-        asRecord(asRecord(initialized.result).serverInfo).name ===
-          "repo-knowledge",
-        "installed MCP returned unexpected serverInfo",
-      );
-      assert(
-        asRecord(asRecord(initialized.result).serverInfo).version ===
-          installedPackage.version,
-        "installed MCP server version does not match its package manifest",
-      );
-      client.notify("notifications/initialized", {});
-      const listed = await client.request("tools/list", {});
-      assert(listed.error === undefined, "installed MCP tools/list failed");
-      const tools = asRecord(listed.result).tools;
-      assert(
-        Array.isArray(tools),
-        "installed MCP tools/list returned no tools",
-      );
-      const toolNames = tools.map((tool) => String(asRecord(tool).name)).sort();
-      assert(
-        JSON.stringify(toolNames) === JSON.stringify(expectedTools),
-        "installed MCP exposed an unexpected tool set",
-      );
+    const { stderr: mcpStderr } = await withMcpServer(
+      { command: executable, cwd: workspaceDirectory, env: environment },
+      async (client) => {
+        const serverInfo = client.getServerVersion();
+        assert(
+          serverInfo?.name === "repo-knowledge",
+          "installed MCP returned unexpected serverInfo",
+        );
+        assert(
+          serverInfo.version === installedPackage.version,
+          "installed MCP server version does not match its package manifest",
+        );
+        const { tools } = await client.listTools();
+        const toolNames = tools.map((tool) => tool.name).sort();
+        assert(
+          JSON.stringify(toolNames) === JSON.stringify(expectedTools),
+          "installed MCP exposed an unexpected tool set",
+        );
 
-      // The M2 surfaces stay callable end to end through the packaged
-      // artifact: sync_repo resolves the repository through the local gh
-      // stand-in, and stats plus get_rules read the freshly created store.
-      const synced = await callTool(client, "sync_repo", {
-        repo: smokeRepository,
-      });
-      const syncStructured = asRecord(synced.structuredContent);
-      assert(
-        syncStructured.ok === true &&
-          asRecord(syncStructured.result).discovered === 0,
-        "installed sync_repo did not report an empty incremental window",
-      );
-      const stats = await callTool(client, "stats", { repo: smokeRepository });
-      const statsStructured = asRecord(stats.structuredContent);
-      assert(
-        statsStructured.stats_schema_version === 1 &&
-          asRecord(statsStructured.knowledge).total === 0 &&
-          asRecord(statsStructured.outcomes).total === 0,
-        "installed stats did not return versioned zero aggregates",
-      );
-      const rules = await callTool(client, "get_rules", {
-        file_paths: ["src/index.ts"],
-        repo: smokeRepository,
-      });
-      const rulesStructured = asRecord(rules.structuredContent);
-      const readiness = asRecord(rulesStructured.readiness);
-      assert(
-        rulesStructured.matched_count === 0 &&
-          Array.isArray(rulesStructured.rules) &&
-          rulesStructured.rules.length === 0 &&
-          readiness.state === "learning" &&
-          typeof readiness.next_action === "string" &&
-          readiness.next_action.length > 0,
-        "installed get_rules did not report the initialized learning state",
-      );
-    } finally {
-      await client.close();
-    }
-    assert(
-      client.invalidStdout.length === 0,
-      "MCP stdout contained non-JSON data",
+        // The M2 surfaces stay callable end to end through the packaged
+        // artifact: sync_repo resolves the repository through the local gh
+        // stand-in, and stats plus get_rules read the freshly created store.
+        const syncStructured = await callTool(client, "sync_repo", {
+          repo: smokeRepository,
+        });
+        assert(
+          syncStructured.ok === true &&
+            asRecord(syncStructured.result).discovered === 0,
+          "installed sync_repo did not report an empty incremental window",
+        );
+        const statsStructured = await callTool(client, "stats", {
+          repo: smokeRepository,
+        });
+        assert(
+          statsStructured.stats_schema_version === 1 &&
+            asRecord(statsStructured.knowledge).total === 0 &&
+            asRecord(statsStructured.outcomes).total === 0,
+          "installed stats did not return versioned zero aggregates",
+        );
+        const rulesStructured = await callTool(client, "get_rules", {
+          file_paths: ["src/index.ts"],
+          repo: smokeRepository,
+        });
+        const readiness = asRecord(rulesStructured.readiness);
+        assert(
+          rulesStructured.matched_count === 0 &&
+            Array.isArray(rulesStructured.rules) &&
+            rulesStructured.rules.length === 0 &&
+            readiness.state === "learning" &&
+            typeof readiness.next_action === "string" &&
+            readiness.next_action.length > 0,
+          "installed get_rules did not report the initialized learning state",
+        );
+      },
     );
-    assert(client.stderr === "", "MCP server wrote unexpected startup stderr");
+    assert(mcpStderr === "", "MCP server wrote unexpected startup stderr");
     await access(
       join(runtimeDirectory, ".repo-knowledge", "config.json"),
       constants.R_OK,
@@ -429,15 +403,11 @@ async function main() {
   }
 }
 
+/** A protocol error rejects; a tool error comes back with `isError`. */
 async function callTool(client, name, toolArguments) {
-  const reply = await client.request("tools/call", {
-    arguments: toolArguments,
-    name,
-  });
-  assert(reply.error === undefined, `installed MCP ${name} call failed`);
-  const result = asRecord(reply.result);
+  const result = await client.callTool({ arguments: toolArguments, name });
   assert(result.isError !== true, `installed MCP ${name} returned an error`);
-  return result;
+  return asRecord(result.structuredContent);
 }
 
 /**
@@ -783,117 +753,6 @@ function run(command, args, options) {
       );
     });
   });
-}
-
-class JsonRpcProcess {
-  invalidStdout = [];
-  stderr = "";
-
-  #child;
-  #nextId = 0;
-  #pending = new Map();
-  #stdoutBuffer = "";
-
-  constructor(command, cwd, env) {
-    this.#child = spawn(command, [], {
-      cwd,
-      env,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    this.#child.stdout.setEncoding("utf8");
-    this.#child.stderr.setEncoding("utf8");
-    this.#child.stdout.on("data", (chunk) => this.#consumeStdout(chunk));
-    this.#child.stderr.on("data", (chunk) => {
-      this.stderr += chunk;
-    });
-    this.#child.once("exit", (code, signal) => {
-      const error = new Error(
-        `installed MCP exited (${String(code)}, ${String(signal)})`,
-      );
-      for (const pending of this.#pending.values()) {
-        clearTimeout(pending.timer);
-        pending.reject(error);
-      }
-      this.#pending.clear();
-    });
-  }
-
-  start() {
-    if (this.#child.pid !== undefined) return Promise.resolve();
-    return new Promise((resolvePromise, rejectPromise) => {
-      this.#child.once("spawn", resolvePromise);
-      this.#child.once("error", rejectPromise);
-    });
-  }
-
-  notify(method, params) {
-    this.#send({ jsonrpc: "2.0", method, params });
-  }
-
-  request(method, params) {
-    const id = ++this.#nextId;
-    const result = new Promise((resolvePromise, rejectPromise) => {
-      const timer = setTimeout(() => {
-        this.#pending.delete(id);
-        rejectPromise(new Error(`timed out waiting for ${method}`));
-      }, 10_000);
-      this.#pending.set(id, {
-        reject: rejectPromise,
-        resolve: resolvePromise,
-        timer,
-      });
-    });
-    this.#send({ id, jsonrpc: "2.0", method, params });
-    return result;
-  }
-
-  close() {
-    if (this.#child.exitCode !== null || this.#child.signalCode !== null) {
-      return Promise.resolve();
-    }
-    this.#child.stdin.end();
-    return new Promise((resolvePromise) => {
-      let forceTimer;
-      const terminateTimer = setTimeout(() => {
-        this.#child.kill("SIGTERM");
-        forceTimer = setTimeout(() => this.#child.kill("SIGKILL"), 2_000);
-      }, 2_000);
-      this.#child.once("close", () => {
-        clearTimeout(terminateTimer);
-        if (forceTimer !== undefined) clearTimeout(forceTimer);
-        resolvePromise();
-      });
-    });
-  }
-
-  #send(message) {
-    this.#child.stdin.write(`${JSON.stringify(message)}\n`);
-  }
-
-  #consumeStdout(chunk) {
-    this.#stdoutBuffer += chunk;
-    while (true) {
-      const newline = this.#stdoutBuffer.indexOf("\n");
-      if (newline < 0) return;
-      const line = this.#stdoutBuffer.slice(0, newline).replace(/\r$/u, "");
-      this.#stdoutBuffer = this.#stdoutBuffer.slice(newline + 1);
-      if (line.length === 0) continue;
-      let message;
-      try {
-        message = asRecord(JSON.parse(line));
-      } catch {
-        this.invalidStdout.push(line);
-        continue;
-      }
-      const id = message.id;
-      if (typeof id !== "number") continue;
-      const pending = this.#pending.get(id);
-      if (pending === undefined) continue;
-      clearTimeout(pending.timer);
-      this.#pending.delete(id);
-      pending.resolve(message);
-    }
-  }
 }
 
 function asRecord(value) {

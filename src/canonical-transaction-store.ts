@@ -2,22 +2,21 @@ import {
   chmod,
   lstat,
   mkdir,
-  readFile,
   readdir,
+  readFile,
   rename,
   rm,
   unlink,
 } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
-
+import { canonicalizeJson, compareCodeUnits } from "./canonical.js";
+import { findCanonicalJsonlPaths } from "./canonical-files.js";
 import {
+  type CanonicalJsonlRecord,
   canonicalJsonlLineSha256,
   parseCanonicalJsonlLine,
   serializeCanonicalJsonlRecord,
-  type CanonicalJsonlRecord,
 } from "./canonical-jsonl.js";
-import { findCanonicalJsonlPaths } from "./canonical-files.js";
-import { canonicalizeJson, compareCodeUnits } from "./canonical.js";
 import {
   CanonicalStoreError,
   decodeUtf8,
@@ -28,6 +27,18 @@ import {
   validateKnowledgePath,
 } from "./canonical-path-validation.js";
 import {
+  type CanonicalTransactionManifest,
+  type CommittedMarker,
+  type ExistingRecord,
+  inspectJsonlTarget,
+  type ManifestAppendRecord,
+  type ManifestFileWrite,
+  type ManifestPrecondition,
+  parseCommittedMarker,
+  parseManifest,
+  validateRequest,
+} from "./canonical-transaction-manifest.js";
+import {
   appendDurable,
   fsyncDirectory,
   hashFileOrNull,
@@ -35,39 +46,27 @@ import {
   writeDurable,
 } from "./durable-fs.js";
 import {
-  inspectJsonlTarget,
-  parseCommittedMarker,
-  parseManifest,
-  validateRequest,
-  type CanonicalTransactionManifest,
-  type CommittedMarker,
-  type ExistingRecord,
-  type ManifestAppendRecord,
-  type ManifestFileWrite,
-  type ManifestPrecondition,
-} from "./canonical-transaction-manifest.js";
-import {
   applyKnowledgeDocumentPatch,
   computeByteSha256,
-  parseKnowledgeDocument,
   type KnowledgeDocument,
   type KnowledgeDocumentPatch,
+  parseKnowledgeDocument,
 } from "./knowledge-document.js";
-import { withPosixFileLock } from "./posix-file-lock.js";
-import {
-  SqliteCanonicalProjection,
-  type CanonicalKnowledgeReadView,
-  type CanonicalKnowledgeSearchView,
-  type CanonicalProjectionSnapshot,
-} from "./sqlite-projection.js";
 import type {
   ExhaustiveKnowledgeSearchRequest,
   KnowledgeSearchRequest,
   KnowledgeSearchResult,
 } from "./knowledge-search.js";
+import { withPosixFileLock } from "./posix-file-lock.js";
+import {
+  type CanonicalKnowledgeReadView,
+  type CanonicalKnowledgeSearchView,
+  type CanonicalProjectionSnapshot,
+  SqliteCanonicalProjection,
+} from "./sqlite-projection.js";
 
-export { CanonicalStoreError };
 export type { CanonicalStoreErrorCode } from "./canonical-path-validation.js";
+export { CanonicalStoreError };
 
 export type CanonicalCommitPoint =
   | "after_staged_payloads"
@@ -119,8 +118,9 @@ export type CanonicalLockedMutationPlanner<T> = (
   snapshot: CanonicalProjectionSnapshot,
 ) => CanonicalLockedMutation<T>;
 
-export type CanonicalLockedSearchMutationPlanner<T> = (
+export type CanonicalLockedSearchMutationPlanner<T, P = undefined> = (
   view: CanonicalKnowledgeSearchView,
+  preloaded: P,
 ) => CanonicalLockedMutation<T>;
 
 export interface KnowledgeUpdateRequest {
@@ -189,6 +189,19 @@ export class CanonicalTransactionStore {
   }
 
   /**
+   * Completes interrupted transactions' canonical files under the
+   * repository lock, then runs `read` under the same lock. The projection
+   * is neither rebuilt nor refreshed (the next full recovery does that), so
+   * a reader of one events file does not parse every knowledge document.
+   */
+  async readRecovered<T>(read: () => Promise<T>): Promise<T> {
+    return this.withRepoLock(async () => {
+      await this.recoverLocked({ projection: false });
+      return read();
+    });
+  }
+
+  /**
    * Reads the current projection and conditionally commits one transaction
    * under the same repository lock. Planners must remain short and must not
    * perform provider, network, or other unbounded work.
@@ -219,17 +232,21 @@ export class CanonicalTransactionStore {
    * Runs exhaustive FTS searches and a conditional canonical commit under one
    * repository lock. This is the finalize-time counterpart to
    * readKnowledgeSearchView: the match set cannot change between search and
-   * commit. Planners must remain synchronous and bounded.
+   * commit. Planners must remain synchronous and bounded. `preload` reads
+   * other state under the same lock, before planning; it must not take
+   * another lock that a holder of this one may wait for.
    */
-  async runLockedKnowledgeSearchMutation<T>(
+  async runLockedKnowledgeSearchMutation<T, P = undefined>(
     searchRequests: readonly ExhaustiveKnowledgeSearchRequest[],
-    planner: CanonicalLockedSearchMutationPlanner<T>,
+    planner: CanonicalLockedSearchMutationPlanner<T, P>,
+    preload?: () => Promise<P>,
   ): Promise<T> {
     return this.withRepoLock(async () => {
       await this.recoverLocked();
+      const preloaded = (await preload?.()) as P;
       const view =
         await this.projection.readKnowledgeSearchView(searchRequests);
-      const planned: unknown = planner(view);
+      const planned: unknown = planner(view, preloaded);
       if (isPromiseLike(planned)) {
         void Promise.resolve(planned).catch(() => undefined);
         throw new CanonicalStoreError(
@@ -486,7 +503,16 @@ export class CanonicalTransactionStore {
     await this.cleanupTransaction(request.transactionId);
   }
 
-  private async recoverLocked(): Promise<void> {
+  /**
+   * Finishes interrupted transactions. With `projection: false` the
+   * canonical files are completed and the transaction is marked committed,
+   * but the projection rebuild and the cleanup are left to the next full
+   * recovery (which only rebuilds a committed transaction), so a damaged
+   * knowledge document does not stop a reader of one events file.
+   */
+  private async recoverLocked(
+    options: { readonly projection?: boolean } = {},
+  ): Promise<void> {
     const transactionsDirectory = join(this.repositoryRoot, "transactions");
     const entries = await readdir(transactionsDirectory, {
       withFileTypes: true,
@@ -541,6 +567,7 @@ export class CanonicalTransactionStore {
         await this.writeCommittedMarker(manifest, manifestBytes, false);
       }
 
+      if (options.projection === false) continue;
       await this.projection.rebuild(transactionId);
       await this.cleanupTransaction(transactionId);
     }

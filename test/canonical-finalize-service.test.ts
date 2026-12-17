@@ -303,6 +303,67 @@ describe("CanonicalFinalizeService", () => {
     );
   });
 
+  it("M4-AC-044: does not stale knowledge whose conversation evidence is still active", async () => {
+    const fixture = await createFixture({
+      conversationEvidence: [
+        { knowledgeId: KNOWLEDGE_A },
+        { knowledgeId: KNOWLEDGE_B, withdrawn: true },
+      ],
+      evidenceKnowledgeIds: [KNOWLEDGE_A, KNOWLEDGE_B],
+      knowledge: [
+        knowledge(KNOWLEDGE_A, { rule: "Conversation-backed rule" }),
+        knowledge(KNOWLEDGE_B, { rule: "Withdrawn conversation rule" }),
+      ],
+    });
+    const candidates = [candidate(CANDIDATE_A, "A newly extracted rule")];
+    const search = await mergeSearch(fixture.store, candidates);
+
+    await finalizer(fixture.store).finalize({
+      ...sourceBinding(),
+      candidates: search.candidates,
+      decisions: [different(CANDIDATE_A)],
+      expected_match_set_digest: search.match_set_digest,
+      lease: lease(),
+      provenance: provenance(),
+    });
+
+    const snapshot = await fixture.store.readSnapshot();
+    expect(
+      snapshot.domain.evidence
+        .filter((item) => fixture.evidenceIds.includes(item.evidence_id))
+        .map((item) => item.status),
+    ).toEqual(["withdrawn", "withdrawn"]);
+    expect(
+      snapshot.domain.knowledge.find((item) => item.id === KNOWLEDGE_A)?.status,
+    ).toBe("active");
+    expect(
+      snapshot.domain.knowledge.find((item) => item.id === KNOWLEDGE_B)?.status,
+    ).toBe("stale");
+  });
+
+  it("M4-AC-044: a definitive skip keeps knowledge with active conversation evidence", async () => {
+    const fixture = await createFixture({
+      conversationEvidence: [{ knowledgeId: KNOWLEDGE_A }],
+      evidenceKnowledgeIds: [KNOWLEDGE_A, KNOWLEDGE_B],
+      knowledge: [knowledge(KNOWLEDGE_A), knowledge(KNOWLEDGE_B)],
+    });
+
+    const result = await finalizer(fixture.store).skip({
+      ...sourceBinding(),
+      lease: lease(),
+      skip_reason: "typo",
+    });
+
+    expect(result.stable_response).toMatchObject({
+      staled_knowledge_ids: [KNOWLEDGE_B],
+      withdrawn_evidence_ids: fixture.evidenceIds,
+    });
+    const snapshot = await fixture.store.readSnapshot();
+    expect(
+      snapshot.domain.knowledge.find((item) => item.id === KNOWLEDGE_A)?.status,
+    ).toBe("active");
+  });
+
   it("preserves active evidence for insufficient_context", async () => {
     const fixture = await createFixture({
       evidenceKnowledgeIds: [KNOWLEDGE_A],
@@ -736,6 +797,10 @@ interface Fixture {
 }
 
 async function createFixture(input: {
+  readonly conversationEvidence?: readonly {
+    readonly knowledgeId: string;
+    readonly withdrawn?: boolean;
+  }[];
   readonly evidenceKnowledgeIds?: readonly string[];
   readonly knowledge: readonly KnowledgeFixture[];
 }): Promise<Fixture> {
@@ -765,6 +830,35 @@ async function createFixture(input: {
       return evidenceId;
     },
   );
+  for (const [index, item] of (input.conversationEvidence ?? []).entries()) {
+    const payload = {
+      evidence_id: createDomainId("evidence", 20_000 + index),
+      human_tier: "human",
+      key_id: "0123456789abcdef",
+      knowledge_id: item.knowledgeId,
+      observed_at: CREATED_AT,
+      polarity: "supports",
+      project_key: "project-1",
+      session_key: `ses_${String(index).repeat(32)}`,
+      session_kind: "real",
+      signals: [],
+      source: "claude-code",
+      status: "active",
+      utterance_id: `utt_${String(index).repeat(32)}`,
+    };
+    records.push(
+      canonicalRecord("ConversationEvidenceCreated", payload, transactionId),
+    );
+    if (item.withdrawn === true) {
+      records.push(
+        canonicalRecord(
+          "ConversationEvidenceWithdrawn",
+          { ...payload, status: "withdrawn" },
+          transactionId,
+        ),
+      );
+    }
+  }
   records.push(...jobRecords(transactionId));
   const store = new CanonicalTransactionStore(root);
   await store.commit({

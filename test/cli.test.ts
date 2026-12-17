@@ -1164,6 +1164,20 @@ describe("repo-knowledge CLI", () => {
         allowConversationIngest: true,
       });
     });
+
+    it("passes --allow-conversation-distillation to serve", async () => {
+      const current = fixture([
+        "serve",
+        "--allow-conversation-distillation",
+        "--repo",
+        REPOSITORY,
+      ]);
+      await expect(runRepoKnowledgeCli(current.options)).resolves.toBe(0);
+      expect(current.serve).toHaveBeenCalledWith({
+        allowConversationDistillation: true,
+        startupRepo: REPOSITORY,
+      });
+    });
   });
 
   it("routes stats through the CLI operations resolver with a parsed window", async () => {

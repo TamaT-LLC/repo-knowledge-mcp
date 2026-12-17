@@ -27,11 +27,12 @@ repository を位置引数と `--repo` の両方で指定しないでくださ�
 | `review [repo]` | 候補と変更提案を一つの TTY session で確認 |
 | `stats [repo]` | JSON 集計。`--bucket total` または `--bucket day --since <iso> --until <iso>` |
 | `export [repo] --bootstrap` | 明示した repository または workspace を含む `get_rules` の呼び出し指示を出力。ルール本文の一括 export は未対応 |
-| `serve` | stdio MCP server を起動。repository は `--repo` または `--workspace` で指定。`--allow-conversation-ingest` で `ingest_conversations` tool を公開 |
+| `serve` | stdio MCP server を起動。repository は `--repo` または `--workspace` で指定。`--allow-conversation-ingest` で `ingest_conversations` tool を、`--allow-conversation-distillation` で `prepare_conversation_distillation` と `submit_conversation_distillation` を公開 |
 | `reindex [repo]` | canonical data から `index.sqlite` を再構築 |
 | `redistill [repo] <selector>` | `--all`、`--author <login>`、`--prompt-version <version>`、`--failed`、`--outdated` の一つで再処理対象を選択 |
 | `reconcile [repo] --write-derived-metadata` | 導出した metadata を明示的に保存 |
 | `ingest-conversations` | 会話ログを会話データ領域へ取り込む。`--source claude-code\|codex\|all`、`--since <iso>`、`--dry-run`。詳細は[会話ログの取り込み](#conversation-ingest) |
+| `distill-conversations` | 取り込んだ発言をクラスタにまとめ、閾値を満たすクラスタの蒸留 job を作る。`--store repository\|global\|all`、`--repo <owner/name>`、`--plan`、`--limit <n>`（既定 20、上限 1000）。詳細は[会話ログの蒸留 job](#conversation-distill) |
 | `conversations <status\|purge\|reset-key>` | 会話データ領域の確認と削除。詳細は[会話データの管理](#conversation-data) |
 
 `redistill --outdated` は現在の prompt、schema、trust policy に対応する job がない thread だけを対象にします。
@@ -627,7 +628,7 @@ npm run quality:gate
 
 会話ログ蒸留（[設計書](../design/conversation-log-distillation.md)）の取り込み先は、canonical store とは別の会話データ領域 `~/.repo-knowledge/conversations/` です。
 取り込みは[会話ログの取り込み](#conversation-ingest)、この領域の確認・削除・鍵の作り直しは下の command で行います。
-発言の分類、job の作成、蒸留は後続の変更で追加します。
+発言のクラスタ化と蒸留 job の作成は[会話ログの蒸留 job](#conversation-distill)の `distill-conversations` で行います。job の処理（モデルによる蒸留）とルール候補の作成は後続の変更で追加します。
 
 設定は `~/.repo-knowledge/conversation-distillation.json` に置きます。
 ファイルがなければ会話の取り込みは無効です。
@@ -653,7 +654,7 @@ symlink は拒否します。group や others に何らかの権限（読み・�
 
 | command | 用途 |
 | --- | --- |
-| `conversations status [--json]` | 設定の要約、保存件数、取り込み統計、プロジェクトの解決状況、鍵の状態、警告を JSON で出力する。発言本文は出力しない |
+| `conversations status [--json]` | 設定の要約、保存件数、クラスタ数（`clusters`）、状態ごとの会話 job 数（`jobs`。読めないストアがあれば `null` にし、`jobs_error` にそのストアの `store_id` とエラーコードを出す。リポジトリの登録簿が読めずストアを列挙できない場合の `store_id` は `null`）、取り込み統計、プロジェクトの解決状況、鍵の状態、警告を JSON で出力する。発言本文は出力しない |
 | `conversations purge --session <id>` | 指定 session の発言を削除する |
 | `conversations purge --before <iso>` | 指定時刻より前の発言を削除する |
 | `conversations purge --source <claude-code\|codex>` | 指定 source の発言を削除する |
@@ -680,6 +681,8 @@ symlink は拒否します。group や others に何らかの権限（読み・�
 確認を断ると `{"confirmed":false}` を出力し、何も変更しません。
 処理が中断した場合、次回の実行が進捗ファイル（`purge-progress.json`、`reset-pending.json`）から続きを再開します。
 `reset-key` の中断後に新しい鍵が失われた場合だけ、`--restart` で最初からやり直します。
+purge は最後の段（`jobs_failed`）で、削除した発言を入力に持つ未完了の会話 job を失敗にします。`reset-key` も、古い鍵で作った未完了の会話 job を失敗にします。
+purge や `reset-key` が中断している間、`distill-conversations` は `CONVERSATION_PURGE_PENDING` または `CONVERSATION_RESET_PENDING` で止まります。先に `conversations purge --resume` か `reset-key` を最後まで実行してください。
 パスを条件にした purge が条件の保存の段（`filter_saved`）で中断し、保存済みの発言が残ったまま古い `local.key` を失った場合、`reset-key` は止まります（それより後の段で中断した purge は、控えた ID で片付けて先へ進みます）。リンクでつながったコピーを古い鍵なしでは探せないためです。`local.key` を戻して再実行するか、そのコピーの追跡を諦めて `purge-progress.json` を削除してから再実行します。削除条件そのものは保存済みで、以後の取り込みにも適用されます。
 
 鍵ファイル `local.key` が symlink の場合、group や others に何らかの権限がある場合、他のユーザーが所有している場合は使いません。
@@ -735,6 +738,40 @@ MCP client から取り込む場合は `serve --allow-conversation-ingest` で�
 `ingest_conversations` tool は `dry_run` だけを受け取り（source、パス、期間は指定できない）、件数だけを返します。
 実行間隔の下限は 15 分で、`dry_run` や同時の呼び出しも数えます。下限より早い呼び出しは `rate_limited` と再試行の時刻を返します。
 フラグなしで起動した server は、この tool を一覧に出しません。
+
+<a id="conversation-distill"></a>
+
+### 会話ログの蒸留 job
+
+`repo-knowledge distill-conversations` は、取り込んだ発言から蒸留 job を作ります。この段階ではモデルを呼ばず、外部にも送信しません。job は下の [host-assisted での処理](#conversation-host-assisted)で処理します。
+
+1. 同じセッションで 10 分以内（ちょうど 10 分を含む）に続いた発言を一つのエピソードにまとめます。保存済みのエピソードは後から広げないため、`distill-conversations` の実行後に届いた発言は、直前の発言から 10 分以内でも新しいエピソードになります（`--plan` はエピソードを保存しません）。
+2. エピソードの文字 3-gram の Jaccard 係数が 0.35 以上なら同じクラスタに入れます（コード、URL、パス、`[REDACTED]` は比較から除きます）。新しいエピソードは、まず保存済みのエピソードと比べ、0.35 以上のものがあれば最も近いもののクラスタに入れます。残ったエピソードどうしを比べ、0.35 以上でつながるものを一つの新しいクラスタにします。そのため、新しいエピソードどうしが 0.35 以上でも、一方だけが既存のクラスタに入った場合は別のクラスタになります。割り当ては `conversations/episodes.jsonl` に追記し、既存のクラスタは作り直しません。
+3. 次の閾値を満たすクラスタに job を作ります。
+
+| 保存先 | 条件 |
+| --- | --- |
+| リポジトリのストア | メンバーがすべて同じ登録済みリポジトリで、`thresholds.repository.minSessions`（既定 2）以上のセッション。1 セッションでも「今後は」などの将来への指示と、拒否の直後か繰り返しの指示がそろえば作る。どちらの場合も実セッションの発言が 1 件以上必要で、擬似セッションだけでは作らない |
+| global ストア | `thresholds.global.minProjects`（既定 2）以上のプロジェクトにまたがり `thresholds.global.minSessions`（既定 3）以上のセッション、または全員がリポジトリのないディレクトリで `thresholds.noRepository.minSessions`（既定 3）以上のセッション |
+
+- `unresolved`、`unregistered`、後から `excludeProjects` に加えたプロジェクトの発言、`config.json` の `repoPolicies` で `allowCloudTransmission: false` にしたリポジトリの発言は、job の入力に入れません。
+- 擬似セッション（セッション ID のない history）の発言は、同じプロジェクトの実セッションの発言と 10 分以内なら数えません。
+- 入力、マスクと検出器の版、設定から distillation key を求め、同じ key の job は作り直しません。前回の job が失敗していて再試行の上限（JSON 検証の再試行 1 回、または lease 3 回）に達していなければ、その job を再試行に戻します。purge や `reset-key` で失敗にした job は、上限に達していなくても同じ key では再試行しません（入力が変わって key が変われば新しい job を作ります）。
+- `--plan` は何も書き込まずに計画だけを出力します。`--limit` を超えた分と、`--store` や `--repo` の対象外のストアに作る分は `deferred` に数え、次回に回します。
+- 出力は件数と、job ごとのクラスタ ID（`cluster_id`）、job ID（`job_id`。`--plan` では、`action: "create"` の job は `null`、`action: "retry"` の job は再試行に戻す既存の job ID）、発言数（`members`）、保存先のストア（`store_id`。リポジトリのストアならその `repo_id`、global ストアなら `rk:global`）、作成か再試行か（`action`: `create` \| `retry`）、理由（`reason`: `first` \| `new_evidence` \| `unfinished_end`）だけの JSON です。`store_id` はリポジトリを特定できる識別子なので、出力を共有するときは注意してください。発言本文、セッション ID、パスは出力しません。job のレコードはストアの `events/conversation_distillation.jsonl` に保存します。セッションはローカルの鍵による HMAC だけを持ちます。プロジェクトは、登録済みリポジトリなら `repo_id`、リポジトリのないディレクトリならパスの HMAC から作ったハッシュ（`prj_` で始まる）を持ち、生のパスは持ちません。
+
+<a id="conversation-host-assisted"></a>
+
+### host-assisted での処理
+
+`repo-knowledge serve --allow-conversation-distillation` で起動した MCP server だけが、`prepare_conversation_distillation` と `submit_conversation_distillation` を公開します。フラグがなければ tool 一覧は変わりません。フラグがあっても、`conversation-distillation.json` で `enabled`、`hostAssisted.enabled`、`hostAssisted.allowConversationContentTransmission`（global ストアには `hostAssisted.allowGlobalStore` も）を有効にしていなければ、prepare は `disabled` と足りない設定を返し、何も送りません。
+
+1. `prepare_conversation_distillation`（`limit` は 1 から 3、既定 1）が job を lease し、マスク済みの発言（設定が有効なら直前のアシスタント発言の文脈も）を返します。1 job の送信量は 8,000 字までで、超える分は古い発言の文脈から、次に古い発言から落とします。送信を拒否したリポジトリ、除外したプロジェクト、未登録のリポジトリの発言は入れません。返した字数は `conversations status` の `transmitted_characters.host_assisted` に加算します。purge、取り込み、`reset-key` の実行中は、それが終わるまで待ちます（lock を待ちきれない場合は再試行できるエラーを返します）。purge が条件を保存した後の prepare は、その条件に当たる発言を含む job を返しません。global ストアの job は `store: "global"` を指定したときだけ返します。`store` を省くと、`repo` や `workspace_path`（どちらもなければ server の起動時に決まったリポジトリ）で解決したリポジトリのストアだけを対象にするため、`hostAssisted.allowGlobalStore` を有効にしていても global の job は返りません。
+2. エージェントが返された instructions と output schema に従って候補を作り、`submit_conversation_distillation`（`phase: "extract"`）で送ります。ローカル検証（その lease の prepare で返していない発言 ID、文脈だけを根拠にした候補、貼り付けだけの根拠、global での固有名やパス、危険な操作、送信前の検査で見つかる機密情報）に通らない候補は捨てます。server を再起動すると、再起動前に prepare した extract の submit は `STALE_LEASE` になります。lease の期限が切れてから prepare し直してください。
+3. 候補が残ると `merge_decision_required` と既存ナレッジの候補が返ります。既存ナレッジの候補に送信前の検査で見つかる機密情報があれば、それを返さずに job を失敗にし、`SENSITIVE_CONTENT_DETECTED` を返します（lease し直した finalize の prepare では `blocked_jobs` の `sensitive_content_detected`）。候補ごとに `different`、`overlaps`、`same`、`contradicts` を決め、`phase: "finalize"` で送ります。新しいルールは常に `proposed` で、active なルールは書き換えず、変更提案（revision proposal）として review に出します。
+4. 同じ `submission_id` の再送は確定済みの結果を返します。purge の条件に当たった発言を含む job の submit は、どちらの場合も候補を一つも確定しません。purge が条件を保存したが終わっていない間（lease が有効なまま）は、submit が job を `superseded_context` で終わらせます。extract ではこの結果を receipt に残すため再送でも同じ結果が返りますが、finalize では receipt を書かないため、再送は `STALE_LEASE` になります。purge が終わった後は job がすでに failed になっているため、submit は lease の検査で `STALE_LEASE` を返します。`reset-key` の途中では prepare と submit を拒否します。
+
+`doctor` と `conversations status` は、鍵がないのに active な会話 evidence がある場合と、別の鍵の世代の evidence がある場合に警告し、`conversations reset-key` を案内します。読めないストアがあっても残りのストアは照合を続け、そのストアを照合できなかったことも警告します。`doctor` では、どのストアが読めないかを `doctor owner/repository` で確かめるよう案内します。
 
 ### 多めにマスクされるもの
 

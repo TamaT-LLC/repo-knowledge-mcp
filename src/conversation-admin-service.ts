@@ -1,23 +1,55 @@
+import { join } from "node:path";
+
+import {
+  REPO_KNOWLEDGE_CLI_EXIT,
+  RepoKnowledgeCliError,
+} from "./cli-errors.js";
+import { loadRepoKnowledgeConfig } from "./config.js";
 import {
   ConversationConfigError,
-  loadConversationDistillationConfig,
   type ConversationDistillationConfig,
+  loadConversationDistillationConfig,
 } from "./conversation-config.js";
-import { ConversationStoreError } from "./conversation-key.js";
 import {
-  ConversationStore,
+  ConversationJobCoordinator,
+  type ConversationJobStore,
+  type ConversationJobStores,
+  type ConversationStoreScope,
+  conversationEvidenceKeyWarnings,
+  type DistillConversationsReport,
+  readConversationJobs,
+  storageRootJobStores,
+} from "./conversation-job-coordinator.js";
+import type { ConversationDistillJob } from "./conversation-job-state.js";
+import { ConversationStoreError } from "./conversation-key.js";
+import type { PurgeCriteria } from "./conversation-records.js";
+import {
   type ConversationStatus,
+  ConversationStore,
   type ConversationStoreOptions,
   type PurgePreview,
   type PurgeResult,
   type ResetKeyResult,
 } from "./conversation-store.js";
-import type { PurgeCriteria } from "./conversation-records.js";
 import type { ResolvedRepository } from "./repository-registry.js";
 
+/** Which store's jobs could not be read; the message is left out. */
+export interface ConversationJobsError {
+  readonly code: string;
+  /**
+   * The repository's repo_id, or `rk:global` for the global store; `null`
+   * when the list of stores (the repository registry) could not be read.
+   */
+  readonly store_id: string | null;
+}
+
 /** `conversations status`: settings summary plus data-area counts. */
-export type ConversationStatusReport = ConversationStatusConfig &
-  (
+export type ConversationStatusReport = ConversationStatusConfig & {
+  /** Conversation jobs by state; `null` without the registry or when a store cannot be read (see `jobs_error`). */
+  readonly jobs: ConversationJobCounts | null;
+  /** The first store whose jobs could not be read, with the error code only. */
+  readonly jobs_error: ConversationJobsError | null;
+} & (
     | ConversationStatus
     | {
         /** The data area could not be read; counts and warnings are absent. */
@@ -52,7 +84,31 @@ interface ConversationStatusConfig {
       };
 }
 
+export interface DistillConversationsCommand {
+  readonly limit: number;
+  readonly plan: boolean;
+  /** `owner/name` of a registered repository: only its store. */
+  readonly repo?: string;
+  readonly scope: ConversationStoreScope;
+}
+
+export type DistillConversationsResult =
+  | (DistillConversationsReport & { readonly state: "completed" })
+  | {
+      readonly missing_settings: readonly string[];
+      readonly state: "disabled";
+    };
+
+/** Conversation jobs by state over every existing store. */
+export type ConversationJobCounts = Readonly<
+  Record<ConversationDistillJob["state"], number>
+>;
+
 export interface ConversationAdminOperations {
+  /** `distill-conversations`: plan and create conversation jobs. */
+  distill(
+    command: DistillConversationsCommand,
+  ): Promise<DistillConversationsResult>;
   /** `null` finishes an interrupted purge without adding a condition. */
   purge(criteria: PurgeCriteria | null): Promise<PurgeResult>;
   /** Counts for the purge confirmation; writes nothing. */
@@ -65,6 +121,8 @@ export interface ConversationAdminOperations {
 export class ConversationAdminService implements ConversationAdminOperations {
   readonly #storageRoot: string;
   readonly #store: ConversationStore;
+  readonly #coordinator: ConversationJobCoordinator | undefined;
+  readonly #jobStores: ConversationJobStores | undefined;
 
   readonly #repositories:
     | (() => Promise<readonly ResolvedRepository[]>)
@@ -79,8 +137,22 @@ export class ConversationAdminService implements ConversationAdminOperations {
   ) {
     const { repositories, ...storeOptions } = options;
     this.#storageRoot = storageRoot;
-    this.#store = new ConversationStore(storageRoot, storeOptions);
     this.#repositories = repositories;
+    // With the registry, purge stage 5 and reset-key stage 3 reach the
+    // stores; without it (tests of the data area alone) they touch none.
+    this.#jobStores =
+      repositories === undefined
+        ? undefined
+        : storageRootJobStores(storageRoot, repositories);
+    this.#coordinator =
+      this.#jobStores === undefined
+        ? undefined
+        : new ConversationJobCoordinator(this.#jobStores);
+    const coordinator = this.#coordinator;
+    this.#store = new ConversationStore(storageRoot, {
+      ...(coordinator === undefined ? {} : { followUp: coordinator }),
+      ...storeOptions,
+    });
   }
 
   /**
@@ -91,6 +163,7 @@ export class ConversationAdminService implements ConversationAdminOperations {
     const store = await this.#store
       .status()
       .then((status) => this.#markAmbiguous(status))
+      .then((status) => this.#withEvidenceKeyWarnings(status))
       .catch((error: unknown) => {
         // Store errors and filesystem errors (EACCES, ...) alike.
         const code = (error as { code?: unknown }).code;
@@ -106,6 +179,8 @@ export class ConversationAdminService implements ConversationAdminOperations {
           },
         };
       });
+    // A store that cannot be read is named; status still runs.
+    const { jobs, jobs_error } = await this.#jobCounts();
     let loaded: Awaited<ReturnType<typeof loadConversationDistillationConfig>>;
     try {
       loaded = await loadConversationDistillationConfig(this.#storageRoot, {
@@ -119,6 +194,8 @@ export class ConversationAdminService implements ConversationAdminOperations {
           error: error.code,
           present: error.code === "CONVERSATION_CONFIG_IO_ERROR" ? null : true,
         },
+        jobs,
+        jobs_error,
         ...store,
       };
     }
@@ -137,6 +214,8 @@ export class ConversationAdminService implements ConversationAdminOperations {
           codex: config.enabled && config.sources.codex.enabled,
         },
       },
+      jobs,
+      jobs_error,
       ...store,
     };
   }
@@ -157,15 +236,7 @@ export class ConversationAdminService implements ConversationAdminOperations {
     } catch {
       return status;
     }
-    const ids = new Map<string, Set<string>>();
-    for (const repository of repositories) {
-      for (const name of [repository.currentName, ...repository.aliases]) {
-        const key = name.toLowerCase();
-        const set = ids.get(key) ?? new Set<string>();
-        set.add(repository.repoId);
-        ids.set(key, set);
-      }
-    }
+    const ids = repoIdsByName(repositories);
     let any = false;
     const unregistered = held.map((entry) => {
       if ((ids.get(entry.name_with_owner.toLowerCase())?.size ?? 0) < 2) {
@@ -185,6 +256,126 @@ export class ConversationAdminService implements ConversationAdminOperations {
     };
   }
 
+  async distill(
+    command: DistillConversationsCommand,
+  ): Promise<DistillConversationsResult> {
+    if (this.#coordinator === undefined || this.#repositories === undefined) {
+      throw new RepoKnowledgeCliError(
+        "CLI_COMMAND_UNAVAILABLE",
+        "distill-conversations needs the repository registry",
+        REPO_KNOWLEDGE_CLI_EXIT.failure,
+      );
+    }
+    // --plan writes nothing, the config file's mode included.
+    const { config, present } = await loadConversationDistillationConfig(
+      this.#storageRoot,
+      { tightenPermissions: !command.plan },
+    );
+    const missing = [
+      ...(present ? [] : ["conversation-distillation.json"]),
+      ...(config.enabled ? [] : ["enabled"]),
+    ];
+    if (missing.length > 0) {
+      return { missing_settings: missing, state: "disabled" };
+    }
+    const repositories = await this.#repositories();
+    const ids = repoIdsByName(repositories);
+    // A name resolves through the registry's current names and aliases, so a
+    // rename keeps it on the repository; a name two repositories answer to
+    // names both. Stored utterances keep the name from ingest time.
+    const resolve = (names: readonly string[]) =>
+      new Set(
+        names.flatMap((name) => [...(ids.get(name.toLowerCase()) ?? [])]),
+      );
+    let repoId: string | undefined;
+    if (command.repo !== undefined) {
+      // Like the registry's own lookup: a name two repositories answer to
+      // is refused, not guessed.
+      const matches = [...resolve([command.repo])];
+      const [match] = matches;
+      if (match === undefined || matches.length > 1) {
+        throw new RepoKnowledgeCliError(
+          "CLI_ARGUMENT_INVALID",
+          match === undefined
+            ? `${command.repo} is not registered; run repo-knowledge setup ${command.repo}`
+            : `${command.repo} names more than one registered repository; remove the stale registration or alias`,
+        );
+      }
+      repoId = match;
+    }
+    const policies = await conversationPolicies(
+      this.#storageRoot,
+      repositories,
+      config,
+    );
+    const report = await this.#coordinator.distill(this.#store, {
+      config,
+      ...policies,
+      limit: command.limit,
+      plan: command.plan,
+      ...(repoId === undefined ? {} : { repoId }),
+      scope: repoId === undefined ? command.scope : "repository",
+    });
+    return { ...report, state: "completed" };
+  }
+
+  /** A store that cannot be read is diagnosed by doctor; status still runs. */
+  async #withEvidenceKeyWarnings(
+    status: ConversationStatus,
+  ): Promise<ConversationStatus> {
+    if (this.#jobStores === undefined) return status;
+    const warnings = await conversationEvidenceKeyWarnings(
+      this.#jobStores,
+      status.key,
+    ).catch(() => []);
+    return warnings.length === 0
+      ? status
+      : { ...status, warnings: [...status.warnings, ...warnings] };
+  }
+
+  /** Job counts by state, read without writing to any store. */
+  async #jobCounts(): Promise<{
+    readonly jobs: ConversationJobCounts | null;
+    readonly jobs_error: ConversationJobsError | null;
+  }> {
+    if (this.#jobStores === undefined) return { jobs: null, jobs_error: null };
+    const counts: Record<ConversationDistillJob["state"], number> = {
+      awaiting_finalize: 0,
+      done: 0,
+      failed: 0,
+      pending: 0,
+      processing: 0,
+      skipped: 0,
+    };
+    const failed = (error: unknown, storeId: string | null) => {
+      const code = (error as { code?: unknown }).code;
+      return {
+        jobs: null,
+        jobs_error: {
+          code: typeof code === "string" ? code : "UNKNOWN",
+          store_id: storeId,
+        },
+      };
+    };
+    let stores: readonly ConversationJobStore[];
+    try {
+      // A damaged registry hides which stores exist, not the rest of status.
+      stores = await this.#jobStores.existing();
+    } catch (error) {
+      return failed(error, null);
+    }
+    for (const store of stores) {
+      let jobs: readonly ConversationDistillJob[];
+      try {
+        jobs = await readConversationJobs(store);
+      } catch (error) {
+        return failed(error, store.repoId);
+      }
+      for (const job of jobs) counts[job.state] += 1;
+    }
+    return { jobs: counts, jobs_error: null };
+  }
+
   purge(criteria: PurgeCriteria | null): Promise<PurgeResult> {
     return this.#store.purge(criteria);
   }
@@ -198,5 +389,66 @@ export class ConversationAdminService implements ConversationAdminOperations {
   }
 }
 
+/**
+ * Repositories whose conversations must not be sent: `repoPolicies` denials
+ * (from config.json) and `excludeProjects` name entries, resolved through
+ * the registry's current names and aliases.
+ */
+export async function conversationPolicies(
+  storageRoot: string,
+  repositories: readonly ResolvedRepository[],
+  config: ConversationDistillationConfig,
+): Promise<{
+  readonly isDenied: (repoId: string) => boolean;
+  readonly isExcluded: (repoId: string) => boolean;
+}> {
+  const ids = repoIdsByName(repositories);
+  const resolve = (names: readonly string[]) =>
+    new Set(names.flatMap((name) => [...(ids.get(name.toLowerCase()) ?? [])]));
+  const denied = resolve(await deniedRepositories(storageRoot));
+  const excluded = resolve(
+    config.excludeProjects.filter((entry) => !entry.startsWith("/")),
+  );
+  return {
+    isDenied: (id) => denied.has(id),
+    isExcluded: (id) => excluded.has(id),
+  };
+}
+
+/** Names `repoPolicies` refuses transmission for; none without config.json. */
+async function deniedRepositories(storageRoot: string): Promise<string[]> {
+  let policies: Record<
+    string,
+    { readonly allowCloudTransmission?: boolean | undefined }
+  >;
+  try {
+    policies = (await loadRepoKnowledgeConfig(join(storageRoot, "config.json")))
+      .repoPolicies;
+  } catch (error) {
+    const cause = (error as { cause?: { code?: unknown } }).cause;
+    if (cause?.code === "ENOENT") return [];
+    throw error;
+  }
+  return Object.entries(policies)
+    .filter(([, policy]) => policy.allowCloudTransmission === false)
+    .map(([name]) => name);
+}
+
 export const AMBIGUOUS_NAME_GUIDANCE =
   "Some held names (marked ambiguous) are the current name or an alias of more than one registered repository: remove the stale registration or alias so each name maps to one repository.";
+
+/** Lower-cased current names and aliases, each with the repositories it names. */
+function repoIdsByName(
+  repositories: readonly ResolvedRepository[],
+): Map<string, Set<string>> {
+  const ids = new Map<string, Set<string>>();
+  for (const repository of repositories) {
+    for (const name of [repository.currentName, ...repository.aliases]) {
+      const key = name.toLowerCase();
+      const set = ids.get(key) ?? new Set<string>();
+      set.add(repository.repoId);
+      ids.set(key, set);
+    }
+  }
+  return ids;
+}
