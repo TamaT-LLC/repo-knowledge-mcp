@@ -826,7 +826,7 @@ history には直前のアシスタント発言がないため、history 由来�
 
 ファイルの列挙は設定したホームディレクトリ配下に限定し、ホームの外を指すシンボリックリンクはたどらない。
 
-取り込みの各段階の前に、除外プロジェクト（M4-FR-019）、削除条件（M4-FR-017）、保存期間（M4-FR-021）を照合し、該当する発言は保存しない。
+取り込みの各段階の前に、除外プロジェクト（M4-FR-019）、削除条件（M4-FR-017）、保存期間（M4-FR-021）を照合し、該当する発言は保存しない。除外プロジェクトが設定されている場合、cwd のない Codex の history 行は除外対象か確認できないため、保存せずにスキップする。
 削除条件の照合を省略する経路は設けない。
 
 <a id="cd-normalize"></a>
@@ -944,7 +944,7 @@ M4-FR-005 のシグナルを検出し、シグナルのある発言だけを保�
 cwd ごとに次の順で解決し、結果を `route-cache.json` に保存する。
 既存の resolver（[repository resolver](../../src/repository-resolver.ts)）の順序（Git remote の次に `workspaceMappings`）に合わせる。
 
-1. worktree の正規化。`.claude/worktrees/<name>` と `.codex/worktrees/<id>/<name>` はパスの規則で元のリポジトリのパスへ寄せる。git worktree は `git rev-parse --git-common-dir` で元のリポジトリへ寄せる
+1. worktree の正規化。`.claude/worktrees/<name>` は親ディレクトリから元のリポジトリを特定する。存在する git worktree は `git rev-parse --git-common-dir` で元のリポジトリへ寄せる。削除された Codex の `.codex/worktrees/<id>/<name>` は、パスだけでは元のリポジトリを特定できないため、後続の `workspaceMappings` と経路キャッシュで解決する
 2. `git remote get-url origin` から `owner/name` を得て、repository registry の `currentName` と `aliases` に照合する
 3. 2 で決まらない場合は、`workspaceMappings` の最長前方一致
 4. いずれでも決まらない場合は、`route-cache.json` にある過去の解決結果
