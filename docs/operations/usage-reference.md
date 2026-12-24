@@ -32,7 +32,7 @@ repository を位置引数と `--repo` の両方で指定しないでくださ�
 | `redistill [repo] <selector>` | `--all`、`--author <login>`、`--prompt-version <version>`、`--failed`、`--outdated` の一つで再処理対象を選択 |
 | `reconcile [repo] --write-derived-metadata` | 導出した metadata を明示的に保存 |
 | `ingest-conversations` | 会話ログを会話データ領域へ取り込む。`--source claude-code\|codex\|all`、`--since <iso>`、`--dry-run`。詳細は[会話ログの取り込み](#conversation-ingest) |
-| `distill-conversations` | 取り込んだ発言をクラスタにまとめ、閾値を満たすクラスタの蒸留 job を作る。`--store repository\|global\|all`、`--repo <owner/name>`、`--plan`、`--limit <n>`（既定 20、上限 1000）。詳細は[会話ログの蒸留 job](#conversation-distill) |
+| `distill-conversations` | 取り込んだ発言をクラスタにまとめ、閾値を満たすクラスタの蒸留 job を作る。`--store repository\|global\|all`、`--repo <owner/name>`、`--plan`、`--limit <n>`（既定 20、上限 1000）、`--group-pending`。会話内容の送信に同意していれば provider での蒸留まで行う。詳細は[会話ログの蒸留 job](#conversation-distill) |
 | `conversations <status\|purge\|reset-key>` | 会話データ領域の確認と削除。詳細は[会話データの管理](#conversation-data) |
 
 `redistill --outdated` は現在の prompt、schema、trust policy に対応する job がない thread だけを対象にします。
@@ -632,13 +632,14 @@ npm run quality:gate
 
 会話ログ蒸留（[設計書](../design/conversation-log-distillation.md)）の取り込み先は、canonical store とは別の会話データ領域 `~/.repo-knowledge/conversations/` です。
 取り込みは[会話ログの取り込み](#conversation-ingest)、この領域の確認・削除・鍵の作り直しは下の command で行います。
-発言のクラスタ化と蒸留 job の作成は[会話ログの蒸留 job](#conversation-distill)の `distill-conversations` で行います。job の処理（モデルによる蒸留）とルール候補の作成は後続の変更で追加します。
+発言のクラスタ化と蒸留 job の作成は[会話ログの蒸留 job](#conversation-distill)の `distill-conversations` で行います。job の処理（モデルによる蒸留）とルール候補の作成は、[provider での処理](#conversation-provider)か [host-assisted での処理](#conversation-host-assisted)で行います。
 
 設定は `~/.repo-knowledge/conversation-distillation.json` に置きます。
 ファイルがなければ会話の取り込みは無効です。
 symlink は拒否します。group や others に何らかの権限（読み・書き・実行）がある場合は、取り込みが設定を読み込むときに 600 に矯正します（`--dry-run` は矯正しません）。`conversations status` は権限を報告するだけで、変更しません。
 `repo-knowledge setup` の最後に、Claude Code と Codex のログを取り込むかを尋ねます（既定はどちらも取り込まない）。どちらかを選ぶとこのファイルを作成します。ファイルがすでにある場合は尋ねず、上書きもしません。
 書き込みに失敗しても setup は最後まで進み、取り込みが無効のままか、有効になった可能性があるかを通知します。後者の場合は `conversations status` で確かめてください。
+会話の取り込みが有効で、`llm.mode` の provider に会話内容を送る同意がまだない場合は、続けてその同意を尋ねます（既定は同意しない）。詳細は[provider での処理](#conversation-provider)を参照してください。
 
 ```json
 {
@@ -747,7 +748,7 @@ MCP client から取り込む場合は `serve --allow-conversation-ingest` で�
 
 ### 会話ログの蒸留 job
 
-`repo-knowledge distill-conversations` は、取り込んだ発言から蒸留 job を作ります。この段階ではモデルを呼ばず、外部にも送信しません。job は下の [host-assisted での処理](#conversation-host-assisted)で処理します。
+`repo-knowledge distill-conversations` は、取り込んだ発言から蒸留 job を作ります。job の作成はローカルだけで行います。会話内容の送信に同意していれば、続けて [provider での処理](#conversation-provider)まで行います。同意がなければ何も送信せず、job は [host-assisted での処理](#conversation-host-assisted)で処理できます。
 
 1. 同じセッションで 10 分以内（ちょうど 10 分を含む）に続いた発言を一つのエピソードにまとめます。保存済みのエピソードは後から広げないため、`distill-conversations` の実行後に届いた発言は、直前の発言から 10 分以内でも新しいエピソードになります（`--plan` はエピソードを保存しません）。
 2. エピソードの文字 3-gram の Jaccard 係数が 0.35 以上なら同じクラスタに入れます（コード、URL、パス、`[REDACTED]` は比較から除きます）。新しいエピソードは、まず保存済みのエピソードと比べ、0.35 以上のものがあれば最も近いもののクラスタに入れます。残ったエピソードどうしを比べ、0.35 以上でつながるものを一つの新しいクラスタにします。そのため、新しいエピソードどうしが 0.35 以上でも、一方だけが既存のクラスタに入った場合は別のクラスタになります。割り当ては `conversations/episodes.jsonl` に追記し、既存のクラスタは作り直しません。
@@ -763,6 +764,51 @@ MCP client から取り込む場合は `serve --allow-conversation-ingest` で�
 - 入力、マスクと検出器の版、設定から distillation key を求め、同じ key の job は作り直しません。前回の job が失敗していて再試行の上限（JSON 検証の再試行 1 回、または lease 3 回）に達していなければ、その job を再試行に戻します。purge や `reset-key` で失敗にした job は、上限に達していなくても同じ key では再試行しません（入力が変わって key が変われば新しい job を作ります）。
 - `--plan` は何も書き込まずに計画だけを出力します。`--limit` を超えた分と、`--store` や `--repo` の対象外のストアに作る分は `deferred` に数え、次回に回します。
 - 出力は件数と、job ごとのクラスタ ID（`cluster_id`）、job ID（`job_id`。`--plan` では、`action: "create"` の job は `null`、`action: "retry"` の job は再試行に戻す既存の job ID）、発言数（`members`）、保存先のストア（`store_id`。リポジトリのストアならその `repo_id`、global ストアなら `rk:global`）、作成か再試行か（`action`: `create` \| `retry`）、理由（`reason`: `first` \| `new_evidence` \| `unfinished_end`）だけの JSON です。`store_id` はリポジトリを特定できる識別子なので、出力を共有するときは注意してください。発言本文、セッション ID、パスは出力しません。job のレコードはストアの `events/conversation_distillation.jsonl` に保存します。セッションはローカルの鍵による HMAC だけを持ちます。プロジェクトは、登録済みリポジトリなら `repo_id`、リポジトリのないディレクトリならパスの HMAC から作ったハッシュ（`prj_` で始まる）を持ち、生のパスは持ちません。
+
+<a id="conversation-provider"></a>
+
+### provider での処理
+
+次の設定がすべてそろっている場合だけ、`distill-conversations` は会話内容を `llm.mode` の provider（`claude`、`codex`、`grok` の CLI）に送ります。
+review content の送信の同意（`allowCloudTransmission`）では、会話内容は送りません。
+
+| ファイル | 設定 |
+| --- | --- |
+| `conversation-distillation.json` | `enabled: true` |
+| `conversation-distillation.json` | `provider.allowConversationContentTransmission: true` |
+| `conversation-distillation.json` | `provider.consentedMode` が現在の `llm.mode` と同じ値 |
+| `config.json` | `llm.mode` が `disabled` 以外 |
+
+`repo-knowledge setup` は、ログの出所（Claude Code、Codex）と送信先の provider を並べて示してから、この同意を尋ねます。`llm.mode` を変えると同意は無効になり、setup をもう一度実行するか `consentedMode` を書き換えるまで送りません。
+設定は送信のたびに読み直すため、実行の途中で同意を取り消すと次の送信から止まります。
+
+- 送るもの: マスク済みの発言、発言から作ったルール候補とラベル、候補と比べる既存ナレッジです。プロジェクトとセッションは `project-1` のような別名に置き換えます。既定では、直前のアシスタント発言の先頭 500 字（マスク後）も文脈として送ります。送りたくない場合は `assistantContext.enabled` を `false` にします。
+- 送らないもの: `repoPolicies` で `allowCloudTransmission: false` にしたリポジトリ、`excludeProjects`、未登録のリポジトリ、解決できないプロジェクトの発言と、それらから作ったラベルです。
+- 上限: 1 job は文脈を含めて 20,000 字までで、超える分は古い発言の文脈から落とします。1 回の実行で送る job は `--limit`（既定 20）までで、下の統合の job も数えます。残りは次回に送ります。既存ナレッジとの照合は同じ job の続きとして数え、上限には加えません。
+- 結果のルールは常に `proposed` で、人のレビューを経ます。
+
+閾値に届かないクラスタは、言い換えのために分かれていることがあります。provider はそれぞれのクラスタに好みを表す短い英語のラベルを付け、新しいラベルをほかのラベルと比べます。同じラベルになったクラスタはローカルで束ね、閾値を判定し直します。
+この統合は、対象をすべてのストアにした実行（`--store` と `--repo` を指定しない）でだけ行い、次のどれかで始まります。
+
+- ラベルのないクラスタが 10 件以上ある
+- 最も古いラベルのないクラスタの発言が 7 日以上前のものである
+- 前回までの実行で送れなかったか失敗したクラスタがある
+- `--group-pending` を指定し、ラベルのないクラスタが 1 件以上ある
+
+まだ比べていないラベルがあれば、これらの条件に関係なく比べます。
+統合の記録は `conversations/grouping-runs.jsonl` に残します。purge は、削除した発言から作ったラベルの文字列をこのファイルから消します。既に束ねたクラスタは元に戻しません。
+
+出力の JSON の `provider` に結果が入ります。発言本文、ラベル、ルールの文は出力しません。
+
+| `provider.state` | 意味 |
+| --- | --- |
+| `disabled` | 送信の設定が足りない。`missing_settings` に足りない設定の名前を示す。job は作る |
+| `planned` | `--plan`。何も送らず、書き込まない |
+| `busy` | 別の `distill-conversations` が送信中。job だけを作る |
+| `completed` | 終了した。`jobs` に job ごとの結果、`grouping` に統合の件数を示す |
+| `stopped` | provider の認証切れや同意の取り消しで途中で止まった。`stopped_by` に理由を示し、終了コードは 1 になる。送れなかった job は次回に処理する |
+
+送った字数は `conversations status` の `transmitted_characters.provider` に加算します。
 
 <a id="conversation-host-assisted"></a>
 

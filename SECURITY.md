@@ -113,6 +113,11 @@ Provider Adapter は review comment、actor metadata、path、取得済み diff 
 host-assisted は comment と actor metadata を返し、`includeDiffHunk: true` のときだけ diff hunk を含めます。
 `includeDiffHunk` は host-assisted 専用です。Provider Adapter の送信から diff を除外する設定ではありません。
 
+会話ログの蒸留は、review content とは別の同意を必要とします。
+`conversation-distillation.json` の `provider.allowConversationContentTransmission` と、現在の `llm.mode` と同じ `provider.consentedMode` がそろわない限り、`distill-conversations` は会話内容を provider に送りません。
+`repoPolicies` で送信を拒否したリポジトリの発言と、それらから作ったラベルも送りません。host-assisted の経路は `hostAssisted.allowConversationContentTransmission` で別に判定します。
+送信するものと条件は [provider での処理](docs/operations/usage-reference.md#conversation-provider)を参照してください。
+
 両経路は外部送信の直前に同じ sensitive-content scanner（機密情報検査）を実行します。
 Provider Adapter では review body、diff hunk、actor、path、repository context、candidate、possible match を検査します。
 host-assisted では `prepare_distillation` が返す comment、actor、path、任意の diff hunk、candidate、possible match を検査します。
