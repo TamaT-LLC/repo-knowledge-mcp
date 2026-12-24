@@ -19,6 +19,7 @@ import {
 const REPO_ID = "repo-1";
 const DISTILLATION_KEY = `sha256:${"a".repeat(64)}`;
 const OTHER_DISTILLATION_KEY = `sha256:${"b".repeat(64)}`;
+const LEASE_MS = 60_000;
 const START = Date.parse("2026-08-06T00:00:00.000Z");
 // These tests use real filesystem locks; hosted runners can delay an
 // independent writer beyond one second when the full suite is contended.
@@ -374,6 +375,131 @@ describe("DistillJobCoordinator", () => {
     );
   });
 
+  it.each([
+    ["an active finalize lease it resumes", 1_000, true, "Revoked"],
+    ["a finalize lease that expires at that moment", LEASE_MS, true, "Expired"],
+    [
+      "an expired finalize lease it was not asked to resume",
+      LEASE_MS,
+      false,
+      "Expired",
+    ],
+  ])("records how %s ended", async (_, elapsed, resume, ending) => {
+    const repository = await createRepository();
+    let now = START;
+    const service = coordinator(repository, { now: () => new Date(now) });
+    await service.createJob(jobRequest());
+    const lease = await service.acquireLease({
+      lease_duration_ms: LEASE_MS,
+      repo_id: REPO_ID,
+    });
+    await service.markAwaitingFinalize(lease!);
+    now += elapsed;
+
+    await service.acquireLease({
+      job_id: lease!.job_id,
+      repo_id: REPO_ID,
+      ...(resume ? { resume_awaiting_finalize: true } : {}),
+    });
+
+    expect(await leaseEndings(repository)).toEqual([
+      ending === "Revoked"
+        ? DISTILLATION_JOB_LEASE_REVOKED
+        : DISTILLATION_JOB_LEASE_EXPIRED,
+    ]);
+  });
+
+  it("records an expired extraction lease as expired even when asked to resume", async () => {
+    const repository = await createRepository();
+    let now = START;
+    const service = coordinator(repository, { now: () => new Date(now) });
+    await service.createJob(jobRequest());
+    const lease = await service.acquireLease({ repo_id: REPO_ID });
+    now = Date.parse(lease!.expires_at) + 1;
+
+    await service.acquireLease({
+      job_id: lease!.job_id,
+      repo_id: REPO_ID,
+      resume_awaiting_finalize: true,
+    });
+
+    expect(await leaseEndings(repository)).toEqual([
+      DISTILLATION_JOB_LEASE_EXPIRED,
+    ]);
+  });
+
+  it("leases the longest-waiting job, or the one asked for", async () => {
+    const repository = await createRepository();
+    let now = START;
+    const service = coordinator(repository, { now: () => new Date(now) });
+    const first = await service.createJob(jobRequest("thread-1"));
+    now += 1_000;
+    const second = await service.createJob(jobRequest("thread-2"));
+    now += 1_000;
+    // Its answer was unusable, so the first job waits from here on.
+    const lease = await service.acquireLease({ repo_id: REPO_ID });
+    expect(lease!.job_id).toBe(first.job.job_id);
+    await service.fail({
+      ...lease!,
+      failure_kind: "json_validation",
+      last_error: "not JSON",
+    });
+    now += 1_000;
+
+    await expect(
+      service.acquireLease({ repo_id: REPO_ID }),
+    ).resolves.toMatchObject({ job_id: second.job.job_id });
+    now += LEASE_MS;
+    const third = await service.createJob(jobRequest("thread-3"));
+    await expect(
+      service.acquireLease({ job_id: third.job.job_id, repo_id: REPO_ID }),
+    ).resolves.toMatchObject({ job_id: third.job.job_id });
+  });
+
+  it("does not lease another repository's job", async () => {
+    const repository = await createRepository();
+    const service = coordinator(repository);
+    const { job } = await service.createJob(jobRequest());
+
+    await expect(
+      service.acquireLease({ repo_id: "repo-2" }),
+    ).resolves.toBeNull();
+    await expect(
+      service.acquireLease({ job_id: job.job_id, repo_id: "repo-2" }),
+    ).rejects.toMatchObject({ code: "DISTILL_JOB_NOT_FOUND" });
+  });
+
+  it.each([
+    [{ lease_duration_ms: 0 }, "lease_duration_ms must be a positive"],
+    [
+      { lease_duration_ms: Number.MAX_SAFE_INTEGER },
+      "lease_duration_ms produces an invalid timestamp",
+    ],
+    [
+      { resume_awaiting_finalize: true },
+      "resume_awaiting_finalize requires an explicit job_id",
+    ],
+    [
+      {
+        extraction_only: true,
+        job_id: "job_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+        resume_awaiting_finalize: true,
+      },
+      "extraction_only cannot be combined with resume_awaiting_finalize",
+    ],
+  ])("refuses the lease request %j", async (request, message) => {
+    const repository = await createRepository();
+    const service = coordinator(repository, { now: () => new Date(START) });
+    await service.createJob(jobRequest());
+
+    await expect(
+      service.acquireLease({ ...request, repo_id: REPO_ID }),
+    ).rejects.toMatchObject({
+      code: "INVALID_ARGUMENT",
+      message: expect.stringContaining(message),
+    });
+  });
+
   it("rejects an incorrect token for the current generation", async () => {
     const repository = await createRepository();
     const service = coordinator(repository, { tokens: ["correct-token"] });
@@ -385,6 +511,20 @@ describe("DistillJobCoordinator", () => {
     ).rejects.toMatchObject({ code: "INVALID_LEASE_TOKEN" });
   });
 });
+
+/** The recorded events that ended a lease, in order. */
+async function leaseEndings(repository: string): Promise<readonly string[]> {
+  const { records } = await new CanonicalTransactionStore(
+    repository,
+  ).readSnapshot();
+  const endings: readonly string[] = [
+    DISTILLATION_JOB_LEASE_EXPIRED,
+    DISTILLATION_JOB_LEASE_REVOKED,
+  ];
+  return records
+    .map(({ record }) => record.record_type)
+    .filter((type) => endings.includes(type));
+}
 
 async function createRepository(): Promise<string> {
   const repository = await mkdtemp(join(tmpdir(), "rkm-distill-jobs-"));

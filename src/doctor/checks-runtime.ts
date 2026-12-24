@@ -21,8 +21,11 @@ import {
   countFromRow,
   errorCode,
   errorMessage,
+  isPrivateDirectory,
+  isPrivateFile,
   isSupportedNodeVersion,
   octal,
+  permissionBits,
   unsignedFilesystemType,
 } from "./util.js";
 
@@ -425,12 +428,7 @@ function storagePermissionCheck(
   storageRoot: string,
   metadata: Stats,
 ): DoctorCheck {
-  const permission = metadata.mode & 0o777;
-  const privateDirectory =
-    metadata.isDirectory() &&
-    !metadata.isSymbolicLink() &&
-    permission === 0o700;
-  return privateDirectory
+  return isPrivateDirectory(metadata)
     ? {
         id: "storage.permissions",
         message: "Storage root is a real directory with mode 700.",
@@ -438,7 +436,7 @@ function storagePermissionCheck(
         status: "pass",
       }
     : {
-        details: { mode: octal(permission) },
+        details: { mode: octal(permissionBits(metadata)) },
         id: "storage.permissions",
         message: "Storage root must be a non-symlink directory with mode 700.",
         path: storageRoot,
@@ -543,10 +541,7 @@ export async function inspectConfig(
 async function configPermissionCheck(configPath: string): Promise<DoctorCheck> {
   try {
     const metadata = await lstat(configPath);
-    const permission = metadata.mode & 0o777;
-    const valid =
-      metadata.isFile() && !metadata.isSymbolicLink() && permission === 0o600;
-    return valid
+    return isPrivateFile(metadata)
       ? {
           id: "config.permissions",
           message: "Config is a regular file with mode 600.",
@@ -554,7 +549,7 @@ async function configPermissionCheck(configPath: string): Promise<DoctorCheck> {
           status: "pass",
         }
       : {
-          details: { mode: octal(permission) },
+          details: { mode: octal(permissionBits(metadata)) },
           id: "config.permissions",
           message: "Config must be a non-symlink regular file with mode 600.",
           path: configPath,

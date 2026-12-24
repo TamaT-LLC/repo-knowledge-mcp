@@ -23,7 +23,14 @@ import {
   type DoctorCheck,
   type DoctorInspection,
 } from "./report-builder.js";
-import { asOptionalObject, errorCode, errorMessage, octal } from "./util.js";
+import {
+  asOptionalObject,
+  errorCode,
+  errorMessage,
+  isPrivateFile,
+  octal,
+  permissionBits,
+} from "./util.js";
 
 export interface CanonicalInspection {
   readonly capture: ReadOnlyCanonicalStateCapture;
@@ -268,13 +275,8 @@ async function inspectCanonicalFilePermissions(
         status: "fail",
       };
     }
-    const permission = metadata.mode & 0o777;
-    if (
-      !metadata.isFile() ||
-      metadata.isSymbolicLink() ||
-      permission !== 0o600
-    ) {
-      invalid.push({ mode: octal(permission), path });
+    if (!isPrivateFile(metadata)) {
+      invalid.push({ mode: octal(permissionBits(metadata)), path });
     }
   }
   const [first] = invalid;

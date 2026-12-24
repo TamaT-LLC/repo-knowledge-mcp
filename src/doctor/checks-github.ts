@@ -21,9 +21,12 @@ import {
   errorCode,
   errorMessage,
   ghErrorCode,
+  isPrivateDirectory,
+  isPrivateFile,
   objectProperty,
   octal,
   parseJsonObject,
+  permissionBits,
   stringArrayProperty,
   stringProperty,
 } from "./util.js";
@@ -273,10 +276,9 @@ function parseRegistryEntry(repoId: string, raw: unknown): RegistryEntry {
 }
 
 function assertPrivateRegistryFile(metadata: Stats): void {
-  const permission = metadata.mode & 0o777;
-  if (!metadata.isFile() || metadata.isSymbolicLink() || permission !== 0o600) {
+  if (!isPrivateFile(metadata)) {
     throw new TypeError(
-      `registry must be a mode-600 regular file, got ${octal(permission)}`,
+      `registry must be a mode-600 regular file, got ${octal(permissionBits(metadata))}`,
     );
   }
 }
@@ -654,12 +656,7 @@ export async function inspectRepositoryPermissions(
 ): Promise<DoctorCheck> {
   try {
     const metadata = await lstat(repositoryRoot);
-    const permission = metadata.mode & 0o777;
-    const valid =
-      metadata.isDirectory() &&
-      !metadata.isSymbolicLink() &&
-      permission === 0o700;
-    return valid
+    return isPrivateDirectory(metadata)
       ? {
           id: "repository.permissions",
           message: "Repository storage directory has mode 700.",
@@ -667,7 +664,7 @@ export async function inspectRepositoryPermissions(
           status: "pass",
         }
       : {
-          details: { mode: octal(permission) },
+          details: { mode: octal(permissionBits(metadata)) },
           id: "repository.permissions",
           message: "Repository storage must be a mode-700 real directory.",
           path: repositoryRoot,

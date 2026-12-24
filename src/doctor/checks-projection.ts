@@ -13,7 +13,14 @@ import {
 } from "../sqlite-projection.js";
 import type { CanonicalInspection } from "./checks-canonical.js";
 import type { DoctorCheck } from "./report-builder.js";
-import { countFromRow, errorCode, errorMessage, octal } from "./util.js";
+import {
+  countFromRow,
+  errorCode,
+  errorMessage,
+  isPrivateFile,
+  octal,
+  permissionBits,
+} from "./util.js";
 
 interface ProjectionDiagnosticContext {
   readonly canonical: CanonicalInspection | null;
@@ -113,7 +120,7 @@ async function readProjectionFile(
   let databaseBytes: Buffer;
   try {
     const metadata = await opened.value.stat();
-    permission = metadata.mode & 0o777;
+    permission = permissionBits(metadata);
     checks = projectionFileModeChecks(context, metadata);
     databaseBytes = await opened.value.readFile();
   } catch (error) {
@@ -192,13 +199,10 @@ function projectionFileModeChecks(
   context: ProjectionDiagnosticContext,
   metadata: Stats,
 ): readonly DoctorCheck[] {
-  const permission = metadata.mode & 0o777;
-  if (metadata.isFile() && !metadata.isSymbolicLink() && permission === 0o600) {
-    return [];
-  }
+  if (isPrivateFile(metadata)) return [];
   return [
     {
-      details: { mode: octal(permission) },
+      details: { mode: octal(permissionBits(metadata)) },
       id: "sqlite.journal",
       message: "index.sqlite must be a mode-600 regular file.",
       path: context.path,

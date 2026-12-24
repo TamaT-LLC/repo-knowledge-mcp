@@ -1,3 +1,5 @@
+import type { Stats } from "node:fs";
+
 import { z } from "zod";
 
 import { GhCommandError } from "../gh-runner.js";
@@ -13,6 +15,21 @@ export function isSupportedNodeVersion(value: string): boolean {
 
 export function unsignedFilesystemType(value: bigint | number): number {
   return Number(BigInt.asUintN(32, BigInt(value)));
+}
+
+/** The permission bits of an `lstat` result. */
+export function permissionBits(metadata: Stats): number {
+  return metadata.mode & 0o777;
+}
+
+/** Whether `lstat` found a regular file that only its owner can use. */
+export function isPrivateFile(metadata: Stats): boolean {
+  return metadata.isFile() && permissionBits(metadata) === 0o600;
+}
+
+/** Whether `lstat` found a directory that only its owner can use. */
+export function isPrivateDirectory(metadata: Stats): boolean {
+  return metadata.isDirectory() && permissionBits(metadata) === 0o700;
 }
 
 export function octal(value: number): string {

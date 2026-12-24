@@ -86,6 +86,110 @@ describe("RepoKnowledgeDoctor", () => {
     expect(await canonicalBytes(fixture.storageRoot)).toEqual(before);
   });
 
+  it("runs every inspection once, from the runtime to the projection", async () => {
+    const fixture = await createFixture();
+
+    const { checks } = await fixture.doctor().run({ repo: REPOSITORY });
+
+    expect(checks.map((item) => item.id)).toEqual([
+      "runtime.node",
+      "runtime.os",
+      "storage.permissions",
+      "storage.local_filesystem",
+      "global.store",
+      "conversations.store",
+      "config.syntax",
+      "config.permissions",
+      "sqlite.features",
+      "github.cli",
+      "github.auth",
+      "github.graphql",
+      "repository.registry",
+      "repository.target",
+      "repository.identity",
+      "repository.local_state",
+      "config.merge_classifier_transmission",
+      "config.provider_transmission",
+      "config.host_assisted_transmission",
+      "repository.permissions",
+      "canonical.transactions",
+      "canonical.files",
+      "canonical.permissions",
+      "canonical.domain",
+      "canonical.repo_identity",
+      "canonical.orphan_evidence",
+      "canonical.derived_counts",
+      "sqlite.journal",
+      "sqlite.projection",
+    ]);
+  });
+
+  it("skips what needs a storage root when there is none", async () => {
+    const parent = await temporaryDirectory();
+    const report = await new RepoKnowledgeDoctor({
+      environment: {},
+      ghRunner: new FakeGhRunner(),
+      platform: "linux",
+      storageRoot: join(parent, "missing"),
+    }).run({ repo: REPOSITORY });
+
+    const ids = report.checks.map((item) => item.id);
+    expect(ids).toContain("github.graphql");
+    expect(ids).not.toContain("config.syntax");
+    expect(ids).not.toContain("repository.registry");
+  });
+
+  it("judges consent by the registered name when GitHub cannot be asked", async () => {
+    const fixture = await createFixture({
+      llm: {
+        mode: "anthropic",
+        model: "fixture-model",
+        allowCloudTransmission: false,
+      },
+      repoPolicies: { [REPOSITORY]: { allowCloudTransmission: true } },
+    });
+    await new RepositoryRegistry(fixture.storageRoot).register({
+      aliases: ["owner/old-name"],
+      currentName: REPOSITORY,
+      repoId: REPOSITORY_ID,
+    });
+
+    const result = await fixture
+      .doctor({ gh: new FakeGhRunner("missing") })
+      .run({ repo: "owner/old-name" });
+
+    expect(check(result, "config.provider_transmission").details).toMatchObject(
+      { enabled: true, repository: REPOSITORY },
+    );
+  });
+
+  it("tells whether the personal global store exists or cannot be used", async () => {
+    const fixture = await createFixture();
+    const path = join(fixture.storageRoot, "global");
+    const inspect = async () =>
+      check(await fixture.doctor().run({ repo: REPOSITORY }), "global.store");
+
+    await expect(inspect()).resolves.toEqual({
+      id: "global.store",
+      message: "Personal global store (rk:global) has not been created yet.",
+      path,
+      status: "pass",
+    });
+    await mkdir(path, { mode: 0o700 });
+    await expect(inspect()).resolves.toMatchObject({
+      message: "Personal global store (rk:global) is present.",
+      status: "pass",
+    });
+    await rm(path, { recursive: true });
+    await symlink(fixture.repositoryRoot, path);
+    await expect(inspect()).resolves.toMatchObject({
+      message: expect.stringContaining("not a symbolic link"),
+      path,
+      remedy: expect.stringContaining("add --global"),
+      status: "fail",
+    });
+  });
+
   it("preserves diagnostics when the projection file is missing", async () => {
     const fixture = await createFixture();
     await rm(join(fixture.repositoryRoot, "index.sqlite"), { force: true });

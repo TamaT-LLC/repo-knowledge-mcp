@@ -53,7 +53,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 import { generateConversationFixtures } from "../scripts/generate-conversation-fixtures.mjs";
 import {
   digestHead,
+  jsonlFilesIn,
   parseSourceLines,
+  safeEntry,
   sortedEntries,
   sourceFile,
   type SourceLine,
@@ -91,6 +93,10 @@ async function readAll(
     lines.push(line);
   }
   return lines;
+}
+
+function failWith(code: string): () => Promise<void> {
+  return () => Promise.reject(Object.assign(new Error(code), { code }));
 }
 
 describe("conversation source reader", () => {
@@ -206,6 +212,54 @@ describe("conversation source reader", () => {
       expect(await sortedEntries(root, [root])).toEqual([]);
     },
   );
+
+  it.runIf(procMounted)(
+    "falls back to path checks only when /proc itself is missing",
+    async () => {
+      const root = await temporary();
+      const path = join(root, "s.jsonl");
+      await writeFile(path, `{"y":1}\n`);
+      // What naming the handle, then looking for /proc, fails with.
+      const readWith = async (naming: string, looking: string) => {
+        lookupHooks.readlink = async () => {
+          lookupHooks.lstat = failWith(looking);
+          await failWith(naming)();
+        };
+        return (await readAll(path, 0, [root])).length;
+      };
+
+      await expect(readWith("ENOENT", "ENOENT")).resolves.toBe(1);
+      await expect(readWith("ENOENT", "EACCES")).rejects.toMatchObject({
+        code: "EACCES",
+      });
+      await expect(readWith("EIO", "ENOENT")).rejects.toMatchObject({
+        code: "EACCES",
+      });
+    },
+  );
+
+  it("reports an entry it cannot look at as a gap, but not a missing one", async () => {
+    const root = await temporary();
+    const path = join(root, "s.jsonl");
+    await writeFile(path, "");
+    const gaps = vi.fn();
+
+    await safeEntry(join(root, "gone"), "file", [root], gaps);
+    await safeEntry(join(path, "below-a-file"), "file", [root], gaps);
+    expect(gaps).not.toHaveBeenCalled();
+
+    lookupHooks.lstat = failWith("EACCES");
+    await expect(safeEntry(path, "file", [root], gaps)).resolves.toBeNull();
+    expect(gaps).toHaveBeenCalledTimes(1);
+
+    lookupHooks.realpath = failWith("EACCES");
+    const listed = [];
+    for await (const file of jsonlFilesIn(root, [root], gaps)) {
+      listed.push(file);
+    }
+    expect(listed).toEqual([]);
+    expect(gaps).toHaveBeenCalledTimes(2);
+  });
 
   it("lists nothing from a directory swapped for a link out of home", async () => {
     const root = await temporary();

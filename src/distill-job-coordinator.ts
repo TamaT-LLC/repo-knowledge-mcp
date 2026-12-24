@@ -242,7 +242,7 @@ export class DistillJobCoordinator {
       const mutationOperation = this.operationTime(job);
 
       const leaseToken = this.nextLeaseToken();
-      const ended = endedLeaseEvent(job, request, mutationOperation.timestamp);
+      const ended = endedLeaseEvent(job, mutationOperation.timestamp);
       const events: readonly DistillationJobEvent[] = [
         ...(ended === null ? [] : [ended]),
         {
@@ -635,24 +635,23 @@ function isAdmitted(
   return isLeaseEligible(job, timestamp);
 }
 
-/** The event that closes the lease a new one replaces, if there was one. */
+/**
+ * The event that closes the lease a new one replaces, if there was one. Only
+ * a resumed finalization is admitted before its lease expires.
+ */
 function endedLeaseEvent(
   job: DistillJob,
-  request: AcquireDistillJobLeaseRequest,
   timestamp: number,
 ): DistillationJobEvent | null {
   if (job.state !== "processing" && job.state !== "awaiting_finalize") {
     return null;
   }
-  const resumedEarly =
-    request.resume_awaiting_finalize === true &&
-    job.state === "awaiting_finalize" &&
-    Date.parse(job.lease_expires_at!) > timestamp;
   return {
     payload: { job_id: job.job_id, lease_generation: job.lease_generation },
-    type: resumedEarly
-      ? DISTILLATION_JOB_LEASE_REVOKED
-      : DISTILLATION_JOB_LEASE_EXPIRED,
+    type:
+      Date.parse(job.lease_expires_at!) > timestamp
+        ? DISTILLATION_JOB_LEASE_REVOKED
+        : DISTILLATION_JOB_LEASE_EXPIRED,
   };
 }
 
