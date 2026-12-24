@@ -3,7 +3,7 @@
 // M4-AC-029: a store written by this tree (conversation job records,
 // conversation evidence, conflicts, cross-store conflicts and links, revision
 // links, submission receipts, a revision proposal with empty evidence_ids;
-// projection v6) still opens with the previous release. `dist/` seeds the store from synthetic turns through
+// projection v7) still opens with the previous release. `dist/` seeds the store from synthetic turns through
 // host-assisted distillation; a fake `gh` resolves the one repository, so
 // nothing but the npm install of the pinned release reaches the network.
 
@@ -44,7 +44,7 @@ try {
   };
   await seed(home);
 
-  // The current CLI first, so the projection on disk is version 6.
+  // The current CLI first, so the projection on disk is version 7.
   const current = join(root, "dist", "bin.js");
   await expectListed(process.execPath, [current], env);
 

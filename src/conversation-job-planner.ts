@@ -16,10 +16,13 @@ import {
   storedMatchTarget,
   type UtteranceRecord,
 } from "./conversation-records.js";
+import {
+  meetsThreshold,
+  type ThresholdEntry,
+  thresholdCounts,
+  withoutPseudoSessionCopies,
+} from "./conversation-threshold.js";
 import { GLOBAL_STORE_ID } from "./global-always-return.js";
-
-/** A pseudo-session utterance this close (inclusive) to a real one is not counted. */
-const PSEUDO_SESSION_OVERLAP_MS = 10 * 60 * 1_000;
 
 /** Reasons a job's `last_error` takes when purge or reset-key ended it. */
 const ABANDON_REASONS: ReadonlySet<string> = new Set([
@@ -159,106 +162,28 @@ function exclusionReason(
   return null;
 }
 
-interface CountedMember {
-  readonly project: string;
-  readonly real: boolean;
+interface CountedMember extends ThresholdEntry {
   readonly record: UtteranceRecord;
-  readonly session: string;
 }
 
 /**
- * Members the thresholds count: a pseudo-session utterance within
- * {@link PSEUDO_SESSION_OVERLAP_MS} of a real-session utterance of the same
- * project is the same message seen twice (history and transcript), so it is
- * left out of the count. It stays a job member.
+ * Members the thresholds count: without the pseudo-session copies of real
+ * sessions. A copy left out of the count stays a job member.
  */
 export function countedMembers(
   members: readonly UtteranceRecord[],
   key: ConversationKey,
 ): CountedMember[] {
-  const all = members.map((record) => ({
-    project: projectKeyOf(record),
-    real: record.session_kind === "real",
-    record,
-    session: key.sessionKey(record.source, record.session_id),
-  }));
-  // Sorted real-session times per project, so each pseudo-session member
-  // is a binary search rather than a scan of every member.
-  const realTimes = new Map<string, number[]>();
-  for (const member of all) {
-    if (!member.real) continue;
-    const time = Date.parse(member.record.timestamp);
-    if (Number.isNaN(time)) continue;
-    const times = realTimes.get(member.project) ?? [];
-    times.push(time);
-    realTimes.set(member.project, times);
-  }
-  for (const times of realTimes.values()) times.sort((a, b) => a - b);
-  return all.filter((member) => {
-    if (member.real) return true;
-    const times = realTimes.get(member.project);
-    const time = Date.parse(member.record.timestamp);
-    if (times === undefined || Number.isNaN(time)) return true;
-    return !hasTimeWithin(times, time, PSEUDO_SESSION_OVERLAP_MS);
-  });
-}
-
-/** True when sorted `times` holds a value within `window` of `time`. */
-function hasTimeWithin(
-  times: readonly number[],
-  time: number,
-  window: number,
-): boolean {
-  let low = 0;
-  let high = times.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if ((times[middle] as number) < time - window) low = middle + 1;
-    else high = middle;
-  }
-  return low < times.length && (times[low] as number) <= time + window;
-}
-
-/** True when one session carries an explicit, repeated or post-reject ask. */
-function hasStrongSession(members: readonly CountedMember[]): boolean {
-  const signals = new Map<string, Set<string>>();
-  for (const member of members) {
-    const set = signals.get(member.session) ?? new Set<string>();
-    for (const signal of member.record.signals) set.add(signal);
-    signals.set(member.session, set);
-  }
-  return [...signals.values()].some(
-    (set) =>
-      set.has("explicit_future") &&
-      (set.has("after_reject") || set.has("repeated_instruction")),
-  );
-}
-
-/** The threshold table (design: 閾値), for the store the members go to. */
-function meetsThreshold(
-  members: readonly CountedMember[],
-  allMembers: readonly UtteranceRecord[],
-  storeId: string,
-  thresholds: ConversationDistillationConfig["thresholds"],
-): boolean {
-  const sessions = new Set(members.map((member) => member.session)).size;
-  if (storeId !== GLOBAL_STORE_ID) {
-    // Pseudo sessions alone never meet a repository threshold.
-    if (!members.some((member) => member.real)) return false;
-    return (
-      sessions >= thresholds.repository.minSessions || hasStrongSession(members)
-    );
-  }
-  const projects = new Set(members.map((member) => member.project)).size;
-  const multiProject =
-    projects >= thresholds.global.minProjects &&
-    sessions >= thresholds.global.minSessions;
-  const noRepositoryOnly = allMembers.every(
-    (record) => record.project.kind === "no_repository",
-  );
-  return (
-    multiProject ||
-    (noRepositoryOnly && sessions >= thresholds.noRepository.minSessions)
+  return withoutPseudoSessionCopies(
+    members.map((record) => ({
+      project: projectKeyOf(record),
+      real: record.session_kind === "real",
+      record,
+      repository: record.project.kind === "repository",
+      session: key.sessionKey(record.source, record.session_id),
+      signals: record.signals,
+      time: Date.parse(record.timestamp),
+    })),
   );
 }
 
@@ -401,7 +326,13 @@ export function planCluster(
 
   const storeId = decideStore(included);
   const counted = countedMembers(included, context.key);
-  if (!meetsThreshold(counted, included, storeId, context.config.thresholds)) {
+  if (
+    !meetsThreshold(
+      thresholdCounts(counted),
+      storeId,
+      context.config.thresholds,
+    )
+  ) {
     return hold("below_threshold", storeId);
   }
 
