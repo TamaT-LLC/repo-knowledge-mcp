@@ -47,6 +47,14 @@ describe("admitDraft", () => {
     expect(admitDraft(input, rules)).toEqual({ skipped });
   });
 
+  it("keeps a turn made exactly at the retention cutoff", () => {
+    const cutoff = Date.parse(draft().timestamp);
+
+    expect(admitDraft(draft(), { ...OPEN, cutoff })).toEqual({
+      draft: draft(),
+    });
+  });
+
   it("checks exclusion before purge and expiry", () => {
     expect(
       admitDraft(draft(), {

@@ -35,6 +35,28 @@ describe("alwaysReturnRefusal", () => {
       null,
     ],
     [
+      "enables from MCP what the CLI set",
+      { ...ENABLE, actor: MCP, current: CLI },
+      null,
+    ],
+    [
+      "clears from MCP a rule that is gone",
+      {
+        ...ENABLE,
+        actor: MCP,
+        current: MCP,
+        enabled: false,
+        isActive: false,
+        known: false,
+      },
+      "not_global",
+    ],
+    [
+      "clears from MCP a rule that is inactive",
+      { ...ENABLE, actor: MCP, current: MCP, enabled: false, isActive: false },
+      "not_active",
+    ],
+    [
       "clears from the CLI a rule that is gone",
       {
         ...ENABLE,

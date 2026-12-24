@@ -189,7 +189,7 @@ export function resolveMergeCandidateSearch(
       candidate_id,
       possible_matches: [
         ...new Set([
-          ...(searchedKnowledgeIds.get(candidate_id) ?? []),
+          ...searchedKnowledgeIds.get(candidate_id)!,
           ...previousKnowledgeIds,
         ]),
       ].flatMap((id) => {

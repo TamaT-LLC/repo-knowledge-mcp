@@ -268,6 +268,27 @@ describe("parseManifest", () => {
     ).toThrow(message);
   });
 
+  it("accepts writes to two files", () => {
+    const second = {
+      ...fileWrite,
+      ordinal: 2,
+      staged_path: staged("files", "0002.new"),
+      target_path: "knowledge/b.md",
+    };
+    const twoWrites = {
+      ...manifest,
+      file_writes: [fileWrite, second],
+      preconditions: [
+        precondition,
+        { ...precondition, path: "knowledge/b.md" },
+      ],
+    };
+
+    expect(
+      parseManifest(TRANSACTION_ID, bytes(twoWrites)).file_writes,
+    ).toHaveLength(2);
+  });
+
   it("rejects bytes that are not in canonical form", () => {
     expect(() =>
       parseManifest(

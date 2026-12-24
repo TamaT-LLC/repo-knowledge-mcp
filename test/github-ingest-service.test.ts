@@ -294,7 +294,10 @@ describe("GitHubIngestService", () => {
 
     await expect(
       service.ingest({ pr_number: 7, repo: REPOSITORY }),
-    ).rejects.toMatchObject({ code: "STALE_SNAPSHOT" });
+    ).rejects.toMatchObject({
+      code: "STALE_SNAPSHOT",
+      message: expect.stringMatching(/snapshot \S+ predates \S+/u),
+    });
     const after = await new CanonicalTransactionStore(
       repository,
     ).readSnapshot();

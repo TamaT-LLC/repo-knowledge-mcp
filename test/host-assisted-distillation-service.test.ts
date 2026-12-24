@@ -483,6 +483,10 @@ describe("HostAssistedDistillationService", () => {
       body: "Prefer deterministic iteration.",
       path: "docs/owner@example.com.md",
     });
+    const jobs = async () =>
+      (await new CanonicalTransactionStore(root).readSnapshot()).domain
+        .distillJobs;
+    const before = await jobs();
 
     expect(await service(root, config).prepare()).toMatchObject({
       blocked_jobs: [
@@ -493,6 +497,8 @@ describe("HostAssistedDistillationService", () => {
       ],
       jobs: [],
     });
+    // It was refused before a lease was spent on it.
+    expect(await jobs()).toEqual(before);
   });
 
   it("omits the path of a comment that is not on a file", async () => {
@@ -550,59 +556,65 @@ describe("HostAssistedDistillationService", () => {
     expect(result.blocked_jobs).toHaveLength(10);
   });
 
-  it("does not issue a finalize handle once the lease expired during match search", async () => {
-    const root = await createRepository();
-    const config = enabledConfig();
-    const fixture = await seedPendingJob(root, config, {
-      body: "Prefer deterministic ordering in repository services.",
-    });
-    let now = START + 1_000;
-    const coordinator = new DistillJobCoordinator(
-      new CanonicalTransactionStore(root),
-      coordinatorOptions({ now: () => new Date(now) }),
-    );
-    const lease = await coordinator.acquireLease({
-      job_id: fixture.jobId,
-      repo_id: REPO_ID,
-    });
-    await coordinator.markAwaitingFinalize(lease!);
-    await appendExtractReceipt(
-      root,
-      fixture.jobId,
-      [extractCandidate(fixture.commentId)],
-      now + 100,
-    );
-    now += 200;
-    const contexts = new RuntimeFinalizeContextStore({
-      now: () => new Date(now),
-    });
+  it.each([
+    ["both clocks", 0],
+    ["the coordinator's clock alone", 5_000],
+  ])(
+    "does not issue a finalize handle once the lease expired during match search by %s",
+    async (_, contextClockLag) => {
+      const root = await createRepository();
+      const config = enabledConfig();
+      const fixture = await seedPendingJob(root, config, {
+        body: "Prefer deterministic ordering in repository services.",
+      });
+      let now = START + 1_000;
+      const coordinator = new DistillJobCoordinator(
+        new CanonicalTransactionStore(root),
+        coordinatorOptions({ now: () => new Date(now) }),
+      );
+      const lease = await coordinator.acquireLease({
+        job_id: fixture.jobId,
+        repo_id: REPO_ID,
+      });
+      await coordinator.markAwaitingFinalize(lease!);
+      await appendExtractReceipt(
+        root,
+        fixture.jobId,
+        [extractCandidate(fixture.commentId)],
+        now + 100,
+      );
+      now += 200;
+      const contexts = new RuntimeFinalizeContextStore({
+        now: () => new Date(now - contextClockLag),
+      });
 
-    const result = await service(root, config, {
-      finalizeContexts: contexts,
-      leaseDurationMs: 1_000,
-      mergeCandidateSearch: {
-        search: async ({ candidates }) => {
-          now += 1_000;
-          const possibleMatches = candidates.map(({ candidate_id }) => ({
-            candidate_id,
-            possible_matches: [],
-          }));
-          return {
-            candidates,
-            match_set_digest: computeMatchSetDigest(possibleMatches),
-            possible_matches: possibleMatches,
-          };
+      const result = await service(root, config, {
+        finalizeContexts: contexts,
+        leaseDurationMs: 1_000,
+        mergeCandidateSearch: {
+          search: async ({ candidates }) => {
+            now += 1_000;
+            const possibleMatches = candidates.map(({ candidate_id }) => ({
+              candidate_id,
+              possible_matches: [],
+            }));
+            return {
+              candidates,
+              match_set_digest: computeMatchSetDigest(possibleMatches),
+              possible_matches: possibleMatches,
+            };
+          },
         },
-      },
-      now: () => new Date(now),
-    }).prepare();
+        now: () => new Date(now),
+      }).prepare();
 
-    expect(result).toMatchObject({
-      blocked_jobs: [{ reason: "lease_expired_during_prepare" }],
-      jobs: [],
-    });
-    expect(contexts.size).toBe(0);
-  });
+      expect(result).toMatchObject({
+        blocked_jobs: [{ reason: "lease_expired_during_prepare" }],
+        jobs: [],
+      });
+      expect(contexts.size).toBe(0);
+    },
+  );
 
   it("blocks a sensitive possible match before issuing a finalize handle", async () => {
     const root = await createRepository();

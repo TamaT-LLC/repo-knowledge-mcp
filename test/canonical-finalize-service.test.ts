@@ -331,6 +331,7 @@ describe("CanonicalFinalizeService", () => {
       state: "skipped",
       withdrawn_evidence_ids: [],
     });
+    expect(result.reassociated_evidence_ids).toEqual([]);
     expect(result.manual_review).toEqual({
       evidenceIds: fixture.evidenceIds,
       reason: "insufficient_context",
