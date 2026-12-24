@@ -419,6 +419,23 @@ describe("SubmitDistillationService extract", () => {
     });
   });
 
+  it("commits nothing when the candidate limit is out of range", async () => {
+    const fixture = await createFixture();
+
+    await expect(
+      new SubmitDistillationService({
+        candidateLimit: 3,
+        finalizeContexts: runtimeContexts([], START + 2_000),
+        now: () => new Date(START + 2_000),
+        repoId: REPO_ID,
+        repository: fixture.store,
+      }).submitExtract(extractRequest(fixture)),
+    ).rejects.toThrow(TypeError);
+    const { domain } = await fixture.store.readSnapshot();
+    expect(domain.submissionReceipts).toEqual([]);
+    expect(domain.distillJobs[0]).toMatchObject({ state: "processing" });
+  });
+
   it("offers at most the configured number of matches", async () => {
     const fixture = await createFixture();
     for (let index = 0; index < 6; index += 1) {

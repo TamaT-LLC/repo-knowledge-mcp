@@ -314,6 +314,10 @@ export class SubmitDistillationService {
     transactionId: string,
   ): ExtractOutcome {
     const { candidates } = createMergeCandidateSearchPlan({
+      // Checked here as well, before anything is committed.
+      ...(this.candidateLimit === undefined
+        ? {}
+        : { candidateLimit: this.candidateLimit }),
       candidates: sortCandidates(extracted).map((candidate) => ({
         candidate,
         candidate_id: this.nextCandidateId(context.operation.timestamp),
@@ -457,6 +461,9 @@ export class SubmitDistillationService {
     attempt: FinalizeAttempt,
   ): Promise<FinalizeLockedResult> {
     const { searchable } = createMergeCandidateSearchPlan({
+      ...(this.candidateLimit === undefined
+        ? {}
+        : { candidateLimit: this.candidateLimit }),
       candidates: attempt.extractReceipt.stable_response.candidates,
       repoId: this.repoId,
       threadId: attempt.threadId,
