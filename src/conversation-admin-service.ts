@@ -1,10 +1,8 @@
-import { join } from "node:path";
-
 import {
   REPO_KNOWLEDGE_CLI_EXIT,
   RepoKnowledgeCliError,
 } from "./cli-errors.js";
-import { loadRepoKnowledgeConfig } from "./config.js";
+import { loadStorageRootConfig } from "./config.js";
 import {
   ConversationConfigError,
   type ConversationDistillationConfig,
@@ -14,6 +12,7 @@ import {
   ConversationJobCoordinator,
   type ConversationJobStore,
   type ConversationJobStores,
+  type ConversationPolicies,
   type ConversationStoreScope,
   conversationEvidenceKeyWarnings,
   type DistillConversationsReport,
@@ -182,7 +181,11 @@ export class ConversationAdminService implements ConversationAdminOperations {
       coordinator !== undefined &&
       this.#jobStores !== undefined
     ) {
-      const loadConfig = () => loadConversationDistillationConfig(storageRoot);
+      // `distill` tightened the file's mode; --plan must leave it alone.
+      const loadConfig = () =>
+        loadConversationDistillationConfig(storageRoot, {
+          tightenPermissions: false,
+        });
       this.#provider = new ProviderConversationDistillationService({
         conversations: this.#store,
         coordinator,
@@ -351,14 +354,9 @@ export class ConversationAdminService implements ConversationAdminOperations {
       }
       repoId = match;
     }
-    const { repoIdsNamed, ...policies } = await conversationPolicies(
-      this.#storageRoot,
-      repositories,
-      config,
-    );
     const request = {
       config,
-      ...policies,
+      ...(await conversationPolicies(this.#storageRoot, repositories, config)),
       limit: command.limit,
       plan: command.plan,
       ...(repoId === undefined ? {} : { repoId }),
@@ -373,7 +371,6 @@ export class ConversationAdminService implements ConversationAdminOperations {
         : await this.#provider.distill({
             distill: request,
             groupPending: command.groupPending === true,
-            repoIdsNamed,
           });
     return { ...report, state: "completed" };
   }
@@ -457,12 +454,7 @@ export async function conversationPolicies(
   storageRoot: string,
   repositories: readonly ResolvedRepository[],
   config: ConversationDistillationConfig,
-): Promise<{
-  readonly isDenied: (repoId: string) => boolean;
-  readonly isExcluded: (repoId: string) => boolean;
-  /** The repositories a current name or an alias names. */
-  readonly repoIdsNamed: (nameWithOwner: string) => readonly string[];
-}> {
+): Promise<ConversationPolicies> {
   const ids = repoIdsByName(repositories);
   const resolve = (names: readonly string[]) =>
     new Set(names.flatMap((name) => [...(ids.get(name.toLowerCase()) ?? [])]));
@@ -479,19 +471,8 @@ export async function conversationPolicies(
 
 /** Names `repoPolicies` refuses transmission for; none without config.json. */
 async function deniedRepositories(storageRoot: string): Promise<string[]> {
-  let policies: Record<
-    string,
-    { readonly allowCloudTransmission?: boolean | undefined }
-  >;
-  try {
-    policies = (await loadRepoKnowledgeConfig(join(storageRoot, "config.json")))
-      .repoPolicies;
-  } catch (error) {
-    const cause = (error as { cause?: { code?: unknown } }).cause;
-    if (cause?.code === "ENOENT") return [];
-    throw error;
-  }
-  return Object.entries(policies)
+  const { repoPolicies } = await loadStorageRootConfig(storageRoot);
+  return Object.entries(repoPolicies)
     .filter(([, policy]) => policy.allowCloudTransmission === false)
     .map(([name]) => name);
 }

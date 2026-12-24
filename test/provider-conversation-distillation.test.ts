@@ -1,10 +1,13 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { parseConversationDistillationConfig } from "../src/conversation-config.js";
+import {
+  CONVERSATION_CONFIG_FILE_NAME,
+  parseConversationDistillationConfig,
+} from "../src/conversation-config.js";
 import { PROVIDER_MAX_CHARACTERS } from "../src/conversation-distillation-prompt.js";
 import { RepoKnowledgeConfigSchema } from "../src/domain-schemas.js";
 import { LlmProviderError } from "../src/llm-provider.js";
@@ -415,7 +418,10 @@ describe("distillation by the provider", () => {
   it("--plan sends and writes nothing", async () => {
     await harness.save(harness.draft(ASK), harness.draft(ASK));
     await harness.save(harness.draft("変数名は省略しないでください"));
+    const settings = join(harness.root, CONVERSATION_CONFIG_FILE_NAME);
+    await chmod(settings, 0o644);
     const report = await harness.distill({ groupPending: true, plan: true });
+    expect((await stat(settings)).mode & 0o777).toBe(0o644);
     expect(report.provider).toEqual({
       grouping: {
         failed_jobs: 0,

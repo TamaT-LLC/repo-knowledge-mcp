@@ -1,12 +1,7 @@
-import { join } from "node:path";
-
-import { loadRepoKnowledgeConfig } from "./config.js";
+import { loadStorageRootConfig } from "./config.js";
 import type { LoadedConversationConfig } from "./conversation-config.js";
 import type { ConversationStore } from "./conversation-store.js";
-import {
-  RepoKnowledgeConfigSchema,
-  type RepoKnowledgeConfig,
-} from "./domain-schemas.js";
+import type { RepoKnowledgeConfig } from "./domain-schemas.js";
 import type {
   LlmProviderAdapter,
   StructuredCompletionRequest,
@@ -49,7 +44,7 @@ export class ConversationProviderSession {
 
   async transmission(): Promise<ConversationProviderTransmissionDecision> {
     return evaluateConversationProviderTransmission(
-      await this.#config(),
+      await loadStorageRootConfig(this.#options.storageRoot),
       await this.#options.loadConversationConfig(),
     );
   }
@@ -63,7 +58,7 @@ export class ConversationProviderSession {
     characters: number,
   ): Promise<StructuredCompletionResponse> {
     assertNoSensitiveContent(request.input, "conversation_provider_payload");
-    const config = await this.#config();
+    const config = await loadStorageRootConfig(this.#options.storageRoot);
     const decision = evaluateConversationProviderTransmission(
       config,
       await this.#options.loadConversationConfig(),
@@ -81,18 +76,5 @@ export class ConversationProviderSession {
       ...request,
       ...(decision.model === null ? {} : { model: decision.model }),
     });
-  }
-
-  /** Without config.json every setting has its default: `llm.mode` is off. */
-  async #config(): Promise<RepoKnowledgeConfig> {
-    try {
-      return await loadRepoKnowledgeConfig(
-        join(this.#options.storageRoot, "config.json"),
-      );
-    } catch (error) {
-      const cause = (error as { cause?: { code?: unknown } }).cause;
-      if (cause?.code !== "ENOENT") throw error;
-      return RepoKnowledgeConfigSchema.parse({});
-    }
   }
 }

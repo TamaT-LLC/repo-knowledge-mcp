@@ -13,6 +13,7 @@ import {
   type ConversationJobCoordinator,
   type ConversationJobStore,
   type ConversationJobStores,
+  type ConversationPolicies,
   type DistillConversationsReport,
   type DistillConversationsRequest,
 } from "./conversation-job-coordinator.js";
@@ -40,7 +41,6 @@ import {
   type ConversationFinalizeJob,
   type ConversationPrepareTarget,
   type ConversationProvenance,
-  type HostAssistedConversationServiceOptions,
 } from "./host-assisted-conversation-service.js";
 import type { EnabledLlmProviderMode } from "./llm-provider-config.js";
 import {
@@ -110,7 +110,6 @@ export interface ProviderDistillationRequest {
   readonly distill: DistillConversationsRequest;
   /** `--group-pending`. */
   readonly groupPending: boolean;
-  readonly repoIdsNamed: (nameWithOwner: string) => readonly string[];
 }
 
 export interface ProviderConversationDistillationServiceOptions {
@@ -119,7 +118,7 @@ export interface ProviderConversationDistillationServiceOptions {
   readonly createAdapter: (config: RepoKnowledgeConfig) => LlmProviderAdapter;
   readonly loadConfig: () => Promise<LoadedConversationConfig>;
   readonly now?: () => Date;
-  readonly policies: HostAssistedConversationServiceOptions["policies"];
+  readonly policies: () => Promise<ConversationPolicies>;
   readonly storageRoot: string;
   readonly stores: ConversationJobStores;
 }
@@ -202,12 +201,13 @@ export class ProviderConversationDistillationService {
     request: ProviderDistillationRequest,
   ): ConversationGroupingRun | null {
     if (request.distill.scope !== "all") return null;
-    const { conversations, coordinator } = this.#options;
+    const { conversations, coordinator, loadConfig, policies } = this.#options;
     return new ConversationGroupingRun({
       conversations,
       coordinator,
+      loadConfig,
       now: this.#now,
-      repoIdsNamed: request.repoIdsNamed,
+      policies,
       request: request.distill,
       requested: request.groupPending,
       session: this.#session,

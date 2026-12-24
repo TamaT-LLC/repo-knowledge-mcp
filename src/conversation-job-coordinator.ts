@@ -61,12 +61,19 @@ export interface ConversationJobStores {
   initializeGlobal(): Promise<ConversationJobStore>;
 }
 
-export interface DistillConversationsRequest {
-  readonly config: ConversationDistillationConfig;
+/** Settings that name repositories, resolved through the registry. */
+export interface ConversationPolicies {
   /** True when `repoPolicies` refuses transmission for a name of the repository. */
   readonly isDenied: (repoId: string) => boolean;
   /** True when an `excludeProjects` name entry is a name of the repository. */
   readonly isExcluded: (repoId: string) => boolean;
+  /** The repositories a current name or an alias names. */
+  readonly repoIdsNamed: (nameWithOwner: string) => readonly string[];
+}
+
+export interface DistillConversationsRequest
+  extends Pick<ConversationPolicies, "isDenied" | "isExcluded"> {
+  readonly config: ConversationDistillationConfig;
   /** Jobs created and retried together; the rest wait for the next run. */
   readonly limit: number;
   /** Reports what would happen and writes nothing. */

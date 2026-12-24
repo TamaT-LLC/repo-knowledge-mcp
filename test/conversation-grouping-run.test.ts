@@ -673,6 +673,26 @@ describe("labels that may no longer be sent", () => {
     );
   });
 
+  it("M4-AC-057: leaves out a repository denied while the run goes on", async () => {
+    harness.intercept = async ({ kind }) => {
+      if (kind === "label") {
+        await harness.configure({
+          llm: { mode: "anthropic" },
+          repoPolicies: { "octo/secret": { allowCloudTransmission: false } },
+        });
+      }
+      return undefined;
+    };
+    await group({ groupPending: true });
+    const [compared] = harness.requests("compare");
+    expect(harness.requests("label")[0]!.existing_labels).toContain(
+      ownLabel(unlikeText(0)),
+    );
+    expect(compared!.other_labels.map(({ label }) => label)).not.toContain(
+      ownLabel(unlikeText(0)),
+    );
+  });
+
   it("M4-AC-057: judges a label by what expiry left of its utterance", async () => {
     await harness.configure({
       llm: { mode: "anthropic" },

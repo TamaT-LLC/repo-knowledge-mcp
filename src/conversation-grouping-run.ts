@@ -4,6 +4,7 @@ import {
   type ClusterMergedRecord,
   jaccard,
 } from "./conversation-clustering.js";
+import type { LoadedConversationConfig } from "./conversation-config.js";
 import { PROVIDER_MAX_CHARACTERS } from "./conversation-distillation-prompt.js";
 import {
   LABEL_COMPARISON_CHUNK_SIZE,
@@ -29,6 +30,7 @@ import {
 import type {
   ConversationClusterView,
   ConversationJobCoordinator,
+  ConversationPolicies,
   DistillConversationsRequest,
 } from "./conversation-job-coordinator.js";
 import { exclusionReason } from "./conversation-job-planner.js";
@@ -77,8 +79,9 @@ export interface ConversationGroupingReport {
 export interface ConversationGroupingRunOptions {
   readonly conversations: ConversationStore;
   readonly coordinator: ConversationJobCoordinator;
+  readonly loadConfig: () => Promise<LoadedConversationConfig>;
   readonly now: () => Date;
-  readonly repoIdsNamed: (nameWithOwner: string) => readonly string[];
+  readonly policies: () => Promise<ConversationPolicies>;
   readonly request: DistillConversationsRequest;
   /** `--group-pending`. */
   readonly requested: boolean;
@@ -428,13 +431,21 @@ export class ConversationGroupingRun {
   async #withView<T>(
     work: (view: GroupingView, area: ConversationPlanningArea) => Promise<T>,
   ): Promise<T> {
-    const { conversations, coordinator, request } = this.#options;
+    const { conversations, coordinator, loadConfig, request } = this.#options;
+    // Read again for each job: a repository denied during the run is left
+    // out of the next request.
+    const { config } = await loadConfig();
+    const policies = await this.#options.policies();
     return coordinator.withClusterView(
       conversations,
-      request,
+      { ...request, ...policies, config },
       async (clusterView, area) => {
         const state = readGroupingState(await area.readGroupingRecords());
-        const maySend = await this.#sendableUtterances(clusterView, area);
+        const maySend = await this.#sendableUtterances(
+          clusterView,
+          area,
+          policies.repoIdsNamed,
+        );
         const sendable = new Map(
           [...state.labels].filter(([, label]) =>
             label.originUtteranceIds.every(maySend),
@@ -476,9 +487,10 @@ export class ConversationGroupingRun {
   async #sendableUtterances(
     { context }: ConversationClusterView,
     area: ConversationPlanningArea,
+    repoIdsNamed: ConversationPolicies["repoIdsNamed"],
   ): Promise<(utteranceId: string) => boolean> {
     if (context === null) return () => false;
-    const { conversations, repoIdsNamed } = this.#options;
+    const { conversations } = this.#options;
     const records = new Map<string, ExpiredTombstone | UtteranceRecord>();
     for (const record of await area.readRecords()) {
       if (record.type !== "superseded") {
