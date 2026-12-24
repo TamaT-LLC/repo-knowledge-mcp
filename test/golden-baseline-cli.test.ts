@@ -1,4 +1,5 @@
 import { createCommandTestRunner } from "./support/command-runner.js";
+import { AnthropicProviderAdapter } from "../src/anthropic-provider.js";
 import { runGoldenCli } from "../src/golden-command.js";
 import { runGoldenBaselineCli } from "../src/golden-baseline-command.js";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -6,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 const repositoryRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const CLI = join(repositoryRoot, "dist", "golden-baseline-cli.js");
@@ -248,3 +249,38 @@ describe.each(["in-process", "subprocess"] as const)(
     });
   },
 );
+
+it("sends the corpus to the subscription only for a consented live capture", async () => {
+  const send = vi
+    .spyOn(AnthropicProviderAdapter.prototype, "completeStructured")
+    .mockRejectedValue(new Error("the subscription is not signed in"));
+  const written = { stderr: "", stdout: "" };
+  const capture = (key: keyof typeof written) => ({
+    write: (text: string) => {
+      written[key] += text;
+      return true;
+    },
+  });
+  const argv = ["--corpus", CORPUS, "--live", "--model", "claude-example"];
+  const run = (extra: readonly string[]) =>
+    runGoldenBaselineCli(
+      [...argv, ...extra],
+      { stderr: capture("stderr"), stdout: capture("stdout") } as never,
+      {},
+    );
+
+  try {
+    expect(await run([])).toBe(2);
+    expect(send).not.toHaveBeenCalled();
+    expect(await run(["--consent-cloud-transmission"])).toBe(1);
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ model: "claude-example" }),
+    );
+  } finally {
+    send.mockRestore();
+  }
+  expect(written.stdout).toBe("");
+  expect(written.stderr).toContain(
+    "BASELINE_CAPTURE_FAILED: the subscription is not signed in",
+  );
+});
