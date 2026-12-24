@@ -1,9 +1,9 @@
 /* global URL, process */
 
 // M4-AC-029: a store written by this tree (conversation job records,
-// conversation evidence, conflicts, revision links, submission receipts, a
-// revision proposal with empty evidence_ids; projection v5) still opens with
-// the previous release. `dist/` seeds the store from synthetic turns through
+// conversation evidence, conflicts, cross-store conflicts and links, revision
+// links, submission receipts, a revision proposal with empty evidence_ids;
+// projection v6) still opens with the previous release. `dist/` seeds the store from synthetic turns through
 // host-assisted distillation; a fake `gh` resolves the one repository, so
 // nothing but the npm install of the pinned release reaches the network.
 
@@ -22,6 +22,7 @@ const LEGACY = "@tamat-llc/repo-knowledge-mcp@0.4.4";
 const REPOSITORY = "owner/repository";
 const REPO_ID = "R_legacy_compat_repository";
 const KNOWLEDGE_ID = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+const GLOBAL_KNOWLEDGE_ID = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAW";
 const NOW = "2026-08-09T00:00:00.000Z";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -43,7 +44,7 @@ try {
   };
   await seed(home);
 
-  // The current CLI first, so the projection on disk is version 5.
+  // The current CLI first, so the projection on disk is version 6.
   const current = join(root, "dist", "bin.js");
   await expectListed(process.execPath, [current], env);
 
@@ -73,13 +74,15 @@ try {
 /**
  * One active rule, then conversation records made the real way: a severity
  * raise on the rule (evidence, a proposal with empty evidence_ids and its
- * link), a new proposed rule, a newer contradiction of it (a conflict), and
- * a purge that withdraws evidence. Every submit leaves a receipt.
+ * link), a new proposed rule, a newer contradiction of it (a conflict), a
+ * contradiction of and a link to a global rule (cross-store records), and a
+ * purge that withdraws evidence. Every submit leaves a receipt.
  */
 async function seed(home) {
   const { RepositoryRegistry, serializeKnowledgeDocument } =
     await dist("experimental.js");
   const { ConversationStore } = await dist("conversation-store.js");
+  const { GlobalStore } = await dist("global-store.js");
   const { ConversationJobCoordinator, storageRootJobStores } = await dist(
     "conversation-job-coordinator.js",
   );
@@ -97,27 +100,43 @@ async function seed(home) {
     currentName: REPOSITORY,
     repoId: REPO_ID,
   });
-  const path = `knowledge/${KNOWLEDGE_ID}.md`;
   await mkdir(join(store.absolutePath, "knowledge"), { recursive: true });
-  await writeFile(
-    join(store.absolutePath, path),
-    serializeKnowledgeDocument(
-      path,
-      {
-        category: "architecture",
-        created_at: NOW,
-        id: KNOWLEDGE_ID,
-        repo_id: REPO_ID,
-        revision: 1,
-        rule: "Keep backend boundaries explicit",
-        schema_version: 1,
-        scope: ["backend/**"],
-        severity: "should",
-        status: "active",
-        updated_at: NOW,
-      },
-      "Synthetic legacy-compatibility fixture.\n",
-    ),
+  const writeRule = async (directory, repoId, id, rule) => {
+    const path = `knowledge/${id}.md`;
+    await writeFile(
+      join(directory, path),
+      serializeKnowledgeDocument(
+        path,
+        {
+          category: "architecture",
+          created_at: NOW,
+          id,
+          repo_id: repoId,
+          revision: 1,
+          rule,
+          schema_version: 1,
+          scope: ["backend/**"],
+          severity: "should",
+          status: "active",
+          updated_at: NOW,
+        },
+        "Synthetic legacy-compatibility fixture.\n",
+      ),
+    );
+  };
+  await writeRule(
+    store.absolutePath,
+    REPO_ID,
+    KNOWLEDGE_ID,
+    "Keep backend boundaries explicit",
+  );
+  const global = new GlobalStore(home);
+  await global.initialize();
+  await writeRule(
+    global.reference.absolutePath,
+    global.reference.repoId,
+    GLOBAL_KNOWLEDGE_ID,
+    "Squash commits before merging a branch",
   );
 
   const config = parseConversationDistillationConfig({
@@ -262,6 +281,28 @@ async function seed(home) {
     { relation: "contradicts", target_id: proposed },
   );
   assert(contradicted.conflicts.length === 1, "no conflict recorded");
+  const crossStoreConflict = await round(
+    "cross-store-conflict",
+    "Never squash; the full history of a branch stays.",
+    NOW,
+    { rule: "Merge a branch without squash commits" },
+    { relation: "contradicts", target_id: GLOBAL_KNOWLEDGE_ID },
+  );
+  assert(
+    crossStoreConflict.cross_store_conflicts?.length === 1,
+    "no cross-store conflict recorded",
+  );
+  const crossStoreLink = await round(
+    "cross-store-link",
+    "Give release branches one commit per change on merging.",
+    NOW,
+    { rule: "Squash commits before merging a release branch" },
+    { relation: "overlaps", target_id: GLOBAL_KNOWLEDGE_ID },
+  );
+  assert(
+    crossStoreLink.cross_store_links?.length === 1,
+    "no cross-store link recorded",
+  );
   // Purge stage 4 withdraws the evidence of the severity raise.
   await conversations.purge({ session_id: "session-raise-1" });
   const { domain } = await new CanonicalTransactionStore(
@@ -269,7 +310,8 @@ async function seed(home) {
   ).readSnapshot();
   assert(
     domain.conversationEvidence.some((entry) => entry.status === "withdrawn") &&
-      domain.conversationSubmissionReceipts.length === 6 &&
+      domain.conversationSubmissionReceipts.length === 10 &&
+      domain.conversationCrossStoreRelations.length === 2 &&
       domain.conversationRevisionLinks.length === 1 &&
       domain.revisionProposals.some((entry) => entry.evidence_ids.length === 0),
     "seeding missed a conversation record type",
