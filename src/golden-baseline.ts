@@ -39,6 +39,7 @@ import {
 } from "./knowledge-search.js";
 import type { LlmProviderAdapter } from "./llm-provider.js";
 import { parseDistillationOutput } from "./provider-distillation-service.js";
+import { isRecord } from "./is-record.js";
 
 export const PROVIDER_GOLDEN_BASELINE_ARTIFACT_KIND =
   "provider_golden_baseline";
@@ -384,10 +385,8 @@ export function evaluateProviderBaselineArtifact(
 /** Detects the artifact envelope without validating the whole document. */
 export function isProviderGoldenBaselineArtifact(input: unknown): boolean {
   return (
-    typeof input === "object" &&
-    input !== null &&
-    (input as { artifact_kind?: unknown }).artifact_kind ===
-      PROVIDER_GOLDEN_BASELINE_ARTIFACT_KIND
+    isRecord(input) &&
+    input.artifact_kind === PROVIDER_GOLDEN_BASELINE_ARTIFACT_KIND
   );
 }
 

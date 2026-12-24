@@ -14,6 +14,7 @@ import {
 } from "./conversation-store.js";
 import type { PurgeCriteria } from "./conversation-records.js";
 import type { ResolvedRepository } from "./repository-registry.js";
+import { errorCodeOf } from "./error-code.js";
 
 /** `conversations status`: settings summary plus data-area counts. */
 export type ConversationStatusReport = ConversationStatusConfig &
@@ -93,8 +94,8 @@ export class ConversationAdminService implements ConversationAdminOperations {
       .then((status) => this.#markAmbiguous(status))
       .catch((error: unknown) => {
         // Store errors and filesystem errors (EACCES, ...) alike.
-        const code = (error as { code?: unknown }).code;
-        if (typeof code !== "string" || !(error instanceof Error)) throw error;
+        const code = errorCodeOf(error);
+        if (code === undefined || !(error instanceof Error)) throw error;
         return {
           data_error: {
             code,

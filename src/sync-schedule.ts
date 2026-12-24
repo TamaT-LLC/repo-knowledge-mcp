@@ -12,6 +12,7 @@ import { delimiter, dirname, join } from "node:path";
 
 import { executeBufferedCommand } from "./buffered-command.js";
 import { parseRepositoryName } from "./repository-resolver.js";
+import { hasErrorCode } from "./error-code.js";
 
 export const SYNC_SCHEDULE_LABEL_PREFIX =
   "io.github.tamat-llc.repo-knowledge.sync.";
@@ -595,7 +596,7 @@ export function createProcessSyncScheduleSystem(
       try {
         return await readdir(path);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+        if (hasErrorCode(error, "ENOENT")) return [];
         throw error;
       }
     },
@@ -608,7 +609,7 @@ export function createProcessSyncScheduleSystem(
       try {
         return await readFile(path, "utf8");
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        if (hasErrorCode(error, "ENOENT")) return null;
         throw error;
       }
     },
@@ -617,7 +618,7 @@ export function createProcessSyncScheduleSystem(
         await unlink(path);
         return true;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+        if (hasErrorCode(error, "ENOENT")) return false;
         throw error;
       }
     },

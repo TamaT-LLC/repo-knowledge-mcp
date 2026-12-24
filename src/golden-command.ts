@@ -14,6 +14,7 @@ import {
   assertQualityGateBaselineBinding,
   evaluateQualityGate,
 } from "./quality-gate.js";
+import { isRecord } from "./is-record.js";
 
 export async function runGoldenCli(
   argv: readonly string[],
@@ -95,9 +96,5 @@ function parseArguments(argv: readonly string[]): {
 }
 
 function isOutcomeRankingFixture(input: unknown): boolean {
-  return (
-    typeof input === "object" &&
-    input !== null &&
-    (input as { fixture_kind?: unknown }).fixture_kind === "outcome_ranking"
-  );
+  return isRecord(input) && input.fixture_kind === "outcome_ranking";
 }

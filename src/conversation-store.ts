@@ -1,3 +1,4 @@
+import { hasErrorCode } from "./error-code.js";
 import { randomUUID } from "node:crypto";
 import { userInfo } from "node:os";
 import { open, readdir, rename, unlink } from "node:fs/promises";
@@ -1910,7 +1911,7 @@ export class ConversationStore {
       await unlink(this.#path(file));
       return true;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      if (hasErrorCode(error, "ENOENT")) return false;
       throw error;
     }
   }
