@@ -148,6 +148,33 @@ describe("repo-knowledge CLI", () => {
       expect(() => parseRepoKnowledgeCliArguments(argv, true)).toThrow();
     }
   });
+  it("opens the global inbox only for review --global on a terminal", async () => {
+    const tty = { stdinIsTTY: true, stdoutIsTTY: true };
+    const reviewInbox = vi.fn().mockResolvedValue({
+      items: [],
+      next_cursor: null,
+      repo: "rk:global",
+      total_count: 0,
+    });
+    const globalReview = vi.fn().mockResolvedValue({ admin: {}, reviewInbox });
+    const current = fixture(["review", "--global"], tty);
+    expect(
+      await runRepoKnowledgeCli({ ...current.options, globalReview }),
+    ).toBe(0);
+    expect(current.stdout()).toContain("Review inbox is empty.");
+    expect(current.resolveOperations).not.toHaveBeenCalled();
+
+    const piped = fixture(["review", "--global"]);
+    expect(await runRepoKnowledgeCli({ ...piped.options, globalReview })).toBe(
+      1,
+    );
+    expect(globalReview).toHaveBeenCalledOnce();
+    const unavailable = fixture(["review", "--global"], tty);
+    expect(await runRepoKnowledgeCli(unavailable.options)).toBe(1);
+    expect(() =>
+      parseRepoKnowledgeCliArguments(["review", "--global", REPOSITORY], true),
+    ).toThrow();
+  });
   it("routes ingest through the same mutation service resolver as MCP", async () => {
     const current = fixture(["ingest", REPOSITORY, "42"]);
 
