@@ -21,6 +21,7 @@ import {
 } from "./conversation-records.js";
 import type { ConversationStore } from "./conversation-store.js";
 import type { ConversationThresholds } from "./conversation-threshold.js";
+import { resolveUtteranceId } from "./conversation-finalize-plan.js";
 import type { ProjectedKnowledge } from "./domain-projection.js";
 import {
   EvidenceIdSchema,
@@ -213,9 +214,11 @@ interface OtherStores {
   readonly views: ReadonlyMap<string, StoreView>;
 }
 
-type UtteranceLookup = (
-  utteranceId: string,
-) => z.infer<typeof ConversationExcerptSchema>;
+interface UtteranceLookup {
+  excerpt(utteranceId: string): z.infer<typeof ConversationExcerptSchema>;
+  /** The copy kept of an utterance; the ID itself when that is unknown. */
+  kept(utteranceId: string): string;
+}
 
 /**
  * Reads what the review inbox shows of conversations: excerpts from the data
@@ -255,7 +258,7 @@ class ReviewPage implements ConversationReviewPage {
     subject: ConversationReviewSubject,
   ): Promise<ConversationReview | undefined> {
     const { knowledge, proposalId } = subject;
-    const evidence = this.#evidenceOf(subject);
+    const evidence = await this.#evidenceOf(subject);
     const conflicts = openConflicts(this.#snapshot, knowledge.id);
     const crossStore = await this.#crossStoreRelations(knowledge);
     const document = this.#snapshot.knowledge.find(
@@ -324,8 +327,14 @@ class ReviewPage implements ConversationReviewPage {
     });
   }
 
-  /** A proposal's own `evidence_ids` are empty: its link record names them. */
-  #evidenceOf(subject: ConversationReviewSubject): ConversationEvidence[] {
+  /**
+   * A proposal's own `evidence_ids` are empty: its link record names them.
+   * Evidence a later job replaced with that of the kept copy of the same
+   * utterance still counts, through its replacement.
+   */
+  async #evidenceOf(
+    subject: ConversationReviewSubject,
+  ): Promise<ConversationEvidence[]> {
     const { conversationEvidence, conversationRevisionLinks } =
       this.#snapshot.domain;
     if (subject.proposalId === null) {
@@ -338,8 +347,22 @@ class ReviewPage implements ConversationReviewPage {
         .filter((link) => link.proposal_id === subject.proposalId)
         .flatMap((link) => link.evidence_ids),
     );
-    const evidence = conversationEvidence.filter((item) =>
-      linked.has(item.evidence_id),
+    const replaced = conversationEvidence.filter(
+      (item) => linked.has(item.evidence_id) && item.status === "superseded",
+    );
+    const lookup =
+      replaced.length === 0 ? undefined : await this.#readUtterances();
+    const evidence = conversationEvidence.filter(
+      (item) =>
+        linked.has(item.evidence_id) ||
+        (item.status === "active" &&
+          replaced.some(
+            (old) =>
+              old.knowledge_id === item.knowledge_id &&
+              old.polarity === item.polarity &&
+              lookup?.kept(old.utterance_id) ===
+                lookup?.kept(item.utterance_id),
+          )),
     );
     // A proposal to replace a rule rests on evidence stored against that
     // rule; what contradicts the rule supports the proposal.
@@ -358,20 +381,24 @@ class ReviewPage implements ConversationReviewPage {
           compareCodeUnits(left.evidence_id, right.evidence_id),
       );
     if (shown.length === 0) return [];
-    this.#utterances ??= readUtterances(this.#sources.conversations);
-    const lookup = await this.#utterances;
+    const lookup = await this.#readUtterances();
     return shown.map((item) => ({
       evidence_id: item.evidence_id,
       excerpt:
         item.status === "withdrawn"
           ? ({ state: "deleted" } as const)
-          : lookup(item.utterance_id),
+          : lookup.excerpt(item.utterance_id),
       human_tier: item.human_tier,
       observed_at: item.observed_at,
       polarity: item.polarity,
       signals: item.signals,
       source: item.source,
     }));
+  }
+
+  #readUtterances(): Promise<UtteranceLookup> {
+    this.#utterances ??= readUtterances(this.#sources.conversations);
+    return this.#utterances;
   }
 
   /** The rule with its period and newest excerpts, for a side-by-side view. */
@@ -657,9 +684,12 @@ async function readUtterances(
   } catch (error) {
     const code = (error as { code?: unknown }).code;
     if (typeof code !== "string") throw error;
-    return () => ({ code, state: "unreadable" });
+    return {
+      excerpt: () => ({ code, state: "unreadable" }),
+      kept: (utteranceId) => utteranceId,
+    };
   }
-  return (utteranceId) => {
+  const excerpt: UtteranceLookup["excerpt"] = (utteranceId) => {
     const seen = new Set<string>();
     let id: string | undefined = utteranceId;
     while (id !== undefined && !seen.has(id)) {
@@ -676,5 +706,9 @@ async function readUtterances(
       id = replacements.get(id);
     }
     return { state: "expired" };
+  };
+  return {
+    excerpt,
+    kept: (utteranceId) => resolveUtteranceId(utteranceId, replacements),
   };
 }

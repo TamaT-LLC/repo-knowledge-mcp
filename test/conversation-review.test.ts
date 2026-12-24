@@ -619,6 +619,56 @@ describe("conversation details in review", () => {
     expect(shown).toContain("Run the test suite before committing.");
   });
 
+  it("counts the evidence that replaced what a revision proposal was linked to", async () => {
+    const target = await harness.writeRule("R_app");
+    await harness.mergeRound({
+      decision: { relation: "contradicts", target_id: target },
+      drafts: [{ text: said("One.") }, { text: said("Two.") }],
+      storeId: "R_app",
+    });
+    const { conversationEvidence } = (
+      await harness.store("R_app").readSnapshot()
+    ).domain;
+    // Transcript copies replace both utterances, and a later job their evidence.
+    const copies = conversationEvidence.map((_, index) => ({
+      session_id: `transcript-${String(index)}`,
+      source_message_id: `transcript-${String(index)}`,
+      text: said("Copy."),
+    }));
+    await harness.plan(copies);
+    const kept = (await harness.conversations.readRecords()).flatMap(
+      (record) =>
+        record.type === "utterance" && record.text === said("Copy.")
+          ? [record.utterance_id]
+          : [],
+    );
+    expect(kept).toHaveLength(2);
+    await harness.conversations.saveSuperseded(
+      conversationEvidence.map((item, index) => ({
+        superseded_by: kept[index]!,
+        utterance_id: item.utterance_id,
+      })),
+    );
+    for (const [index, item] of conversationEvidence.entries()) {
+      await appendRecord("R_app", "ConversationEvidenceSuperseded", {
+        ...item,
+        status: "superseded",
+      });
+      await addEvidence("R_app", {
+        ...item,
+        evidence_id: createDomainId("evidence"),
+        utterance_id: kept[index]!,
+      });
+    }
+    const [item] = await items();
+    expect(item).toMatchObject({
+      conversation: { session_count: 2 },
+      kind: "revision_proposal",
+    });
+    expect(item?.conversation?.evidence).toHaveLength(2);
+    expect(render(item)).toContain(`User: ${said("Copy.")}`);
+  });
+
   it("lists rules that earlier jobs of the same cluster made", async () => {
     const own = await harness.mergeRound({
       decision: { relation: "different" },
