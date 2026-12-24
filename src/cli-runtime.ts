@@ -17,6 +17,7 @@ import {
 import { CanonicalCliRepositoryOperationsResolver } from "./cli-maintenance-service.js";
 import { initializeStorage, updateRepoKnowledgeConfig } from "./config.js";
 import {
+  consentToConversationProvider,
   enableConversationSources,
   loadConversationDistillationConfig,
 } from "./conversation-config.js";
@@ -418,6 +419,14 @@ function createGuidedSetupService(
         enableConversationSources(options.storageRoot, selection, {
           createOnly: true,
         }),
+    },
+    conversationProvider: {
+      loadConfig: () =>
+        loadConversationDistillationConfig(options.storageRoot, {
+          tightenPermissions: false,
+        }),
+      consent: (mode) =>
+        consentToConversationProvider(options.storageRoot, mode),
     },
     initializeStorage: () => initializeStorage(options.storageRoot),
     async prepareRepository(repository) {

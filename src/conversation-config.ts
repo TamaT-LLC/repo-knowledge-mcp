@@ -12,6 +12,7 @@ import {
   openRegularFileNoFollow,
   writeDurable,
 } from "./durable-fs.js";
+import type { EnabledLlmProviderMode } from "./llm-provider-config.js";
 
 /** Separate from `config.json`, which old versions validate strictly. */
 export const CONVERSATION_CONFIG_FILE_NAME = "conversation-distillation.json";
@@ -287,6 +288,42 @@ export async function enableConversationSources(
     enabled: selection.claudeCode || selection.codex,
     sources,
   };
+  return replaceRawConfig(root, path, next, options.createOnly === true);
+}
+
+/**
+ * Records the consent to send conversation content to the provider of
+ * `mode` (setup's optional stage). Every other setting is kept as written.
+ * Returns false when there is no enabled config to add it to any more.
+ */
+export async function consentToConversationProvider(
+  storageRoot: string,
+  mode: EnabledLlmProviderMode,
+): Promise<boolean> {
+  const root = resolveStorageRoot(storageRoot);
+  const path = insideRoot(root, CONVERSATION_CONFIG_FILE_NAME);
+  const raw = await readRawConfig(path);
+  if (raw === null || !parseConversationDistillationConfig(raw, path).enabled) {
+    return false;
+  }
+  const next = {
+    ...raw,
+    provider: {
+      ...asObject(raw.provider),
+      allowConversationContentTransmission: true,
+      consentedMode: mode,
+    },
+  };
+  return replaceRawConfig(root, path, next, false);
+}
+
+/** Validates and publishes the file whole, at `0600`. */
+async function replaceRawConfig(
+  root: string,
+  path: string,
+  next: Record<string, unknown>,
+  createOnly: boolean,
+): Promise<boolean> {
   parseConversationDistillationConfig(next, path);
   const temporary = insideRoot(
     root,
@@ -298,7 +335,7 @@ export async function enableConversationSources(
       Buffer.from(`${JSON.stringify(next, null, 2)}\n`),
       "wx",
     );
-    if (options.createOnly === true) {
+    if (createOnly) {
       // link() never replaces: a file created meanwhile wins.
       try {
         await link(temporary, path);
