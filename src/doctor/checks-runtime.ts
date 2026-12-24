@@ -16,7 +16,11 @@ import type {
   LlmSubscriptionInspection,
   LlmSubscriptionInspectorLike,
 } from "../subscription-cli-provider.js";
-import type { DoctorCheck, DoctorInspection } from "./report-builder.js";
+import {
+  skippedChecks,
+  type DoctorCheck,
+  type DoctorInspection,
+} from "./report-builder.js";
 import {
   countFromRow,
   errorCode,
@@ -86,16 +90,14 @@ export async function checkTransmissionConfiguration(
   repository: string | null = null,
 ): Promise<readonly DoctorCheck[]> {
   if (config === null) {
-    return [
-      "config.provider_transmission",
-      "config.merge_classifier_transmission",
-      "config.host_assisted_transmission",
-    ].map((id) => ({
-      id,
-      message:
-        "Transmission consent could not be checked without valid config.",
-      status: "warn",
-    }));
+    return skippedChecks(
+      [
+        "config.provider_transmission",
+        "config.merge_classifier_transmission",
+        "config.host_assisted_transmission",
+      ],
+      "Transmission consent could not be checked without valid config.",
+    );
   }
   const consent = transmissionConsent(config, repository);
   return [

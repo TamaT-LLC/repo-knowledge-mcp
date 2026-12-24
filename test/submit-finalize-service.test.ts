@@ -24,13 +24,16 @@ import {
   serializeKnowledgeDocument,
   type CanonicalJsonlRecord,
   type DistilledCandidate,
-  type DistillJob,
   type RepoKnowledgeConfig,
   type SubmitDistillationContextOptions,
   type SubmitExtractMergeResponse,
   type SubmitFinalizeRequest,
 } from "../src/experimental.js";
-import { storeSeeing, type DomainChange } from "./support/altered-store.js";
+import {
+  changeJob,
+  storeSeeing,
+  type DomainChange,
+} from "./support/altered-store.js";
 
 const REPO_ID = "repo-submit-finalize";
 const REPOSITORY_CONTEXT = { language: "TypeScript" } as const;
@@ -671,12 +674,6 @@ describe("SubmitDistillationService finalize", () => {
     });
   });
 });
-
-function changeJob(change: Partial<DistillJob>): DomainChange {
-  return ({ distillJobs }) => ({
-    distillJobs: distillJobs.map((job) => ({ ...job, ...change })),
-  });
-}
 
 interface Clock {
   value: number;

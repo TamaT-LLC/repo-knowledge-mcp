@@ -1,10 +1,10 @@
+import { snapshotHolding } from "./support/altered-store.js";
 import { describe, expect, it } from "vitest";
 
-import { buildDomainProjectionSnapshot } from "../src/domain-projection.js";
 import type { PullRequestSnapshot } from "../src/domain-schemas.js";
-import { reviewSummaryThreadId } from "../src/github-pull-request-client.js";
 import {
   currentPullRequestSnapshotId,
+  reviewSummaryThreadId,
   snapshotContainsThread,
 } from "../src/pull-request-snapshot-view.js";
 import type { CanonicalProjectionSnapshot } from "../src/sqlite-projection.js";
@@ -95,33 +95,26 @@ function storeWith(
   pullRequestSnapshots: readonly PullRequestSnapshot[],
   currentSnapshotId?: string,
 ): CanonicalProjectionSnapshot {
-  return {
-    canonicalDigest: "digest",
-    checkpointTransactionId: null,
-    domain: {
-      ...buildDomainProjectionSnapshot([], []),
-      pullRequestSnapshots,
-      pullRequests:
-        currentSnapshotId === undefined
-          ? []
-          : [
-              {
-                base_ref_oid: "base",
-                head_ref_oid: "head",
-                merged_at: null,
-                name_with_owner: "owner/repository",
-                observation_id: "obs_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-                observation_type: "pull_request",
-                observed_at: NOON,
-                pr_number: 7,
-                pull_request_id: "PR_node",
-                repo_id: REPO_ID,
-                snapshot_id: currentSnapshotId,
-                title: "Title",
-              },
-            ],
-    },
-    knowledge: [],
-    records: [],
-  };
+  return snapshotHolding({
+    pullRequestSnapshots,
+    pullRequests:
+      currentSnapshotId === undefined
+        ? []
+        : [
+            {
+              base_ref_oid: "base",
+              head_ref_oid: "head",
+              merged_at: null,
+              name_with_owner: "owner/repository",
+              observation_id: "obs_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+              observation_type: "pull_request",
+              observed_at: NOON,
+              pr_number: 7,
+              pull_request_id: "PR_node",
+              repo_id: REPO_ID,
+              snapshot_id: currentSnapshotId,
+              title: "Title",
+            },
+          ],
+  });
 }

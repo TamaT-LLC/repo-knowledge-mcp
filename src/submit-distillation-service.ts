@@ -1,8 +1,13 @@
+import {
+  currentActiveEvidence,
+  isAutomaticStaleCandidate,
+  staleKnowledgeFileWrites,
+} from "./canonical-finalize-plan.js";
 import { sortAndDedupeStrings } from "./canonical.js";
 import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import {
   CanonicalTransactionStore,
-  type CanonicalTransactionRequest,
+  type CanonicalLockedMutation,
 } from "./canonical-transaction-store.js";
 import {
   ExtractStableResponseSchema,
@@ -94,9 +99,6 @@ import {
   canonicalRequestDigest,
   sortCandidates,
   validateCandidateEvidenceComments,
-  currentActiveEvidence,
-  staleKnowledgeFileWrites,
-  isAutomaticStaleCandidate,
   emptySkipLifecycle,
   operationTime,
   canonicalEventPath,
@@ -229,10 +231,7 @@ export class SubmitDistillationService {
     request: SubmitExtractRequest,
     submissionId: string,
     requestSha256: string,
-  ): {
-    readonly transaction: CanonicalTransactionRequest;
-    readonly value: ExtractReceipt;
-  } {
+  ): CanonicalLockedMutation<ExtractReceipt> {
     const output = parseExtractOutput(request);
     const context = this.currentContext(snapshot, request, "processing");
     const { recordedAt, timestamp } = context.operation;
@@ -496,10 +495,7 @@ export class SubmitDistillationService {
   private planFinalizeCommit(
     view: CanonicalKnowledgeSearchView,
     attempt: FinalizeAttempt,
-  ): {
-    readonly transaction: CanonicalTransactionRequest | null;
-    readonly value: FinalizeLockedResult;
-  } {
+  ): CanonicalLockedMutation<FinalizeLockedResult> {
     const authorized = this.authorizeFinalize(view.snapshot, attempt);
     let planned: CanonicalFinalizeMutationPlan;
     try {

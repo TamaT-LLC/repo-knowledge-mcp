@@ -1,3 +1,4 @@
+import { findUnavailableRelatedId } from "./related-knowledge.js";
 import { sortAndDedupeStrings } from "./canonical.js";
 import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import {
@@ -147,7 +148,17 @@ export class ModelPlaneKnowledgeService {
           `generated knowledge ID ${knowledgeId} already exists`,
         );
       }
-      assertRelatedKnowledge(snapshot, this.repoId, input.related_ids);
+      const unavailable = findUnavailableRelatedId(
+        snapshot,
+        this.repoId,
+        input.related_ids,
+      );
+      if (unavailable !== undefined) {
+        throw modelError(
+          "KNOWLEDGE_NOT_FOUND",
+          `related knowledge ${unavailable} is not available in this repository`,
+        );
+      }
 
       const transactionId = TransactionIdSchema.parse(
         this.nextTransactionId(operation.timestamp),
@@ -303,28 +314,6 @@ function parseAddRequest(
     scope: patch.scope!,
     severity: patch.severity!,
   };
-}
-
-function assertRelatedKnowledge(
-  snapshot: CanonicalProjectionSnapshot,
-  repoId: string,
-  relatedIds: readonly string[],
-): void {
-  for (const relatedId of relatedIds) {
-    const related = snapshot.domain.knowledge.find(
-      (item) => item.id === relatedId && item.repoId === repoId,
-    );
-    if (
-      related === undefined ||
-      related.status === "deprecated" ||
-      related.status === "rejected"
-    ) {
-      throw modelError(
-        "KNOWLEDGE_NOT_FOUND",
-        `related knowledge ${relatedId} is not available in this repository`,
-      );
-    }
-  }
 }
 
 function findCurrentKnowledge(

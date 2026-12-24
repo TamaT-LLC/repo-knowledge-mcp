@@ -1,3 +1,4 @@
+import { skippedRepositoryChecks } from "../src/doctor-service.js";
 import {
   chmod,
   mkdir,
@@ -28,7 +29,6 @@ import {
   inspectRegistry,
   inspectRepositoryPermissions,
   resolveDoctorTarget,
-  skippedRepositoryChecks,
 } from "../src/doctor/checks-github.js";
 import {
   inspectSqliteProjection,

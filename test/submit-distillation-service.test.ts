@@ -27,13 +27,16 @@ import {
   type CanonicalJsonlRecord,
   type CommentObservation,
   type DistilledCandidate,
-  type DistillJob,
   type KnowledgeEvidence,
   type PullRequestObservation,
   type RepoKnowledgeConfig,
   type SubmitExtractRequest,
 } from "../src/experimental.js";
-import { storeSeeing, type DomainChange } from "./support/altered-store.js";
+import {
+  changeJob,
+  storeSeeing,
+  type DomainChange,
+} from "./support/altered-store.js";
 
 const REPO_ID = "repo-submit-extract";
 const REPOSITORY_NAME = "owner/repo";
@@ -625,12 +628,6 @@ describe("SubmitDistillationService extract", () => {
     });
   });
 });
-
-function changeJob(change: Partial<DistillJob>): DomainChange {
-  return ({ distillJobs }) => ({
-    distillJobs: distillJobs.map((job) => ({ ...job, ...change })),
-  });
-}
 
 function changeComments(change: Partial<CommentObservation>): DomainChange {
   return ({ comments }) => ({

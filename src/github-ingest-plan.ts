@@ -10,7 +10,7 @@ import type {
   PullRequestSnapshot,
   ThreadObservation,
 } from "./domain-schemas.js";
-import { reviewSummaryThreadId } from "./github-pull-request-client.js";
+import { snapshotThreadIds } from "./pull-request-snapshot-view.js";
 import type {
   NormalizedDistillationThread,
   NormalizedGitHubPullRequestSnapshot,
@@ -52,7 +52,6 @@ export type IngestPlan =
   | { readonly kind: "stale"; readonly previousSnapshotId: string }
   | {
       readonly jobChanges: readonly IngestJobChange[];
-      readonly jobsCreated: number;
       readonly kind: "changed";
       readonly removedThreads: readonly RemovedThread[];
       readonly threadChanges: IngestThreadChanges;
@@ -119,8 +118,6 @@ export function planIngest(
   }
   return {
     jobChanges,
-    jobsCreated: jobChanges.filter((change) => change.kind === "created")
-      .length,
     kind: "changed",
     removedThreads,
     threadChanges,
@@ -133,9 +130,7 @@ function countThreadChanges(
   normalized: NormalizedGitHubPullRequestSnapshot,
 ): IngestThreadChanges {
   const listedThreadIds = new Set(
-    previousSnapshot === null
-      ? []
-      : completeSnapshotThreadIds(previousSnapshot),
+    previousSnapshot === null ? [] : snapshotThreadIds(previousSnapshot),
   );
   const previousThreads = new Map(
     snapshot.domain.threads
@@ -177,7 +172,7 @@ function removedThreadsSince(
   const currentThreadIds = new Set(
     normalized.threads.map((thread) => thread.threadId),
   );
-  return completeSnapshotThreadIds(previousSnapshot)
+  return snapshotThreadIds(previousSnapshot)
     .filter((threadId) => !currentThreadIds.has(threadId))
     .map((threadId) => ({
       previousSnapshotId: previousSnapshot.snapshot_id,
@@ -295,13 +290,6 @@ function latestSnapshot(
   );
 }
 
-function completeSnapshotThreadIds(snapshot: PullRequestSnapshot): string[] {
-  return [
-    ...snapshot.thread_ids,
-    ...snapshot.review_summary_ids.map(reviewSummaryThreadId),
-  ].sort(compareCodeUnits);
-}
-
 /**
  * What a review says, without when it was read. The snapshot's own lists add
  * nothing: they name exactly the threads digested here.
@@ -346,7 +334,7 @@ function previousSemanticDigest(
   );
   const threads: ThreadObservation[] = [];
   const comments = new Map<string, CommentObservation>();
-  for (const threadId of completeSnapshotThreadIds(previousSnapshot)) {
+  for (const threadId of snapshotThreadIds(previousSnapshot)) {
     const thread = threadsById.get(threadId);
     if (thread === undefined) return null;
     threads.push(thread);

@@ -1,6 +1,7 @@
+import { reviewSummaryThreadId } from "../src/pull-request-snapshot-view.js";
+import { snapshotHolding } from "./support/altered-store.js";
 import { describe, expect, it } from "vitest";
 
-import { buildDomainProjectionSnapshot } from "../src/domain-projection.js";
 import {
   TrustConfigSchema,
   type CommentObservation,
@@ -10,7 +11,6 @@ import {
 } from "../src/domain-schemas.js";
 import { planIngest } from "../src/github-ingest-plan.js";
 import {
-  reviewSummaryThreadId,
   type CompleteGitHubPullRequestSnapshot,
   type GitHubReviewThread,
 } from "../src/github-pull-request-client.js";
@@ -31,7 +31,7 @@ describe("planIngest", () => {
   it("creates one job per distillable thread on the first ingest", () => {
     const current = normalized([thread("a"), thread("b")]);
 
-    expect(planIngest(emptyStore(), current)).toEqual({
+    expect(planIngest(snapshotHolding(), current)).toEqual({
       jobChanges: current.threads.map(({ distillationKey, threadId }) => ({
         job: {
           distillation_key: distillationKey,
@@ -40,7 +40,6 @@ describe("planIngest", () => {
         },
         kind: "created",
       })),
-      jobsCreated: 2,
       kind: "changed",
       removedThreads: [],
       threadChanges: { changed: 0, new: 2, unchanged: 0 },
@@ -83,7 +82,6 @@ describe("planIngest", () => {
         },
         { kind: "created" },
       ],
-      jobsCreated: 1,
       kind: "changed",
       threadChanges: { changed: 1, new: 0, unchanged: 0 },
     });
@@ -105,7 +103,6 @@ describe("planIngest", () => {
           payload: { job_id: JOB_ID, reason: "source_removed" },
         },
       ],
-      jobsCreated: 0,
       kind: "changed",
       removedThreads: [
         { previousSnapshotId: FIRST_SNAPSHOT_ID, threadId: "thread-a" },
@@ -368,9 +365,8 @@ describe("planIngest", () => {
       })),
     };
 
-    expect(planIngest(emptyStore(), rawOnly)).toMatchObject({
+    expect(planIngest(snapshotHolding(), rawOnly)).toMatchObject({
       jobChanges: [],
-      jobsCreated: 0,
     });
   });
 
@@ -427,7 +423,7 @@ describe("planIngest", () => {
         "snap_a",
       ],
     ])("%s", (_, pullRequestSnapshots, pointedAt, expected) => {
-      const store = emptyStore();
+      const store = snapshotHolding();
       const [pullRequest] = current.records.pullRequests;
 
       const plan = planIngest(
@@ -458,32 +454,17 @@ describe("planIngest", () => {
   });
 });
 
-function emptyStore(): CanonicalProjectionSnapshot {
-  return {
-    canonicalDigest: "digest",
-    checkpointTransactionId: null,
-    domain: buildDomainProjectionSnapshot([], []),
-    knowledge: [],
-    records: [],
-  };
-}
-
 function storeHolding(
   { records, snapshot }: NormalizedGitHubPullRequestSnapshot,
   distillJobs: readonly DistillJob[],
 ): CanonicalProjectionSnapshot {
-  const store = emptyStore();
-  return {
-    ...store,
-    domain: {
-      ...store.domain,
-      comments: records.comments.map((record) => record.payload),
-      distillJobs,
-      pullRequestSnapshots: [snapshot],
-      pullRequests: records.pullRequests.map((record) => record.payload),
-      threads: records.threadObservations.map((record) => record.payload),
-    },
-  };
+  return snapshotHolding({
+    comments: records.comments.map((record) => record.payload),
+    distillJobs,
+    pullRequestSnapshots: [snapshot],
+    pullRequests: records.pullRequests.map((record) => record.payload),
+    threads: records.threadObservations.map((record) => record.payload),
+  });
 }
 
 function jobFor(

@@ -72,7 +72,7 @@ describe("planProjectUpdates", () => {
       attempt("/a/sub", repository),
     ]);
 
-    expect(plan.held).toEqual({});
+    expect(plan.held).toEqual([]);
     expect([...plan.updates]).toEqual([
       ["key", expect.objectContaining({ ...repository, from: pending })],
     ]);
@@ -87,14 +87,14 @@ describe("planProjectUpdates", () => {
       attempt("/a/sub", second),
     ]);
 
-    expect(Object.keys(plan.held)).toEqual(["/a", "/a/sub"]);
+    expect(plan.held).toEqual(["/a", "/a/sub"]);
     expect(plan.updates.size).toBe(0);
   });
 
   it("drops a cwd that resolved to what it already was", () => {
     const plan = planProjectUpdates([attempt("/a", pending)]);
 
-    expect(plan.held).toEqual({});
+    expect(plan.held).toEqual([]);
     expect(plan.updates.size).toBe(0);
   });
 

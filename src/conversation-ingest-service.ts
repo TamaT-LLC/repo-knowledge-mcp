@@ -312,13 +312,7 @@ export class ConversationIngestService {
       repositories: await this.#options.repositories(),
       workspaceMappings: await this.#options.workspaceMappings(),
     });
-    const held = await this.#reresolvePending(
-      session,
-      resolver,
-      key,
-      config,
-      options,
-    );
+    await this.#reresolvePending(session, resolver, key, config, options);
     const masking: ConversationRedactionOptions = {
       accountNames: this.#accountNames,
       redactTerms: config.redactTerms,
@@ -360,9 +354,6 @@ export class ConversationIngestService {
         ),
       );
     }
-    // Held cwds stay pending even when a new turn resolved them just now:
-    // their stored utterances are still to be relabelled.
-    resolver.restoreEntries(held);
     // Before the save: stored records hold only path HMACs, so a cwd left
     // out of the cache by a stopped run could never be re-resolved.
     await session.writeState("routeCache", resolver.cache);
@@ -433,8 +424,7 @@ export class ConversationIngestService {
    * that differ only in case and do not resolve alike are left pending:
    * relabelling one would relabel (or drop) the other's utterances too.
    * At the deadline the rest are left pending for the next run, with any
-   * group not looked at in full. Returns the held cwds' pending entries,
-   * to be put back before the cache is saved.
+   * group not looked at in full.
    */
   async #reresolvePending(
     session: ConversationIngestSession,
@@ -442,11 +432,11 @@ export class ConversationIngestService {
     key: ConversationKey,
     config: ConversationDistillationConfig,
     options: RunOptions,
-  ): Promise<RouteCacheFile["entries"]> {
+  ): Promise<void> {
     const attempts: PendingCwd[] = [];
+    const { entries } = resolver.cache;
     for (const cwd of resolver.pendingCwds()) {
-      // `reresolve` replaces the entry, so this one stays as it was.
-      const previous = resolver.cache.entries[cwd]!;
+      const previous = entries[cwd]!;
       const resolved = pastDeadline(options, this.#now)
         ? null
         : await resolver.reresolve(cwd);
@@ -456,8 +446,8 @@ export class ConversationIngestService {
       }
     }
     const { held, updates } = planProjectUpdates(attempts);
+    resolver.holdPending(held);
     await session.updateProjects(updates, config.excludeProjects);
-    return held;
   }
 }
 
@@ -476,10 +466,10 @@ export interface PendingCwd {
  * cwds that share a key do not all resolve alike.
  */
 export function planProjectUpdates(attempts: readonly PendingCwd[]): {
-  readonly held: RouteCacheFile["entries"];
+  readonly held: readonly string[];
   readonly updates: ReadonlyMap<string, ProjectUpdate>;
 } {
-  const held: RouteCacheFile["entries"] = {};
+  const held: string[] = [];
   const updates = new Map<string, ProjectUpdate>();
   const groups = Map.groupBy(attempts, (attempt) => attempt.projectKey);
   for (const [projectKey, group] of groups) {
@@ -493,7 +483,7 @@ export function planProjectUpdates(attempts: readonly PendingCwd[]): {
           sameProject(member.resolved, resolved),
       )
     ) {
-      for (const member of group) held[member.cwd] = member.previous;
+      held.push(...group.map((member) => member.cwd));
       continue;
     }
     if (sameProject(resolved, previous)) continue;

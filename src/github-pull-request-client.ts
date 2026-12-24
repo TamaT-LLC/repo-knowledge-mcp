@@ -1,3 +1,4 @@
+import { reviewSummaryThreadId } from "./pull-request-snapshot-view.js";
 import { z } from "zod";
 
 import { sortAndDedupeStrings } from "./canonical.js";
@@ -733,10 +734,6 @@ export class GitHubPullRequestSnapshotClient {
   }
 }
 
-export function reviewSummaryThreadId(reviewId: string): string {
-  return `review-summary:${GitHubNodeIdSchema.parse(reviewId)}`;
-}
-
 function pullRequestIdentity(
   repoId: string,
   pullRequest: InitialPullRequest,
@@ -814,8 +811,8 @@ function assertSnapshotStable(
       return [node.id, node] as const;
     }),
   );
+  // As many nodes as threads were returned, so none is extra or repeated.
   if (
-    validatedThreads.size !== validation.nodes.length ||
     !threads.every((thread) =>
       isUnchangedThread(validatedThreads.get(thread.id), thread),
     )
@@ -825,12 +822,13 @@ function assertSnapshotStable(
 }
 
 function isUnchangedThread(
-  validated: SnapshotValidationResponse["nodes"][number] | undefined,
+  validated:
+    | NonNullable<SnapshotValidationResponse["nodes"][number]>
+    | undefined,
   thread: GitHubReviewThread,
 ): boolean {
   return (
     validated !== undefined &&
-    validated !== null &&
     validated.path === thread.path &&
     validated.isResolved === thread.isResolved &&
     validated.isOutdated === thread.isOutdated &&

@@ -9,7 +9,6 @@ import {
   inspectRegistry,
   inspectRepositoryPermissions,
   resolveDoctorTarget,
-  skippedRepositoryChecks,
   type LocalRepository,
 } from "./doctor/checks-github.js";
 import {
@@ -27,6 +26,7 @@ import { inspectConversationStore } from "./doctor/checks-conversations.js";
 import { inspectSqliteProjection } from "./doctor/checks-projection.js";
 import {
   DoctorReportBuilder,
+  skippedChecks,
   type DoctorCheck,
   type DoctorCheckStatus,
   type DoctorInspection,
@@ -184,6 +184,24 @@ async function inspectGlobalStore(storageRoot: string): Promise<DoctorCheck> {
         "Make the global directory a real directory inside the storage root (not a symbolic link); `repo-knowledge add --global` creates an empty one",
     };
   }
+}
+
+/** Stands in for every check of `inspectLocalRepository`. */
+export function skippedRepositoryChecks(): readonly DoctorCheck[] {
+  return skippedChecks(
+    [
+      "repository.permissions",
+      "canonical.transactions",
+      "canonical.files",
+      "canonical.domain",
+      "canonical.repo_identity",
+      "canonical.orphan_evidence",
+      "canonical.derived_counts",
+      "sqlite.journal",
+      "sqlite.projection",
+    ],
+    "Check was skipped because no trustworthy local repository store was bound.",
+  );
 }
 
 async function inspectLocalRepository(

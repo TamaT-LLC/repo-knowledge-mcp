@@ -12,7 +12,7 @@ import {
   type ReadOnlyCanonicalStateCapture,
 } from "../sqlite-projection.js";
 import type { CanonicalInspection } from "./checks-canonical.js";
-import type { DoctorCheck } from "./report-builder.js";
+import type { DoctorCheck, DoctorInspection } from "./report-builder.js";
 import {
   countFromRow,
   errorCode,
@@ -68,15 +68,6 @@ interface ProjectionMismatchCheck {
   inspect(context: ProjectionConsistencyContext): readonly ProjectionMismatch[];
 }
 
-/** What a step reports, with its value unless the inspection ends there. */
-type ProjectionStep<Value> =
-  | { readonly checks: readonly DoctorCheck[]; readonly kind: "unavailable" }
-  | {
-      readonly checks: readonly DoctorCheck[];
-      readonly kind: "available";
-      readonly value: Value;
-    };
-
 export const PROJECTION_MISMATCH_CHECKS = [
   { id: "schema_meta", inspect: inspectSchemaAndMeta },
   { id: "repository_identity", inspect: inspectRepositoryIdentity },
@@ -97,9 +88,9 @@ export async function inspectSqliteProjection(
     repository,
   });
   const read = await readProjectionFile(context);
-  if (read.kind === "unavailable") return read.checks;
+  if (read.value === null) return read.checks;
   const opened = openProjectionSnapshot(context, read.value);
-  if (opened.kind === "unavailable") return [...read.checks, ...opened.checks];
+  if (opened.value === null) return [...read.checks, ...opened.checks];
   try {
     return [
       ...read.checks,
@@ -112,9 +103,9 @@ export async function inspectSqliteProjection(
 
 async function readProjectionFile(
   context: ProjectionDiagnosticContext,
-): Promise<ProjectionStep<ProjectionFileInspection>> {
+): Promise<DoctorInspection<ProjectionFileInspection | null>> {
   const opened = await openProjectionFileHandle(context);
-  if (opened.kind === "unavailable") return opened;
+  if (opened.value === null) return { ...opened, value: null };
   let checks: readonly DoctorCheck[] = [];
   let permission: number;
   let databaseBytes: Buffer;
@@ -126,7 +117,7 @@ async function readProjectionFile(
   } catch (error) {
     return {
       checks: [...checks, ...unreadableProjectionChecks(context, error)],
-      kind: "unavailable",
+      value: null,
     };
   } finally {
     await opened.value.close();
@@ -144,7 +135,6 @@ async function readProjectionFile(
         sqliteHeader && databaseBytes[18] === 2 && databaseBytes[19] === 2,
       ...(await inspectPendingWal(context.path)),
     }),
-    kind: "available",
   };
 }
 
@@ -167,7 +157,7 @@ async function inspectPendingWal(
 
 async function openProjectionFileHandle(
   context: ProjectionDiagnosticContext,
-): Promise<ProjectionStep<FileHandle>> {
+): Promise<DoctorInspection<FileHandle | null>> {
   try {
     return {
       checks: [],
@@ -175,21 +165,20 @@ async function openProjectionFileHandle(
         context.path,
         constants.O_RDONLY | constants.O_NOFOLLOW,
       ),
-      kind: "available",
     };
   } catch (error) {
     let metadata: Stats;
     try {
       metadata = await lstat(context.path);
     } catch {
-      return { checks: missingProjectionChecks(context), kind: "unavailable" };
+      return { checks: missingProjectionChecks(context), value: null };
     }
     return {
       checks: [
         ...projectionFileModeChecks(context, metadata),
         ...unreadableProjectionChecks(context, error),
       ],
-      kind: "unavailable",
+      value: null,
     };
   }
 }
@@ -257,7 +246,7 @@ function unreadableProjectionChecks(
 function openProjectionSnapshot(
   context: ProjectionDiagnosticContext,
   file: ProjectionFileInspection,
-): ProjectionStep<Database.Database> {
+): DoctorInspection<Database.Database | null> {
   // A WAL-format database cannot be deserialized directly. Flip only the
   // private in-memory snapshot to rollback format; the on-disk projection is
   // never opened. Pending WAL frames gate projection comparison later.
@@ -270,12 +259,11 @@ function openProjectionSnapshot(
     return {
       checks: [],
       value: new Database(snapshotBytes, { readonly: true }),
-      kind: "available",
     };
   } catch (error) {
     return {
       checks: unopenableProjectionChecks(context, file, error),
-      kind: "unavailable",
+      value: null,
     };
   }
 }

@@ -1,3 +1,4 @@
+import { snapshotHolding } from "./support/altered-store.js";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -7,7 +8,6 @@ import {
   skipEvidenceChange,
   validateEvidenceCommentIds,
 } from "../src/canonical-finalize-plan.js";
-import { buildDomainProjectionSnapshot } from "../src/domain-projection.js";
 import type {
   CommentObservation,
   KnowledgeEvidence,
@@ -154,18 +154,11 @@ describe("a skipped thread", () => {
 function storeHolding(
   domain: Partial<CanonicalProjectionSnapshot["domain"]>,
 ): CanonicalProjectionSnapshot {
-  return {
-    canonicalDigest: "digest",
-    checkpointTransactionId: null,
-    domain: {
-      ...buildDomainProjectionSnapshot([], []),
-      pullRequestSnapshots: [snapshot()],
-      threads: [thread()],
-      ...domain,
-    },
-    knowledge: [],
-    records: [],
-  };
+  return snapshotHolding({
+    pullRequestSnapshots: [snapshot()],
+    threads: [thread()],
+    ...domain,
+  });
 }
 
 function snapshot(

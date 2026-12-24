@@ -225,7 +225,6 @@ export {
   VALIDATE_PULL_REQUEST_SNAPSHOT_QUERY,
   GitHubPullRequestSnapshotClient,
   GitHubSnapshotError,
-  reviewSummaryThreadId,
   type CompleteGitHubPullRequestSnapshot,
   type FetchGitHubPullRequestRequest,
   type GitHubPullRequestClientOptions,
@@ -237,6 +236,7 @@ export {
   type GitHubReviewThread,
   type GitHubSnapshotErrorCode,
 } from "./github-pull-request-client.js";
+export { reviewSummaryThreadId } from "./pull-request-snapshot-view.js";
 export {
   PAGE_INFO_FIELDS,
   GraphqlPageInfoSchema,

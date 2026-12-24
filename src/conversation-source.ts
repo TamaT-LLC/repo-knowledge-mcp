@@ -12,7 +12,7 @@ import { basename, dirname, join, sep } from "node:path";
 import type { ConversationSource } from "./conversation-records.js";
 import { openRegularFileNoFollow } from "./durable-fs.js";
 import { hasErrorCode } from "./error-code.js";
-import { isRecord } from "./is-record.js";
+import { asRecord } from "./is-record.js";
 import { computeByteSha256 } from "./knowledge-document.js";
 
 /** One log file a source adapter reads (design: 1. 収集). */
@@ -467,12 +467,6 @@ export function hasField(line: Buffer, key: string, value: string): boolean {
     FIELD_NEEDLES.set(id, needles);
   }
   return line.includes(needles[0]) || line.includes(needles[1]);
-}
-
-export function asRecord(
-  value: unknown,
-): Readonly<Record<string, unknown>> | null {
-  return isRecord(value) ? value : null;
 }
 
 export function optionalString(value: unknown): string | undefined {

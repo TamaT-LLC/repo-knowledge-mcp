@@ -20,6 +20,7 @@ import {
   type ThreadObservation,
 } from "./domain-schemas.js";
 import { isDefinitiveNonKnowledge } from "./evidence-policy.js";
+import { asRecord } from "./is-record.js";
 import { renderKnowledgeBodyWithCodeExample } from "./knowledge-code-example.js";
 import {
   applyKnowledgeDocumentPatch,
@@ -145,7 +146,30 @@ export function validateCandidateEvidenceComments(
   thread: ThreadObservation,
   comments: readonly CommentObservation[],
 ): void {
-  validateEvidenceCommentIds(
+  assertNoEvidenceIssue(candidateEvidenceIssue(candidates, thread, comments));
+}
+
+export function validateEvidenceCommentIds(
+  values: readonly string[],
+  thread: ThreadObservation,
+  comments: readonly CommentObservation[],
+): void {
+  assertNoEvidenceIssue(evidenceCommentIdsIssue(values, thread, comments));
+}
+
+function assertNoEvidenceIssue(issue: string | null): void {
+  if (issue !== null) {
+    throw new CanonicalFinalizeError("EVIDENCE_COMMENTS_INVALID", issue);
+  }
+}
+
+/** Why the candidates' evidence does not hold for the thread, if it does not. */
+export function candidateEvidenceIssue(
+  candidates: readonly ExtractCandidate[],
+  thread: ThreadObservation,
+  comments: readonly CommentObservation[],
+): string | null {
+  const idsIssue = evidenceCommentIdsIssue(
     candidates.flatMap((candidate) => [
       ...candidate.candidate.evidence_comment_ids,
       ...(candidate.candidate.code_example?.evidence_comment_ids ?? []),
@@ -153,6 +177,7 @@ export function validateCandidateEvidenceComments(
     thread,
     comments,
   );
+  if (idsIssue !== null) return idsIssue;
   const sources = comments.map((comment) => ({
     body: comment.body,
     ...(comment.diff_hunk === undefined ? {} : { diffHunk: comment.diff_hunk }),
@@ -163,31 +188,24 @@ export function validateCandidateEvidenceComments(
     if (example === undefined) continue;
     const grounding = evaluateCodeExampleGrounding(example, sources);
     if (!grounding.grounded) {
-      throw new CanonicalFinalizeError(
-        "EVIDENCE_COMMENTS_INVALID",
-        `code_example content references tokens absent from its cited evidence: ${grounding.ungrounded_tokens.join(
-          ", ",
-        )}`,
-      );
+      return `code_example content references tokens absent from its cited evidence: ${grounding.ungrounded_tokens.join(", ")}`;
     }
   }
+  return null;
 }
 
-export function validateEvidenceCommentIds(
+function evidenceCommentIdsIssue(
   values: readonly string[],
   thread: ThreadObservation,
   comments: readonly CommentObservation[],
-): void {
+): string | null {
   const currentIds = new Set(comments.map((comment) => comment.comment_id));
   const invalid = sortAndDedupeStrings(values).filter(
     (id) => !thread.comment_ids.includes(id) || !currentIds.has(id),
   );
-  if (invalid.length > 0) {
-    throw new CanonicalFinalizeError(
-      "EVIDENCE_COMMENTS_INVALID",
-      `evidence comments are outside the current snapshot: ${invalid.join(", ")}`,
-    );
-  }
+  return invalid.length === 0
+    ? null
+    : `evidence comments are outside the current snapshot: ${invalid.join(", ")}`;
 }
 
 /** The thread as last observed, still holding what the job distilled. */
@@ -553,10 +571,4 @@ export function canonicalEventPath(value: string): string {
     throw new TypeError("canonical event paths must be events/*.jsonl");
   }
   return path;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }

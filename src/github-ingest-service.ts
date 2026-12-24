@@ -204,7 +204,12 @@ export class GitHubIngestService {
       case "unchanged":
         return {
           transaction: null,
-          value: ingestResult(normalized, plan.snapshotId, plan, 0),
+          value: ingestResult(
+            normalized,
+            plan.snapshotId,
+            plan.threadChanges,
+            0,
+          ),
         };
       case "changed": {
         const jobEvents = plan.jobChanges.map((change) =>
@@ -233,8 +238,9 @@ export class GitHubIngestService {
           value: ingestResult(
             normalized,
             snapshot.snapshot_id,
-            plan,
-            plan.jobsCreated,
+            plan.threadChanges,
+            plan.jobChanges.filter((change) => change.kind === "created")
+              .length,
           ),
         };
       }
@@ -270,7 +276,7 @@ export class GitHubIngestService {
 function ingestResult(
   normalized: NormalizedGitHubPullRequestSnapshot,
   snapshotId: string,
-  { threadChanges }: { readonly threadChanges: IngestThreadChanges },
+  threadChanges: IngestThreadChanges,
   jobsCreated: number,
 ): IngestPullRequestResult {
   return {

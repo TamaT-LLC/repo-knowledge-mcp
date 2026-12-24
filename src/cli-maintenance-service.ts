@@ -24,7 +24,6 @@ import {
   type DistillJob,
   type KnowledgeEvidence,
   type RepoKnowledgeConfig,
-  type ReviewerIdentity,
   type ThreadObservation,
 } from "./domain-schemas.js";
 import {
@@ -43,9 +42,9 @@ import {
   computeDistillationInputDigest,
   computeThreadContentFingerprint,
   computeThreadDistillationKey,
+  normalizedActor,
+  normalizedStoredComment,
   reclassifyReviewerIdentity,
-  type NormalizedDistillationActor,
-  type NormalizedDistillationComment,
 } from "./github-snapshot-normalizer.js";
 import { createDomainId } from "./ids.js";
 import type { ProviderPostIngestRunner } from "./ingest-pr-mutation-service.js";
@@ -618,7 +617,7 @@ function currentThreadSource(
     );
   }
   const distillationInputDigest = computeDistillationInputDigest({
-    normalizedActors: included.map(({ actor }) => distillationActor(actor)),
+    normalizedActors: included.map(({ actor }) => normalizedActor(actor)),
     normalizedComments,
     path: thread.path ?? null,
     repositoryContext,
@@ -663,38 +662,16 @@ function reclassifiedComments(
         );
       }
       const actor = reclassifyReviewerIdentity(comment.actor, config.trust);
-      const normalized: NormalizedDistillationComment = {
-        body: comment.body,
-        createdAt: comment.created_at,
-        ...(comment.diff_hunk === undefined
-          ? {}
-          : { diffHunk: comment.diff_hunk }),
-        id: comment.comment_id,
-        updatedAt: comment.updated_at,
-      };
       return {
         actor,
         comment,
         createdAt: comment.created_at,
         excluded: classifyCommentExclusion(comment.body, actor) !== null,
         id: comment.comment_id,
-        normalized,
+        normalized: normalizedStoredComment(comment),
       };
     }),
   );
-}
-
-function distillationActor(
-  actor: ReviewerIdentity,
-): NormalizedDistillationActor {
-  return {
-    actor_id: actor.actor_id ?? null,
-    actor_kind: actor.actor_kind,
-    authorAssociation: actor.author_association ?? null,
-    login: actor.login,
-    provider: actor.provider,
-    trust: actor.trust,
-  };
 }
 
 function selectedThreadIds(

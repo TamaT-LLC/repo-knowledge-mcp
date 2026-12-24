@@ -1,10 +1,31 @@
-import type {
-  CanonicalProjectionSnapshot,
-  CanonicalTransactionStore,
+import {
+  buildDomainProjectionSnapshot,
+  type CanonicalProjectionSnapshot,
+  type CanonicalTransactionStore,
+  type DistillJob,
 } from "../../src/experimental.js";
 
 type Domain = CanonicalProjectionSnapshot["domain"];
 export type DomainChange = (domain: Domain) => Partial<Domain>;
+
+/** A snapshot without canonical files, holding only the given domain state. */
+export function snapshotHolding(
+  domain: Partial<Domain> = {},
+): CanonicalProjectionSnapshot {
+  return {
+    canonicalDigest: "digest",
+    checkpointTransactionId: null,
+    domain: { ...buildDomainProjectionSnapshot([], []), ...domain },
+    knowledge: [],
+    records: [],
+  };
+}
+
+export function changeJob(change: Partial<DistillJob>): DomainChange {
+  return ({ distillJobs }) => ({
+    distillJobs: distillJobs.map((job) => ({ ...job, ...change })),
+  });
+}
 
 /**
  * A store whose locked reads see a changed domain, for states that a caller

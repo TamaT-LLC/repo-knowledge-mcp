@@ -590,7 +590,6 @@ export class CanonicalFinalizeService {
         previous,
         activeByKnowledge.get(previous.knowledge_id) ??
           (input.supersedeUnconfirmed ? active[0] : undefined),
-        input.supersedeUnconfirmed,
         input.thread.observed_at,
       ),
     );
@@ -740,19 +739,14 @@ interface EvidenceLifecycleRequest {
 function retireEvidence(
   previous: KnowledgeEvidence,
   replacement: KnowledgeEvidence | undefined,
-  supersedeUnconfirmed: boolean,
   observedAt: string,
 ): KnowledgeEvidence {
   return KnowledgeEvidenceSchema.parse({
     ...previous,
     eligible_for_count: false,
     observed_at: observedAt,
-    status:
-      replacement !== undefined || supersedeUnconfirmed
-        ? "superseded"
-        : "withdrawn",
     ...(replacement === undefined
-      ? {}
-      : { superseded_by: replacement.evidence_id }),
+      ? { status: "withdrawn" }
+      : { status: "superseded", superseded_by: replacement.evidence_id }),
   });
 }

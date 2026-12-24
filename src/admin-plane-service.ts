@@ -1,3 +1,4 @@
+import { findUnavailableRelatedId } from "./related-knowledge.js";
 import { GLOBAL_STORE_ID } from "./global-always-return.js";
 import { createInterface } from "node:readline/promises";
 
@@ -24,7 +25,6 @@ import {
   type KnowledgeDocument,
 } from "./knowledge-document.js";
 import { REVISION_PROPOSAL_EVENT_PATH } from "./canonical-finalize-service.js";
-import type { CanonicalProjectionSnapshot } from "./sqlite-projection.js";
 
 import {
   DEFAULT_ADMIN_POSSIBLE_MATCH_LIMIT,
@@ -667,7 +667,17 @@ export class AdminPlaneService {
           `generated knowledge ID ${knowledgeId} already exists`,
         );
       }
-      assertRelatedAvailable(snapshot, this.repoId, input.related_ids);
+      const unavailable = findUnavailableRelatedId(
+        snapshot,
+        this.repoId,
+        input.related_ids,
+      );
+      if (unavailable !== undefined) {
+        throw new AdminPlaneError(
+          "KNOWLEDGE_NOT_FOUND",
+          `related knowledge ${unavailable} is not available in this repository`,
+        );
+      }
       const transactionId = TransactionIdSchema.parse(
         this.nextTransactionId(operation.timestamp),
       );
@@ -702,27 +712,5 @@ export class AdminPlaneService {
         value: parseKnowledgeDocument(path, content),
       };
     });
-  }
-}
-
-function assertRelatedAvailable(
-  snapshot: CanonicalProjectionSnapshot,
-  repoId: string,
-  relatedIds: readonly string[],
-): void {
-  for (const relatedId of relatedIds) {
-    const related = snapshot.domain.knowledge.find(
-      (item) => item.id === relatedId && item.repoId === repoId,
-    );
-    if (
-      related === undefined ||
-      related.status === "deprecated" ||
-      related.status === "rejected"
-    ) {
-      throw new AdminPlaneError(
-        "KNOWLEDGE_NOT_FOUND",
-        `related knowledge ${relatedId} is not available in this repository`,
-      );
-    }
   }
 }

@@ -25,6 +25,14 @@ export interface DoctorInspection<Value> {
   readonly value: Value;
 }
 
+/** One warning for each check that an earlier failure left without input. */
+export function skippedChecks(
+  ids: readonly string[],
+  message: string,
+): readonly DoctorCheck[] {
+  return ids.map((id) => ({ id, message, status: "warn" }));
+}
+
 export class DoctorReportBuilder {
   private readonly checks: DoctorCheck[] = [];
 

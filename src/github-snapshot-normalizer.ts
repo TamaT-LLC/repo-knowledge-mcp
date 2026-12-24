@@ -26,11 +26,11 @@ import {
   type TrustConfig,
 } from "./domain-schemas.js";
 import {
-  reviewSummaryThreadId,
   type CompleteGitHubPullRequestSnapshot,
   type GitHubReviewActor,
 } from "./github-pull-request-client.js";
 import { createDomainId } from "./ids.js";
+import { reviewSummaryThreadId } from "./pull-request-snapshot-view.js";
 
 export const RAW_PULL_REQUEST_RECORD_TYPE = "PullRequestObservation";
 export const RAW_THREAD_RECORD_TYPE = "ThreadObservation";
@@ -200,13 +200,6 @@ interface ThreadNormalizationContext {
 }
 
 /** The snapshot facts every observation record repeats. */
-interface ObservationContext {
-  readonly prNumber: number;
-  readonly repoId: string;
-  readonly snapshot: PullRequestSnapshot;
-  readonly transactionId: string;
-}
-
 /** Converts a complete GitHub snapshot into raw records and distillation inputs. */
 export function normalizeGitHubPullRequestSnapshot(
   request: NormalizeGitHubPullRequestSnapshotRequest,
@@ -241,14 +234,8 @@ export function normalizeGitHubPullRequestSnapshot(
       trustPolicyDigest,
     }),
   );
-  const context: ObservationContext = {
-    prNumber: request.snapshot.pullRequest.number,
-    repoId: request.snapshot.repository.id,
-    snapshot,
-    transactionId,
-  };
   const threadRecords = normalizations.map((normalization) =>
-    observeThread(normalization, context, observationIds.next),
+    observeThread(normalization, snapshot, transactionId, observationIds.next),
   );
 
   return {
@@ -385,13 +372,13 @@ function workingComment(
 /** Issues observation IDs in record order: the comments, then their thread. */
 function observeThread(
   { comments, thread }: ThreadNormalization,
-  context: ObservationContext,
+  snapshot: PullRequestSnapshot,
+  transactionId: string,
   nextObservationId: () => string,
 ): {
   readonly comments: readonly CanonicalJsonlRecord<CommentObservation>[];
   readonly thread: CanonicalJsonlRecord<ThreadObservation>;
 } {
-  const { snapshot, transactionId } = context;
   const commentRecords = comments.map((comment) =>
     observationRecord(
       RAW_COMMENT_RECORD_TYPE,
@@ -426,8 +413,8 @@ function observeThread(
       observation_type: "thread",
       observed_at: snapshot.observed_at,
       ...(thread.path === null ? {} : { path: thread.path }),
-      pr_number: context.prNumber,
-      repo_id: context.repoId,
+      pr_number: snapshot.pr_number,
+      repo_id: snapshot.repo_id,
       snapshot_id: snapshot.snapshot_id,
       state_fingerprint: thread.stateFingerprint,
       thread_id: thread.threadId,
@@ -664,7 +651,20 @@ function normalizeDistillationComment(
   };
 }
 
-function normalizedActor(
+/** A comment as stored: its line endings were normalized before the save. */
+export function normalizedStoredComment(
+  comment: CommentObservation,
+): NormalizedDistillationComment {
+  return {
+    body: comment.body,
+    createdAt: comment.created_at,
+    ...(comment.diff_hunk === undefined ? {} : { diffHunk: comment.diff_hunk }),
+    id: comment.comment_id,
+    updatedAt: comment.updated_at,
+  };
+}
+
+export function normalizedActor(
   identity: ReviewerIdentity,
 ): NormalizedDistillationActor {
   return {

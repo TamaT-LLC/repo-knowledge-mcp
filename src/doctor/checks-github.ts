@@ -632,25 +632,6 @@ function localBindingCheck(
   }
 }
 
-export function skippedRepositoryChecks(): readonly DoctorCheck[] {
-  return [
-    "repository.permissions",
-    "canonical.transactions",
-    "canonical.files",
-    "canonical.domain",
-    "canonical.repo_identity",
-    "canonical.orphan_evidence",
-    "canonical.derived_counts",
-    "sqlite.journal",
-    "sqlite.projection",
-  ].map((id) => ({
-    id,
-    message:
-      "Check was skipped because no trustworthy local repository store was bound.",
-    status: "warn",
-  }));
-}
-
 export async function inspectRepositoryPermissions(
   repositoryRoot: string,
 ): Promise<DoctorCheck> {

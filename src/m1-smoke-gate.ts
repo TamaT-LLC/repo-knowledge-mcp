@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { isRecord } from "./is-record.js";
+import { asRecord } from "./is-record.js";
 import { IngestPrResultSchema } from "./mcp-mutation-tools.js";
 import { RepositoryNameSchema } from "./domain-schemas.js";
 import { addCustomIssue } from "./zod-issues.js";
@@ -264,10 +264,6 @@ function parseJson(value: string): unknown {
   } catch {
     return null;
   }
-}
-
-function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
-  return isRecord(value) ? value : null;
 }
 
 function diagnostic(

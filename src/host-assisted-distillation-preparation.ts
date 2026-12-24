@@ -8,11 +8,9 @@ import {
   ExtractCandidateSchema,
   RepositoryIdSchema,
   Sha256DigestSchema,
-  type CommentObservation,
   type DistillJob,
   type ExtractCandidate,
   type RepoKnowledgeConfig,
-  type ReviewerIdentity,
   type ThreadObservation,
 } from "./domain-schemas.js";
 import { type DistillJobLease } from "./distill-job-coordinator.js";
@@ -26,8 +24,9 @@ import {
   computeDistillationInputDigest,
   computeThreadContentFingerprint,
   computeThreadDistillationKey,
+  normalizedActor,
+  normalizedStoredComment,
   type NormalizedDistillationActor,
-  type NormalizedDistillationComment,
 } from "./github-snapshot-normalizer.js";
 import { type MergeCandidateSearchResult } from "./merge-candidate-service.js";
 import {
@@ -183,9 +182,9 @@ function distillableComments(
         "the complete canonical comment set is unavailable",
       );
     }
-    const normalized = normalizeComment(comment);
+    const normalized = normalizedStoredComment(comment);
     return {
-      actor: normalizeActor(comment.actor),
+      actor: normalizedActor(comment.actor),
       createdAt: normalized.createdAt,
       excluded: classifyCommentExclusion(comment.body, comment.actor) !== null,
       id: normalized.id,
@@ -204,18 +203,6 @@ function distillableComments(
   return {
     normalizedActors: included.map((comment) => comment.actor),
     normalizedComments: included.map((comment) => comment.normalized),
-  };
-}
-
-function normalizeComment(
-  comment: CommentObservation,
-): NormalizedDistillationComment {
-  return {
-    body: comment.body,
-    createdAt: comment.created_at,
-    ...(comment.diff_hunk === undefined ? {} : { diffHunk: comment.diff_hunk }),
-    id: comment.comment_id,
-    updatedAt: comment.updated_at,
   };
 }
 
@@ -279,17 +266,6 @@ export function prepareReviewContent(
     characters: countCodePoints(canonicalizeJson(rawReviewContent)),
     comments,
     path: source.path,
-  };
-}
-
-function normalizeActor(actor: ReviewerIdentity): NormalizedDistillationActor {
-  return {
-    actor_id: actor.actor_id ?? null,
-    actor_kind: actor.actor_kind,
-    authorAssociation: actor.author_association ?? null,
-    login: actor.login,
-    provider: actor.provider,
-    trust: actor.trust,
   };
 }
 

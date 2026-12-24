@@ -650,12 +650,13 @@ export function collectSetupTrustCandidates(
       observedAt: observed_at,
       updatedAt: updated_at,
     }));
-  const observationsByLogin = Map.groupBy(observations, ({ login }) => login);
-  const belongsToOneActor = (login: string) =>
-    new Set(observationsByLogin.get(login)?.map(({ actorId }) => actorId))
-      .size === 1;
+  const ambiguousLogins = new Set(
+    [...Map.groupBy(observations, ({ login }) => login)]
+      .filter(([, own]) => new Set(own.map(({ actorId }) => actorId)).size > 1)
+      .map(([login]) => login),
+  );
   const observationsByActor = Map.groupBy(
-    observations.filter(({ login }) => belongsToOneActor(login)),
+    observations.filter(({ login }) => !ambiguousLogins.has(login)),
     ({ actorId }) => actorId,
   );
   return [...observationsByActor]

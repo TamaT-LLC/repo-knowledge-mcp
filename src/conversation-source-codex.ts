@@ -1,10 +1,10 @@
 import { join } from "node:path";
 
+import { asRecord } from "./is-record.js";
 import {
   IGNORED_LINE,
   SUBAGENT_DIRECTORY,
   UNKNOWN_LINE,
-  asRecord,
   blockText,
   hasField,
   isoTimestamp,

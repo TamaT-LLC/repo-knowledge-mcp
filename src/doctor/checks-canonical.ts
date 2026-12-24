@@ -10,6 +10,7 @@ import {
   type DomainProjectionSnapshot,
 } from "../domain-projection.js";
 import type { KnowledgeEvidence } from "../domain-schemas.js";
+import { asRecord } from "../is-record.js";
 import {
   KnowledgeStoreInvalidError,
   type KnowledgeDocument,
@@ -20,11 +21,11 @@ import {
 } from "../sqlite-projection.js";
 import {
   DoctorReportBuilder,
+  skippedChecks,
   type DoctorCheck,
   type DoctorInspection,
 } from "./report-builder.js";
 import {
-  asOptionalObject,
   errorCode,
   errorMessage,
   isPrivateFile,
@@ -243,13 +244,6 @@ function domainErrorPath(
   return error instanceof KnowledgeStoreInvalidError ? error.path : undefined;
 }
 
-function skippedChecks(
-  ids: readonly string[],
-  message: string,
-): readonly DoctorCheck[] {
-  return ids.map((id) => ({ id, message, status: "warn" }));
-}
-
 async function inspectCanonicalFilePermissions(
   repositoryRoot: string,
   capture: ReadOnlyCanonicalStateCapture,
@@ -318,7 +312,7 @@ export function findForeignRepoIds(
       path: document.path,
     }));
   const records = capture.records.flatMap((entry) => {
-    const actual = asOptionalObject(entry.record.payload)?.repo_id;
+    const actual = asRecord(entry.record.payload)?.repo_id;
     return typeof actual === "string" && actual !== repoId
       ? [
           {
@@ -476,7 +470,7 @@ function evidencePath(
   evidence: KnowledgeEvidence,
 ): string | undefined {
   return capture.records.find((entry) => {
-    const payload = asOptionalObject(entry.record.payload);
+    const payload = asRecord(entry.record.payload);
     return payload?.evidence_id === evidence.evidence_id;
   })?.targetPath;
 }
