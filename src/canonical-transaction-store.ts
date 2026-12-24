@@ -35,7 +35,8 @@ import {
   writeDurable,
 } from "./durable-fs.js";
 import {
-  inspectJsonlTarget,
+  findRecordInLog,
+  quarantineIncompleteTail,
   parseCommittedMarker,
   parseManifest,
   validateRequest,
@@ -719,11 +720,14 @@ export class CanonicalTransactionStore {
     for (const targetPath of await findCanonicalJsonlPaths(
       this.repositoryRoot,
     )) {
-      const existing = await inspectJsonlTarget(
+      const absolutePath = join(this.repositoryRoot, targetPath);
+      if (targetPath === repairIncompleteTargetPath) {
+        await quarantineIncompleteTail(targetPath, absolutePath);
+      }
+      const existing = await findRecordInLog(
         targetPath,
-        join(this.repositoryRoot, targetPath),
+        absolutePath,
         recordId,
-        targetPath === repairIncompleteTargetPath,
       );
       if (!existing) continue;
       if (found) {

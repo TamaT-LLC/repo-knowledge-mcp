@@ -25,6 +25,8 @@ import {
 import { hasErrorCode } from "./error-code.js";
 import { isRecord } from "./is-record.js";
 
+const LINE_FEED = 0x0a;
+
 export interface ManifestPrecondition {
   readonly expected_sha256: string | null;
   readonly path: string;
@@ -385,50 +387,68 @@ export function parseCommittedMarker(
   return marker;
 }
 
-export async function inspectJsonlTarget(
+/** Finds a record in one canonical log without changing the file. */
+export async function findRecordInLog(
   displayPath: string,
   absolutePath: string,
-  expectedRecordId: string,
-  repairIncompleteTail: boolean,
+  recordId: string,
 ): Promise<ExistingRecord | null> {
-  let bytes: Buffer;
+  const bytes = await readFileIfPresent(absolutePath);
+  if (bytes === null || bytes.length === 0) return null;
+  if (bytes.at(-1) !== LINE_FEED) {
+    throw new CanonicalStoreError(
+      "CANONICAL_LOG_CORRUPT",
+      `${displayPath} has an incomplete final line`,
+    );
+  }
+  return findRecordInLines(displayPath, bytes, recordId);
+}
+
+/**
+ * Moves an incomplete final line, left by an interrupted append, to
+ * `<log>.corrupt` and truncates the log to its last complete line.
+ */
+export async function quarantineIncompleteTail(
+  displayPath: string,
+  absolutePath: string,
+): Promise<void> {
+  const bytes = await readFileIfPresent(absolutePath);
+  if (bytes === null || bytes.length === 0 || bytes.at(-1) === LINE_FEED) {
+    return;
+  }
+  const completeLength = bytes.lastIndexOf(LINE_FEED) + 1;
+  const corruptPath = `${absolutePath}.corrupt`;
+  await assertRegularFileOrMissing(corruptPath, displayPath);
+  await appendDurable(corruptPath, bytes.subarray(completeLength));
+  await fsyncDirectory(dirnameOf(corruptPath));
+  await truncate(absolutePath, completeLength);
+  const handle = await open(absolutePath, "r+");
   try {
-    bytes = await readFile(absolutePath);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+}
+
+async function readFileIfPresent(path: string): Promise<Buffer | null> {
+  try {
+    return await readFile(path);
   } catch (error) {
     if (hasErrorCode(error, "ENOENT")) return null;
     throw error;
   }
-  if (bytes.length === 0) return null;
+}
 
-  if (bytes.at(-1) !== 0x0a) {
-    if (!repairIncompleteTail) {
-      throw new CanonicalStoreError(
-        "CANONICAL_LOG_CORRUPT",
-        `${displayPath} has an incomplete final line`,
-      );
-    }
-    const lastNewline = bytes.lastIndexOf(0x0a);
-    const completeLength = lastNewline + 1;
-    const corruptBytes = bytes.subarray(completeLength);
-    const corruptPath = `${absolutePath}.corrupt`;
-    await assertRegularFileOrMissing(corruptPath, displayPath);
-    await appendDurable(corruptPath, corruptBytes);
-    await fsyncDirectory(dirnameOf(corruptPath));
-    await truncate(absolutePath, completeLength);
-    const handle = await open(absolutePath, "r+");
-    try {
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    bytes = bytes.subarray(0, completeLength);
-  }
-
+function findRecordInLines(
+  displayPath: string,
+  bytes: Buffer,
+  recordId: string,
+): ExistingRecord | null {
   let start = 0;
   let lineNumber = 1;
   let found: ExistingRecord | null = null;
   for (let index = 0; index < bytes.length; index += 1) {
-    if (bytes[index] !== 0x0a) continue;
+    if (bytes[index] !== LINE_FEED) continue;
     const lineBytes = bytes.subarray(start, index);
     if (lineBytes.length === 0) {
       throw new CanonicalStoreError(
@@ -441,11 +461,11 @@ export async function inspectJsonlTarget(
       lineNumber,
       decodeUtf8(displayPath, lineBytes),
     );
-    if (record.record_id === expectedRecordId) {
+    if (record.record_id === recordId) {
       if (found !== null) {
         throw new CanonicalStoreError(
           "RECORD_ID_CONFLICT",
-          `Record ${expectedRecordId} appears more than once in ${displayPath}`,
+          `Record ${recordId} appears more than once in ${displayPath}`,
         );
       }
       found = {
