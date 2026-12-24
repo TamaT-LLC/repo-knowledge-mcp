@@ -22,6 +22,7 @@ import {
   assertRegularFileOrMissing,
   fsyncDirectory,
 } from "./durable-fs.js";
+import { hasErrorCode } from "./error-code.js";
 import { isRecord } from "./is-record.js";
 
 export interface ManifestPrecondition {
@@ -365,7 +366,14 @@ export function parseCommittedMarker(
       transactionId,
     );
   }
-  const marker = value as unknown as CommittedMarker;
+  // Unknown fields are kept, so the byte comparison below covers them too.
+  const marker: CommittedMarker = {
+    ...value,
+    committed_at: value.committed_at,
+    manifest_sha256: value.manifest_sha256,
+    schema_version: 1,
+    transaction_id: transactionId,
+  };
   const canonicalBytes = Buffer.from(`${canonicalizeJson(marker)}\n`, "utf8");
   if (!bytes.equals(canonicalBytes)) {
     throw new CanonicalStoreError(
@@ -387,7 +395,7 @@ export async function inspectJsonlTarget(
   try {
     bytes = await readFile(absolutePath);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if (hasErrorCode(error, "ENOENT")) return null;
     throw error;
   }
   if (bytes.length === 0) return null;

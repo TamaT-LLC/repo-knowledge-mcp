@@ -15,6 +15,7 @@ import { getLlmProviderDefinition } from "../llm-provider-config.js";
 import type { LlmSubscriptionInspectorLike } from "../subscription-cli-provider.js";
 import { DoctorReportBuilder, type DoctorCheck } from "./report-builder.js";
 import {
+  countFromRow,
   errorCode,
   errorMessage,
   isSupportedNodeVersion,
@@ -308,8 +309,9 @@ export async function inspectSqliteFeatures(
       .prepare(
         "SELECT count(*) AS count FROM doctor_fts WHERE doctor_fts MATCH ?",
       )
-      .get('"doctor"') as { count: number };
-    if (row.count !== 1) throw new Error("trigram query returned no row");
+      .get('"doctor"');
+    if (countFromRow(row) !== 1)
+      throw new Error("trigram query returned no row");
     report.add({
       id: "sqlite.features",
       message: "SQLite FTS5 and the trigram tokenizer are available.",

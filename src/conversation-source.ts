@@ -11,6 +11,8 @@ import { basename, dirname, join, sep } from "node:path";
 
 import type { ConversationSource } from "./conversation-records.js";
 import { openRegularFileNoFollow } from "./durable-fs.js";
+import { hasErrorCode } from "./error-code.js";
+import { isRecord } from "./is-record.js";
 import { computeByteSha256 } from "./knowledge-document.js";
 
 /** One log file a source adapter reads (design: 1. 収集). */
@@ -109,8 +111,7 @@ export interface ListingStatus {
 
 /** Clears `complete` unless the error says the path does not exist. */
 function noteListingError(status: ListingStatus | undefined, error: unknown) {
-  const code = (error as NodeJS.ErrnoException | null)?.code;
-  if (status !== undefined && code !== "ENOENT" && code !== "ENOTDIR") {
+  if (status !== undefined && !hasErrorCode(error, "ENOENT", "ENOTDIR")) {
     status.complete = false;
   }
 }
@@ -250,7 +251,7 @@ async function handlePath(
   } catch (error) {
     // Only a missing `/proc` falls back to path checks; a `/proc` that is
     // there but will not name the handle refuses the file.
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+    if (!hasErrorCode(error, "ENOENT")) return null;
     return (await procMounted()) ? null : NO_PROC;
   }
 }
@@ -261,7 +262,7 @@ async function procMounted(): Promise<boolean> {
     await lstat("/proc/self/fd");
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+    return !hasErrorCode(error, "ENOENT");
   }
 }
 
@@ -472,9 +473,7 @@ export function hasField(line: Buffer, key: string, value: string): boolean {
 export function asRecord(
   value: unknown,
 ): Readonly<Record<string, unknown>> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
+  return isRecord(value) ? value : null;
 }
 
 export function optionalString(value: unknown): string | undefined {

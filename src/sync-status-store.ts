@@ -6,6 +6,8 @@ import { z } from "zod";
 import { canonicalizeJson } from "./canonical.js";
 import { IsoDateTimeSchema, RepositoryIdSchema } from "./domain-schemas.js";
 import { fsyncDirectory, writeDurable } from "./durable-fs.js";
+import { hasErrorCode } from "./error-code.js";
+import { isRecord } from "./is-record.js";
 import { SYNC_CHECKPOINT_DIRECTORY } from "./sync-checkpoint-store.js";
 import { compileWhenHot } from "./zod-compile-when-hot.js";
 
@@ -96,7 +98,7 @@ export class SyncStatusStore {
     try {
       bytes = await readFile(this.statusPath);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      if (hasErrorCode(error, "ENOENT")) return null;
       throw error;
     }
     let value: unknown;
@@ -112,8 +114,7 @@ export class SyncStatusStore {
       );
     }
     if (
-      typeof value === "object" &&
-      value !== null &&
+      isRecord(value) &&
       "schema_version" in value &&
       value.schema_version !== SYNC_STATUS_SCHEMA_VERSION
     ) {
@@ -182,7 +183,7 @@ async function unlinkIfPresent(path: string): Promise<void> {
   try {
     await unlink(path);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if (hasErrorCode(error, "ENOENT")) return;
     throw error;
   }
 }

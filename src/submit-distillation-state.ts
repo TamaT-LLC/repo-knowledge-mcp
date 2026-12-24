@@ -26,12 +26,16 @@ import {
   DISTILLATION_OUTPUT_SCHEMA_DIGEST,
   DISTILLATION_OUTPUT_SCHEMA_VERSION,
 } from "./distillation-prompt.js";
+import {
+  awaitingMergeDecision,
+  extractReceiptsForJob,
+} from "./extract-receipt.js";
 import type { FinalizeContext } from "./finalize-guard.js";
-import { reviewSummaryThreadId } from "./github-pull-request-client.js";
 import {
   HostAssistedDistillationError,
   computeCandidateSetSha256,
 } from "./host-assisted-distillation-service.js";
+import { isRecord } from "./is-record.js";
 import {
   applyKnowledgeDocumentPatch,
   type KnowledgeDocument,
@@ -144,26 +148,24 @@ export function requiredExtractCandidateReceipt(
   snapshot: CanonicalProjectionSnapshot,
   jobId: string,
 ): FinalizeReceiptMiss["extractReceipt"] {
-  const receipts = snapshot.domain.submissionReceipts.filter(
-    (
-      receipt,
-    ): receipt is Extract<SubmissionReceipt, { readonly phase: "extract" }> =>
-      receipt.job_id === jobId && receipt.phase === "extract",
+  const [receipt, ...others] = extractReceiptsForJob(
+    snapshot.domain.submissionReceipts,
+    jobId,
   );
-  if (receipts.length !== 1) {
+  if (receipt === undefined || others.length > 0) {
     throw submitError(
       "FINALIZE_REQUEST_INVALID",
       `job ${jobId} does not have exactly one canonical extract receipt`,
     );
   }
-  const receipt = receipts[0]!;
-  if (receipt.stable_response.state !== "merge_decision_required") {
+  const awaiting = awaitingMergeDecision(receipt);
+  if (awaiting === null) {
     throw submitError(
       "FINALIZE_REQUEST_INVALID",
       `job ${jobId} has a terminal extract receipt and cannot be finalized`,
     );
   }
-  return receipt as FinalizeReceiptMiss["extractReceipt"];
+  return awaiting;
 }
 
 export function validateFinalizeRuntimeBinding(
@@ -433,42 +435,6 @@ export function emptySkipLifecycle(): SkipLifecyclePlan {
   };
 }
 
-export function currentPullRequestSnapshotId(
-  snapshot: CanonicalProjectionSnapshot,
-  repoId: string,
-  prNumber: number,
-): string | null {
-  const pullRequest = snapshot.domain.pullRequests.find(
-    (candidate) =>
-      candidate.repo_id === repoId && candidate.pr_number === prNumber,
-  );
-  if (pullRequest !== undefined) return pullRequest.snapshot_id;
-  return (
-    snapshot.domain.pullRequestSnapshots
-      .filter(
-        (candidate) =>
-          candidate.repo_id === repoId && candidate.pr_number === prNumber,
-      )
-      .sort(
-        (first, second) =>
-          compareCodeUnits(second.observed_at, first.observed_at) ||
-          compareCodeUnits(second.snapshot_id, first.snapshot_id),
-      )[0]?.snapshot_id ?? null
-  );
-}
-
-export function snapshotContainsThread(
-  snapshot: CanonicalProjectionSnapshot["domain"]["pullRequestSnapshots"][number],
-  threadId: string,
-): boolean {
-  return (
-    snapshot.thread_ids.includes(threadId) ||
-    snapshot.review_summary_ids.some(
-      (reviewId) => reviewSummaryThreadId(reviewId) === threadId,
-    )
-  );
-}
-
 export function operationTime(now: () => Date, job: DistillJob): OperationTime {
   const timestamp = now().getTime();
   if (!Number.isFinite(timestamp)) {
@@ -511,9 +477,7 @@ export function canonicalEventPath(value: string): string {
 }
 
 function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Readonly<Record<string, unknown>>)
-    : null;
+  return isRecord(value) ? value : null;
 }
 
 export function submitError(

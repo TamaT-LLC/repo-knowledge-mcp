@@ -3,8 +3,10 @@ import { join } from "node:path";
 
 import { compareCodeUnits } from "../canonical.js";
 import type { RepoKnowledgeConfig } from "../domain-schemas.js";
+import { hasErrorCode } from "../error-code.js";
 import { parseGitHubRemoteUrl, type GitRemoteReader } from "../git-remote.js";
 import type { GhRunnerLike } from "../gh-runner.js";
+import { splitRepositoryName } from "../repository-name.js";
 import { repositoryStorageId } from "../repository-registry.js";
 import {
   RESOLVE_REPOSITORY_GRAPHQL,
@@ -155,7 +157,7 @@ export async function inspectRegistry(
   try {
     bytes = await readFile(path);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    if (hasErrorCode(error, "ENOENT")) {
       report.add({
         id: "repository.registry",
         message: "Repository registry does not exist yet.",
@@ -318,7 +320,7 @@ export async function inspectGithubRepository(
     });
     return null;
   }
-  const [owner, name] = target.split("/") as [string, string];
+  const { name, owner } = splitRepositoryName(target);
   try {
     const result = await ghRunner.run([
       "api",

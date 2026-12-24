@@ -2,6 +2,7 @@ import type { CommandIo } from "./command-io.js";
 import { appendFile, readFile, readlink, realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
+import { hasErrorCode } from "./error-code.js";
 import {
   DEFAULT_PILOT_DURATION_DAYS,
   PilotRecordError,
@@ -190,7 +191,7 @@ async function canonicalizeMaybeMissingPath(
   try {
     return await realpath(resolved);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if (!hasErrorCode(error, "ENOENT")) throw error;
   }
   if (depth >= MAX_SYMLINK_RESOLUTION_DEPTH) {
     throw new Error(
@@ -204,11 +205,10 @@ async function canonicalizeMaybeMissingPath(
   try {
     linkTarget = await readlink(candidate);
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
     // ENOENT: a plain missing file — the canonical parent + name is final.
     // EINVAL: the component exists and is not a symlink (raced into
     // existence after the realpath above); the joined path is canonical.
-    if (code === "ENOENT" || code === "EINVAL") return candidate;
+    if (hasErrorCode(error, "ENOENT", "EINVAL")) return candidate;
     throw error;
   }
   // A relative symlink target is resolved against the symlink's directory.
@@ -266,7 +266,7 @@ async function readPilotLog(
   try {
     text = await readFile(resolve(path), "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if (hasErrorCode(error, "ENOENT")) return [];
     throw error;
   }
   return parsePilotLog(text);

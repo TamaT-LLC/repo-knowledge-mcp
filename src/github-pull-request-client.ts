@@ -24,6 +24,7 @@ import {
   type GraphqlPageInfo,
 } from "./github-graphql.js";
 import { createDomainId } from "./ids.js";
+import { splitRepositoryName } from "./repository-name.js";
 import { compileWhenHot } from "./zod-compile-when-hot.js";
 
 export {
@@ -483,7 +484,7 @@ export class GitHubPullRequestSnapshotClient {
     if (!Number.isSafeInteger(request.prNumber) || request.prNumber < 1) {
       throw new TypeError("prNumber must be a positive safe integer");
     }
-    const [owner, name] = repo.split("/") as [string, string];
+    const { name, owner } = splitRepositoryName(repo);
     const initial = await this.execute(
       "initial snapshot",
       FETCH_PULL_REQUEST_SNAPSHOT_QUERY,

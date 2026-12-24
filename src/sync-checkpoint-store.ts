@@ -5,6 +5,8 @@ import { z } from "zod";
 
 import { canonicalizeJson } from "./canonical.js";
 import { IsoDateTimeSchema } from "./domain-schemas.js";
+import { hasErrorCode } from "./error-code.js";
+import { isRecord } from "./is-record.js";
 import { SyncCursorSchema } from "./sync-cursor.js";
 import { fsyncDirectory, writeDurable } from "./durable-fs.js";
 import { compileWhenHot } from "./zod-compile-when-hot.js";
@@ -66,7 +68,7 @@ export class SyncCheckpointStore {
     try {
       bytes = await readFile(this.checkpointPath);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      if (hasErrorCode(error, "ENOENT")) return null;
       throw error;
     }
     let value: unknown;
@@ -117,7 +119,7 @@ async function unlinkIfPresent(path: string): Promise<void> {
   try {
     await unlink(path);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if (hasErrorCode(error, "ENOENT")) return;
     throw error;
   }
 }
@@ -132,8 +134,4 @@ function decodeUtf8(path: string, bytes: Uint8Array): string {
       { cause: error },
     );
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }

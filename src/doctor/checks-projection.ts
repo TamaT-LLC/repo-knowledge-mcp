@@ -3,6 +3,7 @@ import { lstat, open, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 
 import Database from "better-sqlite3";
+import { z } from "zod";
 
 import { canonicalizeJson, compareCodeUnits } from "../canonical.js";
 import type { DomainProjectionSnapshot } from "../domain-projection.js";
@@ -12,7 +13,7 @@ import {
 } from "../sqlite-projection.js";
 import type { CanonicalInspection } from "./checks-canonical.js";
 import { DoctorReportBuilder, type DoctorCheck } from "./report-builder.js";
-import { errorCode, errorMessage, octal } from "./util.js";
+import { countFromRow, errorCode, errorMessage, octal } from "./util.js";
 
 interface ProjectionDiagnosticContext {
   readonly canonical: CanonicalInspection | null;
@@ -43,6 +44,10 @@ export interface ProjectionConsistencyContext {
   readonly meta: ProjectionMeta;
   readonly repoId: string;
 }
+
+const ProjectionMetaRowsSchema = z.array(
+  z.object({ key: z.string(), value: z.string() }),
+);
 
 type ProjectionMismatch = Readonly<Record<string, unknown>>;
 type ProjectionMismatchCheckId =
@@ -521,8 +526,10 @@ function inspectKnowledgeConsistency(
 function readProjectionMeta(database: Database.Database): ProjectionMeta {
   const rows = database
     .prepare("SELECT key, value FROM projection_meta ORDER BY key")
-    .all() as Array<{ key: string; value: string }>;
-  const values = new Map(rows.map((row) => [row.key, row.value]));
+    .all();
+  const values = new Map(
+    ProjectionMetaRowsSchema.parse(rows).map((row) => [row.key, row.value]),
+  );
   return {
     canonical_digest: values.get("canonical_digest") ?? null,
     index_dirty: values.get("index_dirty") ?? null,
@@ -563,12 +570,10 @@ function compareProjectionCounts(
     ["outcomes", canonical.domain.outcomes.length],
   ]);
   for (const [table, count] of expected) {
-    const row = database
-      .prepare(`SELECT count(*) AS count FROM ${table}`)
-      .get() as { count: number };
-    if (row.count !== count) {
-      mismatches.push({ actual: row.count, expected: count, table });
-    }
+    const actual = countFromRow(
+      database.prepare(`SELECT count(*) AS count FROM ${table}`).get(),
+    );
+    if (actual !== count) mismatches.push({ actual, expected: count, table });
   }
 }
 
@@ -584,15 +589,7 @@ function compareProjectedKnowledge(
               not_applicable_count, false_positive_count
        FROM knowledge WHERE repo_id = ? ORDER BY id`,
     )
-    .all(repoId) as Array<{
-    applied_count: number;
-    evidence_count: number;
-    false_positive_count: number;
-    id: string;
-    not_applicable_count: number;
-    repo_id: string;
-    violation_count: number;
-  }>;
+    .all(repoId);
   const expected = domain.knowledge
     .filter((item) => item.repoId === repoId)
     .map((item) => ({

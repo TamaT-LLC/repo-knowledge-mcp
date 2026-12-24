@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { canonicalizeJson, compareCodeUnits } from "./canonical.js";
+import { deepFreezeJson } from "./deep-freeze.js";
 import {
   CandidateIdSchema,
   ExtractCandidateSchema,
@@ -12,6 +13,7 @@ import {
   type MergeDecision,
   type RepoKnowledgeConfig,
 } from "./domain-schemas.js";
+import { errorCodeOf } from "./error-code.js";
 import type {
   LlmProviderAdapter,
   StructuredCompletionResponse,
@@ -175,7 +177,7 @@ export class FallbackMergeRelationClassifier
     } catch (error) {
       if (
         request.signal?.aborted === true ||
-        errorCode(error) === "SENSITIVE_CONTENT_DETECTED"
+        errorCodeOf(error) === "SENSITIVE_CONTENT_DETECTED"
       ) {
         throw error;
       }
@@ -184,7 +186,7 @@ export class FallbackMergeRelationClassifier
         ...result,
         fallback: {
           from_provider: this.primaryProvider,
-          reason: errorCode(error) ?? "PRIMARY_CLASSIFIER_FAILED",
+          reason: errorCodeOf(error) ?? "PRIMARY_CLASSIFIER_FAILED",
         },
       };
     }
@@ -219,7 +221,7 @@ export class FallbackMergeRelationClassifier
     } catch (error) {
       if (
         request.signal?.aborted === true ||
-        errorCode(error) === "SENSITIVE_CONTENT_DETECTED"
+        errorCodeOf(error) === "SENSITIVE_CONTENT_DETECTED"
       ) {
         throw error;
       }
@@ -486,18 +488,6 @@ export function normalizeClassificationContext<
   return { candidates, possible_matches: possibleMatches };
 }
 
-function errorCode(error: unknown): string | undefined {
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    typeof error.code === "string"
-  ) {
-    return error.code;
-  }
-  return undefined;
-}
-
 function lowConfidenceSameCandidateIds(
   result: MergeClassificationResult,
   minimumConfidence: number | undefined,
@@ -563,12 +553,4 @@ function escapeTagCharacters(value: string): string {
     .replaceAll("&", "\\u0026")
     .replaceAll("<", "\\u003c")
     .replaceAll(">", "\\u003e");
-}
-
-function deepFreezeJson<T>(value: T): T {
-  if (value === null || typeof value !== "object" || Object.isFrozen(value)) {
-    return value;
-  }
-  for (const item of Object.values(value)) deepFreezeJson(item);
-  return Object.freeze(value) as T;
 }

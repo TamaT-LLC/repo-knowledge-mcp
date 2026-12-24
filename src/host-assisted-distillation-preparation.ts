@@ -12,9 +12,13 @@ import {
   type ExtractCandidate,
   type RepoKnowledgeConfig,
   type ReviewerIdentity,
-  type SubmissionReceipt,
 } from "./domain-schemas.js";
 import { type DistillJobLease } from "./distill-job-coordinator.js";
+import {
+  awaitingMergeDecision,
+  extractReceiptsForJob,
+  type MergeDecisionExtractReceipt,
+} from "./extract-receipt.js";
 import {
   classifyCommentExclusion,
   computeDistillationInputDigest,
@@ -23,8 +27,11 @@ import {
   type NormalizedDistillationActor,
   type NormalizedDistillationComment,
 } from "./github-snapshot-normalizer.js";
-import { reviewSummaryThreadId } from "./github-pull-request-client.js";
 import { type MergeCandidateSearchResult } from "./merge-candidate-service.js";
+import {
+  currentPullRequestSnapshotId,
+  snapshotContainsThread,
+} from "./pull-request-snapshot-view.js";
 import {
   SensitiveContentTransmissionError,
   findSensitiveContent,
@@ -280,43 +287,30 @@ export function extractCandidates(
 export function extractReceipt(
   snapshot: CanonicalProjectionSnapshot,
   jobId: string,
-): Extract<SubmissionReceipt, { readonly phase: "extract" }> & {
-  readonly stable_response: Extract<
-    SubmissionReceipt["stable_response"],
-    { readonly state: "merge_decision_required" }
-  >;
-} {
-  const receipts = snapshot.domain.submissionReceipts
-    .filter(
-      (
-        receipt,
-      ): receipt is Extract<SubmissionReceipt, { readonly phase: "extract" }> =>
-        receipt.job_id === jobId && receipt.phase === "extract",
-    )
-    .sort((first, second) => {
-      const timeOrder = compareCodeUnits(
-        first.committed_at,
-        second.committed_at,
-      );
-      return timeOrder === 0
-        ? compareCodeUnits(first.receipt_id, second.receipt_id)
-        : timeOrder;
-    });
-  if (receipts.length === 0) {
+): MergeDecisionExtractReceipt {
+  const [first, ...others] = extractReceiptsForJob(
+    snapshot.domain.submissionReceipts,
+    jobId,
+  ).sort(
+    (left, right) =>
+      compareCodeUnits(left.committed_at, right.committed_at) ||
+      compareCodeUnits(left.receipt_id, right.receipt_id),
+  );
+  if (first === undefined) {
     throw hostError(
       "EXTRACT_RECEIPT_UNAVAILABLE",
       "awaiting-finalize job has no canonical extract receipt",
     );
   }
-  const first = receipts[0]!;
-  if (first.stable_response.state !== "merge_decision_required") {
+  const awaiting = awaitingMergeDecision(first);
+  if (awaiting === null) {
     throw hostError(
       "EXTRACT_RECEIPT_UNAVAILABLE",
       "awaiting-finalize job has a terminal extract receipt",
     );
   }
-  const digest = sha256Jcs(first.stable_response);
-  for (const receipt of receipts.slice(1)) {
+  const digest = sha256Jcs(awaiting.stable_response);
+  for (const receipt of others) {
     if (
       receipt.stable_response.state !== "merge_decision_required" ||
       sha256Jcs(receipt.stable_response) !== digest
@@ -327,12 +321,7 @@ export function extractReceipt(
       );
     }
   }
-  return first as Extract<SubmissionReceipt, { readonly phase: "extract" }> & {
-    readonly stable_response: Extract<
-      SubmissionReceipt["stable_response"],
-      { readonly state: "merge_decision_required" }
-    >;
-  };
+  return awaiting;
 }
 
 /** Computes the candidate-set binding independent of receipt array order. */
@@ -403,47 +392,6 @@ export function findLeasedJob(
     );
   }
   return job;
-}
-
-function currentPullRequestSnapshotId(
-  snapshot: CanonicalProjectionSnapshot,
-  repoId: string,
-  prNumber: number,
-): string | null {
-  const pullRequest = snapshot.domain.pullRequests.find(
-    (candidate) =>
-      candidate.repo_id === repoId && candidate.pr_number === prNumber,
-  );
-  if (pullRequest !== undefined) return pullRequest.snapshot_id;
-
-  return (
-    snapshot.domain.pullRequestSnapshots
-      .filter(
-        (candidate) =>
-          candidate.repo_id === repoId && candidate.pr_number === prNumber,
-      )
-      .sort((first, second) => {
-        const timeOrder = compareCodeUnits(
-          second.observed_at,
-          first.observed_at,
-        );
-        return timeOrder === 0
-          ? compareCodeUnits(second.snapshot_id, first.snapshot_id)
-          : timeOrder;
-      })[0]?.snapshot_id ?? null
-  );
-}
-
-function snapshotContainsThread(
-  snapshot: CanonicalProjectionSnapshot["domain"]["pullRequestSnapshots"][number],
-  threadId: string,
-): boolean {
-  return (
-    snapshot.thread_ids.includes(threadId) ||
-    snapshot.review_summary_ids.some(
-      (reviewId) => reviewSummaryThreadId(reviewId) === threadId,
-    )
-  );
 }
 
 export function jobMetadata(

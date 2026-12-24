@@ -41,6 +41,10 @@ import {
   createMergeCandidateSearchPlan,
   resolveMergeCandidateSearch,
 } from "./merge-candidate-service.js";
+import {
+  currentPullRequestSnapshotId,
+  snapshotContainsThread,
+} from "./pull-request-snapshot-view.js";
 import { RequestIntegrityError } from "./request-integrity.js";
 import {
   RuntimeFinalizeContextStore,
@@ -80,8 +84,6 @@ import {
   staleKnowledgeFileWrites,
   isAutomaticStaleCandidate,
   emptySkipLifecycle,
-  currentPullRequestSnapshotId,
-  snapshotContainsThread,
   operationTime,
   compareComments,
   canonicalEventPath,

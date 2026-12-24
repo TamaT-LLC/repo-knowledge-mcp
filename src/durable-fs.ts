@@ -2,6 +2,7 @@ import { lstat, open, readFile, stat, type FileHandle } from "node:fs/promises";
 import { constants, type Stats } from "node:fs";
 
 import { CanonicalStoreError } from "./canonical-path-validation.js";
+import { hasErrorCode } from "./error-code.js";
 import { computeByteSha256 } from "./knowledge-document.js";
 
 export async function writeDurable(
@@ -63,7 +64,7 @@ export async function hashFileOrNull(path: string): Promise<string | null> {
   try {
     return computeByteSha256(await readFile(path));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if (hasErrorCode(error, "ENOENT")) return null;
     throw error;
   }
 }
@@ -73,7 +74,7 @@ export async function pathExists(path: string): Promise<boolean> {
     await lstat(path);
     return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if (hasErrorCode(error, "ENOENT")) return false;
     throw error;
   }
 }
@@ -99,7 +100,7 @@ export async function assertRegularFileOrMissing(
       );
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if (hasErrorCode(error, "ENOENT")) return;
     throw error;
   }
 }
@@ -118,7 +119,7 @@ export async function lstatNoFollow(
   try {
     status = await lstat(path);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if (hasErrorCode(error, "ENOENT")) return null;
     throw error;
   }
   // lstat reports a symlink as neither a file nor a directory.
@@ -150,9 +151,8 @@ export async function openRegularFileNoFollow(
         constants.O_NONBLOCK,
     );
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return null;
-    if (code === "ELOOP") throw unsafe();
+    if (hasErrorCode(error, "ENOENT")) return null;
+    if (hasErrorCode(error, "ELOOP")) throw unsafe();
     throw error;
   }
   // The handle is the caller's only once it is returned.

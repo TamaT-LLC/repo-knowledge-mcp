@@ -2,11 +2,14 @@ import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { z } from "zod";
+
 import {
   executeBufferedCommand,
   type BufferedCommandExecutor,
   type BufferedCommandResult,
 } from "./buffered-command.js";
+import { hasErrorCode } from "./error-code.js";
 import {
   getLlmProviderDefinition,
   type EnabledLlmProviderMode,
@@ -497,6 +500,27 @@ function authenticationCheck(mode: EnabledLlmProviderMode): {
   }
 }
 
+/** `claude auth status --json` for a paid claude.ai login. */
+const ClaudeSubscriptionStatusSchema = z.looseObject({
+  apiProvider: z.literal("firstParty"),
+  authMethod: z.literal("claude.ai"),
+  loggedIn: z.literal(true),
+  subscriptionType: z
+    .string()
+    .min(1)
+    .refine((value) => value !== "free"),
+});
+
+function isClaudeSubscriptionStatus(stdout: string): boolean {
+  let value: unknown;
+  try {
+    value = JSON.parse(stdout) as unknown;
+  } catch {
+    return false;
+  }
+  return ClaudeSubscriptionStatusSchema.safeParse(value).success;
+}
+
 function parseAuthenticationStatus(
   mode: EnabledLlmProviderMode,
   stdout: string,
@@ -517,34 +541,19 @@ function parseAuthenticationStatus(
       ...(authenticated ? { method: "grok.com" } : {}),
     };
   }
-  try {
-    const value = JSON.parse(stdout) as Record<string, unknown>;
-    const subscriptionType = value.subscriptionType;
-    const authenticated =
-      value.loggedIn === true &&
-      value.authMethod === "claude.ai" &&
-      value.apiProvider === "firstParty" &&
-      typeof subscriptionType === "string" &&
-      subscriptionType.length > 0 &&
-      subscriptionType !== "free";
-    return {
-      authenticated,
-      cliAvailable: true,
-      ...(authenticated ? { method: "claude.ai" } : {}),
-    };
-  } catch {
-    return { authenticated: false, cliAvailable: true };
-  }
+  const authenticated = isClaudeSubscriptionStatus(stdout);
+  return {
+    authenticated,
+    cliAvailable: true,
+    ...(authenticated ? { method: "claude.ai" } : {}),
+  };
 }
 
 function isMissingExecutable(
   result?: BufferedCommandResult,
   error?: unknown,
 ): boolean {
-  return (
-    result?.code === "ENOENT" ||
-    (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT"
-  );
+  return result?.code === "ENOENT" || hasErrorCode(error, "ENOENT");
 }
 
 function looksLikeAuthenticationFailure(value: string): boolean {

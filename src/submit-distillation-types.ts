@@ -16,6 +16,7 @@ import {
   type ThreadObservation,
 } from "./domain-schemas.js";
 import { CanonicalFinalizeError } from "./canonical-finalize-service.js";
+import { type MergeDecisionExtractReceipt } from "./extract-receipt.js";
 import type {
   PossibleKnowledgeMatch,
   PossibleMatchSet,
@@ -137,15 +138,7 @@ export interface ExtractCommitResult {
 }
 
 export interface FinalizeReceiptMiss {
-  readonly extractReceipt: Extract<
-    SubmissionReceipt,
-    { readonly phase: "extract" }
-  > & {
-    readonly stable_response: Extract<
-      ExtractStableResponse,
-      { readonly state: "merge_decision_required" }
-    >;
-  };
+  readonly extractReceipt: MergeDecisionExtractReceipt;
   readonly kind: "miss";
   readonly threadId: string;
 }

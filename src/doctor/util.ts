@@ -1,4 +1,7 @@
+import { z } from "zod";
+
 import { GhCommandError } from "../gh-runner.js";
+import { isRecord } from "../is-record.js";
 
 export function isSupportedNodeVersion(value: string): boolean {
   const match = /^(\d+)\.(\d+)\.(\d+)/u.exec(value);
@@ -42,18 +45,21 @@ export function parseJsonObject(value: string): Record<string, unknown> {
 }
 
 export function asObject(value: unknown): Record<string, unknown> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new TypeError("expected an object");
-  }
-  return value as Record<string, unknown>;
+  if (!isRecord(value)) throw new TypeError("expected an object");
+  return value;
 }
 
 export function asOptionalObject(
   value: unknown,
 ): Record<string, unknown> | null {
-  return value === null || typeof value !== "object" || Array.isArray(value)
-    ? null
-    : (value as Record<string, unknown>);
+  return isRecord(value) ? value : null;
+}
+
+const CountRowSchema = z.object({ count: z.number() });
+
+/** Reads the `count` column of a `SELECT count(*) AS count` row. */
+export function countFromRow(row: unknown): number {
+  return CountRowSchema.parse(row).count;
 }
 
 export function objectProperty(

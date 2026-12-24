@@ -69,23 +69,27 @@ function validateCanonicalJsonlRecord(
   if (value.schema_version !== 1) {
     throw new CanonicalJsonlError(path, lineNumber, "schema_version must be 1");
   }
-  for (const key of [
-    "record_id",
-    "record_type",
-    "transaction_id",
-    "recorded_at",
-  ] as const) {
-    if (typeof value[key] !== "string" || value[key].length === 0) {
+  const requiredString = (key: string): string => {
+    const field = value[key];
+    if (typeof field !== "string" || field.length === 0) {
       throw new CanonicalJsonlError(
         path,
         lineNumber,
         `${key} must be a non-empty string`,
       );
     }
-  }
+    return field;
+  };
+  const envelope = {
+    record_id: requiredString("record_id"),
+    record_type: requiredString("record_type"),
+    transaction_id: requiredString("transaction_id"),
+    recorded_at: requiredString("recorded_at"),
+  };
   if (!("payload" in value)) {
     throw new CanonicalJsonlError(path, lineNumber, "payload is required");
   }
 
-  return value as unknown as CanonicalJsonlRecord;
+  // Unknown fields are kept, so a record still hashes to the line it came from.
+  return { ...value, ...envelope, payload: value.payload, schema_version: 1 };
 }

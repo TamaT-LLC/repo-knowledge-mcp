@@ -19,6 +19,7 @@ import {
   requireGraphqlRepository,
 } from "./github-graphql.js";
 import { readGitHubServerTime } from "./github-server-time.js";
+import { splitRepositoryName } from "./repository-name.js";
 import {
   SyncCursorError,
   compareSyncOrder,
@@ -229,7 +230,7 @@ export class GitHubPullRequestEnumerator {
       ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
       ...(request.since === undefined ? {} : { since: request.since }),
     });
-    const [owner, name] = repo.split("/") as [string, string];
+    const { name, owner } = splitRepositoryName(repo);
     // Read from GitHub before the first page and fixed once per run, so
     // every retry shares the same upper bound and any update made while the
     // listing is read lands at or after it whatever this host's clock says.
