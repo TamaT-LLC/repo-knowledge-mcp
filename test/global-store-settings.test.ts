@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   CanonicalTransactionStore,
@@ -77,6 +77,15 @@ describe("getKnowledge with a global store", () => {
 
     await expect(
       service.getKnowledge({ id: createDomainId("knowledge") }),
+    ).rejects.toMatchObject({ code: "KNOWLEDGE_NOT_FOUND" });
+  });
+
+  it("keeps the repository's answer when the global store cannot be checked", async () => {
+    const { global, service } = await createGlobalStore();
+    vi.spyOn(global, "exists").mockRejectedValue(new Error("unreadable"));
+
+    await expect(
+      service.getKnowledge({ id: await writeRule(global, "Global rule") }),
     ).rejects.toMatchObject({ code: "KNOWLEDGE_NOT_FOUND" });
   });
 

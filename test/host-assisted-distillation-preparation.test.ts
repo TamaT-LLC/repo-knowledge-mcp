@@ -168,6 +168,26 @@ describe("resolveHostAssistedDistillationSource", () => {
     );
   });
 
+  it("has no source when a newer snapshot replaced the thread's", () => {
+    const { job, snapshot } = source();
+    const newer = {
+      ...snapshot,
+      domain: {
+        ...snapshot.domain,
+        pullRequests: [
+          { pr_number: 7, repo_id: "R_1", snapshot_id: "snapshot-2" },
+        ],
+      },
+    } as unknown as Snapshot;
+
+    expect(() => resolve({ job, snapshot: newer })).toThrow(
+      expect.objectContaining({
+        code: "DISTILLATION_SOURCE_UNAVAILABLE",
+        message: expect.stringContaining("no longer part of the current"),
+      }),
+    );
+  });
+
   it("says the context changed when the job was made from other text", () => {
     const { job, snapshot } = source();
 

@@ -26,6 +26,8 @@ import {
   type RepositoryResolution,
 } from "../src/experimental.js";
 
+type Comments = CanonicalProjectionSnapshot["domain"]["comments"];
+
 const REPOSITORY = "owner/repository";
 const REPOSITORY_ID = "R_repository";
 const SNAPSHOT_ID = "snap_01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -473,6 +475,38 @@ describe("CanonicalCliRepositoryService", () => {
       ).resolves.toMatchObject({ created_jobs: 1, unchanged: 0 });
     },
   );
+
+  it.each([
+    ["is missing", () => []],
+    [
+      "belongs to another thread",
+      (comments: Comments) =>
+        comments.map((comment) => ({ ...comment, thread_id: "thread-2" })),
+    ],
+    [
+      "is from another snapshot",
+      (comments: Comments) =>
+        comments.map((comment) => ({
+          ...comment,
+          snapshot_id: "snap_01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        })),
+    ],
+  ])("refuses a thread when its comment %s", async (_, change) => {
+    const { config, store } = await createIngestedThread();
+    readsChanged(store, ({ domain }) => ({
+      ...domain,
+      comments: change(domain.comments),
+    }));
+
+    await expect(
+      maintenance(store, config).redistill({ selector: "all" }),
+    ).rejects.toMatchObject({
+      code: "CLI_REDISTILL_SOURCE_INVALID",
+      message: expect.stringContaining(
+        "thread thread-1 has an incomplete canonical comment set",
+      ),
+    });
+  });
 
   it("refuses a thread whose comments no longer match its fingerprint", async () => {
     const { config, store } = await createIngestedThread();
