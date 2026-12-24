@@ -270,6 +270,53 @@ describe("CanonicalCliRepositoryService", () => {
     });
   });
 
+  it.each([
+    ["was leased", true],
+    ["was never leased", false],
+  ])(
+    "keeps the store readable when a restored text's superseded job %s",
+    async (_, leaseFirst) => {
+      const root = await createRoot();
+      const config = RepoKnowledgeConfigSchema.parse({
+        trust: { aiReviewers: { "greptile-apps[bot]": "greptile" } },
+      });
+      const ingest = (body: string, minute: number) =>
+        new GitHubIngestService({
+          outputSchemaDigest: OUTPUT_DIGEST,
+          promptDigest: PROMPT_DIGEST,
+          repositoryContext: {},
+          repositoryResolver: new FixedResolver(root),
+          snapshotClient: new OneSnapshotFetcher(botSnapshot(body, minute)),
+          trust: config.trust,
+        }).ingest({ pr_number: 7, repo: REPOSITORY });
+      const store = new CanonicalTransactionStore(root);
+      await ingest("First text", 1);
+      if (leaseFirst) {
+        await new DistillJobCoordinator(store).acquireLease({
+          repo_id: REPOSITORY_ID,
+        });
+      }
+      await ingest("Edited text", 2);
+      await ingest("First text", 3);
+      const before = (await store.readSnapshot()).domain.distillJobs;
+
+      const result = await maintenance(store, config).redistill({
+        selector: "all",
+      });
+
+      expect(result).toMatchObject({
+        created_jobs: 0,
+        reset_jobs: 0,
+        unchanged: 1,
+      });
+      expect(before.map((job) => job.skip_reason)).toEqual([
+        "superseded_context",
+        "superseded_context",
+      ]);
+      expect((await store.readSnapshot()).domain.distillJobs).toEqual(before);
+    },
+  );
+
   it("queues only threads missing a current-key job with --outdated and never resets", async () => {
     const root = await createRoot();
     const config = RepoKnowledgeConfigSchema.parse({
@@ -438,11 +485,14 @@ class OneSnapshotFetcher implements CompleteSnapshotFetcher {
   }
 }
 
-function botSnapshot(): CompleteGitHubPullRequestSnapshot {
+function botSnapshot(
+  body = "Use the canonical repository helper.",
+  minute = 1,
+): CompleteGitHubPullRequestSnapshot {
   const comment: GitHubReviewComment = {
     author: actor("Bot", "B_greptile", "greptile-apps[bot]"),
     authorAssociation: "NONE",
-    body: "Use the canonical repository helper.",
+    body,
     createdAt: "2026-08-06T00:00:00.000Z",
     diffHunk: "@@ -1 +1 @@",
     id: "comment-1",
@@ -462,11 +512,11 @@ function botSnapshot(): CompleteGitHubPullRequestSnapshot {
     reviewSummaries: [],
     snapshot: {
       complete: true,
-      observed_at: "2026-08-06T00:01:00.000Z",
+      observed_at: `2026-08-06T00:0${minute}:00.000Z`,
       pr_number: 7,
       repo_id: REPOSITORY_ID,
       review_summary_ids: [],
-      snapshot_id: SNAPSHOT_ID,
+      snapshot_id: `${SNAPSHOT_ID.slice(0, -1)}${minute}`,
       thread_ids: ["thread-1"],
     },
     threads: [

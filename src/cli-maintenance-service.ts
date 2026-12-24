@@ -588,6 +588,7 @@ function redistillJobChange(
   // M2 prompt/schema/trust digest already produced a job is up to date
   // and must never be re-queued by this selector.
   if (selector === "outdated" || !isTerminal(existing)) return { kind: "none" };
+  if (wasEndedByIngest(existing)) return { kind: "none" };
   return { job: existing, kind: "reset" };
 }
 
@@ -925,6 +926,18 @@ function hasDerivedMetadata(
 function isTerminal(job: DistillJob): boolean {
   return (
     job.state === "done" || job.state === "failed" || job.state === "skipped"
+  );
+}
+
+/**
+ * The event that ends a job this way names no lease generation, so replay
+ * orders it after every other one. A reset recorded behind it would be
+ * replayed before it and leave the store unreadable.
+ */
+function wasEndedByIngest(job: DistillJob): boolean {
+  return (
+    job.skip_reason === "superseded_context" ||
+    job.skip_reason === "source_removed"
   );
 }
 
