@@ -282,6 +282,36 @@ describe("conversation job creation", () => {
     expect(lib.deferred).toBe(1);
   });
 
+  it("keeps a cluster's job when the cluster is merged into another", async () => {
+    await register(APP);
+    await save([draft(), draft()]);
+    const { conversations, distill } = setup();
+    const [job] = (await distill()).jobs;
+    await save([draft({ text: "コミットメッセージは英語で短く書いて" })]);
+    expect(await distill()).toMatchObject({ clusters: 2, jobs: [] });
+
+    const other = (await conversations.readEpisodes()).find(
+      (record) => record.cluster_id !== job!.cluster_id,
+    )!;
+    await conversations.withJobPlanningLock((area) =>
+      area.appendEpisodes([
+        {
+          cluster_id: other.cluster_id,
+          job_id: `job_${"0".repeat(26)}`,
+          label_id: `lbl_${"0".repeat(32)}`,
+          merged_cluster_ids: [job!.cluster_id],
+          type: "cluster_merged",
+        },
+      ]),
+    );
+
+    // Its unfinished job stands for the merged cluster: no second one.
+    const after = await distill();
+    expect(after).toMatchObject({ clusters: 1, jobs: [] });
+    expect(Object.values(after.held)).toEqual([1]);
+    expect(await jobsIn(await repositoryRoot("R_app"))).toHaveLength(1);
+  });
+
   it("leaves out a repository repoPolicies refuses", async () => {
     await register(APP);
     await save([draft(), draft()]);

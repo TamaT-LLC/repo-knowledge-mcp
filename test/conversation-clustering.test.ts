@@ -4,6 +4,7 @@ import {
   assignEpisodes,
   characterTrigrams,
   clusterIdFor,
+  clusterResolver,
   clusteringCandidates,
   type EpisodeRecord,
   EpisodesFileRecordSchema,
@@ -357,6 +358,48 @@ describe("cluster assignment", () => {
     const backward = assignEpisodes(candidates(...[...records].reverse()), []);
     expect(backward.newEpisodes).toEqual(forward.newEpisodes);
     expect([...backward.clusters]).toEqual([...forward.clusters]);
+  });
+
+  it("counts a merged cluster's episodes, old and new, as the one it went into", () => {
+    const a = utterance({ session_id: "s1", text: ASK });
+    const b = utterance({ session_id: "s2", text: OTHER });
+    const stored = assignEpisodes(candidates(a, b), []).newEpisodes;
+    const clusterOf = (record: UtteranceRecord) =>
+      stored.find((entry) => entry.utterance_ids[0] === record.utterance_id)!
+        .cluster_id;
+    const merged = {
+      cluster_id: clusterOf(a),
+      job_id: `job_${"0".repeat(26)}`,
+      label_id: `lbl_${"0".repeat(32)}`,
+      merged_cluster_ids: [clusterOf(b)],
+      type: "cluster_merged" as const,
+    };
+    expect(EpisodesFileRecordSchema.parse(merged)).toEqual(merged);
+
+    // As similar to b as can be, so it joins b's episodes.
+    const c = utterance({ session_id: "s3", text: OTHER });
+    const { clusters, newEpisodes } = assignEpisodes(candidates(a, b, c), [
+      ...stored,
+      merged,
+    ]);
+    expect(newEpisodes).toHaveLength(1);
+    expect([...clusters]).toEqual([
+      [clusterOf(a), [a, b, c].map((record) => record.utterance_id).sort()],
+    ]);
+  });
+
+  it("follows a chain of merges, and ends in a damaged circle", () => {
+    const link = (from: string, to: string) => ({
+      cluster_id: to,
+      job_id: `job_${"0".repeat(26)}`,
+      label_id: `lbl_${"0".repeat(32)}`,
+      merged_cluster_ids: [from],
+      type: "cluster_merged" as const,
+    });
+    const chain = clusterResolver([link("c", "b"), link("b", "a")]);
+    expect(["a", "b", "c", "d"].map(chain)).toEqual(["a", "a", "a", "d"]);
+    const circle = clusterResolver([link("a", "b"), link("b", "a")]);
+    expect(["a", "b"]).toContain(circle("a"));
   });
 
   it("rejects an unknown episodes.jsonl record type", () => {

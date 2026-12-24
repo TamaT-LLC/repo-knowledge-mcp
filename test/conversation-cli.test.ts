@@ -148,6 +148,10 @@ describe("conversations argument parsing", () => {
       { limit: 20, plan: true, scope: "global" },
     ],
     [
+      ["distill-conversations", "--group-pending", "--store", "all"],
+      { groupPending: true, limit: 20, plan: false, scope: "all" },
+    ],
+    [
       ["distill-conversations", "--repo", "Acme/App", "--limit", "1"],
       { limit: 1, plan: false, repo: "Acme/App", scope: "repository" },
     ],
@@ -180,6 +184,14 @@ describe("conversations argument parsing", () => {
       /--repo selects a repository store/u,
     ],
     [["distill-conversations", "--repo", "noslash"], /owner\/name/u],
+    [
+      ["distill-conversations", "--group-pending", "--repo", "a/b"],
+      /every store/u,
+    ],
+    [
+      ["distill-conversations", "--group-pending", "--store", "global"],
+      /every store/u,
+    ],
     [["distill-conversations", "x"], /expects 0 positional/u],
   ])("rejects %j", (argv, message) => {
     expect(() => parse(argv)).toThrow(message);
@@ -436,6 +448,20 @@ describe("conversations command dispatch", () => {
     const pending = harness(["distill-conversations"], { conversations });
     expect(await pending.run()).toBe(1);
     expect(pending.stderr()).toMatch(/^CONVERSATION_PURGE_PENDING/u);
+  });
+
+  it.each([
+    ["stopped", 1],
+    ["completed", 0],
+    ["busy", 0],
+  ])("exits with the provider's run %s as %i", async (state, exitCode) => {
+    const conversations = fakeConversations();
+    const report = { provider: { state }, state: "completed" };
+    conversations.distill.mockResolvedValueOnce(report as never);
+    const current = harness(["distill-conversations"], { conversations });
+    expect(await current.run()).toBe(exitCode);
+    // The report is printed either way.
+    expect(JSON.parse(current.stdout())).toEqual(report);
   });
 
   it("reports an unavailable runtime and store errors by code", async () => {
