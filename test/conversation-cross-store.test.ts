@@ -272,6 +272,43 @@ describe("M4-AC-040: recording contradictions across stores", () => {
     ]);
   });
 
+  it("dates a rule without evidence by its last update", async () => {
+    // Added by hand a day after the newest utterance of the job.
+    const target = await harness.writeRule("R_app");
+    await harness.mergeRound({
+      decision: { relation: "contradicts", target_id: target },
+      drafts: GLOBAL_DRAFTS,
+      storeId: GLOBAL,
+    });
+    expect(await relations(GLOBAL)).toMatchObject([
+      { kind: "conflict", newer_side: "remote" },
+    ]);
+  });
+
+  it("sends no global rule for a repository job while allowGlobalStore is off", async () => {
+    await rm(root, { force: true, recursive: true });
+    harness = await createConversationDistillationHarness(root, {
+      hostAssisted: {
+        ...CONVERSATION_CONFIG.hostAssisted,
+        allowGlobalStore: false,
+      },
+    });
+    const own = await harness.writeRule("R_app");
+    await harness.writeRule(GLOBAL);
+    await harness.writeRule(GLOBAL, { status: "proposed" });
+    const { material, result } = await harness.mergeRound({
+      decision: { relation: "different" },
+      drafts: APP_DRAFTS,
+      storeId: "R_app",
+    });
+    expect(
+      material.possible_matches[0]!.possible_matches.map(
+        (match) => match.knowledge_id,
+      ),
+    ).toEqual([own]);
+    expect(result).not.toHaveProperty("cross_store_conflicts");
+  });
+
   it("takes no writer lock but the job store's, over extract and finalize", async () => {
     const target = await harness.writeRule("R_app");
     await harness.plan(GLOBAL_DRAFTS);

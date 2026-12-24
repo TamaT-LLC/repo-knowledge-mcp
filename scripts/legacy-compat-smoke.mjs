@@ -143,6 +143,8 @@ async function seed(home) {
     enabled: true,
     hostAssisted: {
       allowConversationContentTransmission: true,
+      // The cross-store rounds compare with a global rule.
+      allowGlobalStore: true,
       enabled: true,
     },
     schemaVersion: 1,

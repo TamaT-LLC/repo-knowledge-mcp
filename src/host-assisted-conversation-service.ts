@@ -269,6 +269,8 @@ interface ExtractCommit {
 interface JobInput {
   /** Members a policy allows now, before the character limit cuts them. */
   readonly allowed: ReadonlyMap<string, UtteranceRecord>;
+  /** `hostAssisted.allowGlobalStore`: rules of other stores may be sent. */
+  readonly allowRemoteRules: boolean;
   readonly input: ReturnType<typeof assembleConversationInput>;
   /** Members dropped because a policy now refuses them. */
   readonly refused: number;
@@ -337,7 +339,7 @@ export class HostAssistedConversationService {
           "Run repo-knowledge setup to review what is sent, or edit the file, then restart the server with --allow-conversation-distillation.",
           ...(missing.includes("hostAssisted.allowGlobalStore")
             ? [
-                "hostAssisted.allowGlobalStore also lets this host receive utterances of several projects and, as merge material, the text of rules in the other repositories' stores.",
+                "hostAssisted.allowGlobalStore also lets this host receive utterances of several projects and, as merge material, the text of rules in the other repositories' stores. Repository jobs then also receive the text of global rules.",
               ]
             : []),
         ],
@@ -898,7 +900,7 @@ export class HostAssistedConversationService {
     job: ConversationDistillJob,
     jobInput: JobInput,
   ): Promise<readonly RemoteKnowledgeView[]> {
-    if (candidates.length === 0) return [];
+    if (candidates.length === 0 || !jobInput.allowRemoteRules) return [];
     const stores = selectRemoteStores(
       job.store_id,
       jobInput.allowed.values(),
@@ -1353,6 +1355,7 @@ export class HostAssistedConversationService {
     }
     return {
       allowed: members,
+      allowRemoteRules: loaded.config.hostAssisted.allowGlobalStore,
       input,
       refused,
       refusedIds,
