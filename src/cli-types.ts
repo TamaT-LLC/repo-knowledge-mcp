@@ -11,6 +11,7 @@ import type {
   ConversationIngestRequest,
   ConversationIngestService,
 } from "./conversation-ingest-service.js";
+import type { ReviewDeprecationTarget } from "./conversation-review.js";
 import type { PurgeCriteria } from "./conversation-records.js";
 import type { RepoKnowledgeDoctorLike } from "./doctor-service.js";
 import type {
@@ -129,14 +130,23 @@ export interface CliAdminOperations {
   rejectReviewedRevision: AdminPlaneService["rejectReviewedRevision"];
 }
 
-export interface CliRepositoryOperations {
+/** What an interactive review session needs of a store. */
+export interface CliReviewOperations {
   readonly admin: CliAdminOperations;
+  /**
+   * Deprecates the repository rule of a conflict with a newer global rule;
+   * unavailable when omitted.
+   */
+  deprecateRule?(target: ReviewDeprecationTarget): Promise<void>;
+  /** Read-only unified queue consumed by the M3 batch review command. */
+  reviewInbox(request?: ReviewInboxRequest): Promise<ReviewInboxResult>;
+}
+
+export interface CliRepositoryOperations extends CliReviewOperations {
   distill(): Promise<CliDistillResult>;
   listKnowledge(
     request?: CliListKnowledgeRequest,
   ): Promise<CliListKnowledgeResult>;
-  /** Read-only unified queue consumed by the M3 batch review command. */
-  reviewInbox(request?: ReviewInboxRequest): Promise<ReviewInboxResult>;
   reconcileDerivedMetadata(): Promise<CliReconcileResult>;
   redistill(request: CliRedistillRequest): Promise<CliRedistillResult>;
   reindex(): Promise<CliReindexResult>;
@@ -161,6 +171,8 @@ export interface RunRepoKnowledgeCliOptions {
   /** `ingest-conversations`; unavailable when omitted. */
   readonly conversationIngest?: Pick<ConversationIngestService, "ingest">;
   readonly doctor: RepoKnowledgeDoctorLike;
+  /** Opens `review --global`; unavailable when omitted. */
+  readonly globalReview?: () => Promise<CliReviewOperations>;
   readonly io: RepoKnowledgeCliIo;
   readonly mutationServiceResolver: KnowledgeMutationServiceResolver;
   readonly operationsResolver: CliRepositoryOperationsResolver;
@@ -174,7 +186,9 @@ export interface RunRepoKnowledgeCliOptions {
 }
 
 export type ParsedCliCommand =
-  | { readonly kind: "reindex-global" | "always-return-list" }
+  | {
+      readonly kind: "reindex-global" | "review-global" | "always-return-list";
+    }
   | { readonly kind: "conversations-status" }
   | {
       readonly kind: "distill-conversations";

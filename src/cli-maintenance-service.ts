@@ -69,6 +69,7 @@ import type {
   CliRepositoryOperationsResolver,
 } from "./cli.js";
 import type { KnowledgeMutationServiceResolutionInput } from "./mcp-mutation-tools.js";
+import type { ConversationReviewRuntime } from "./conversation-review-runtime.js";
 import {
   ReviewInboxService,
   type ReviewInboxRequest,
@@ -92,6 +93,8 @@ export class CliMaintenanceError extends Error {
 
 export interface CanonicalCliRepositoryServiceOptions {
   readonly config: RepoKnowledgeConfig;
+  /** Conversation details of `review`; without it none are shown. */
+  readonly conversationReviews?: ConversationReviewRuntime;
   readonly nextEventId?: (timestamp: number) => string;
   readonly nextJobId?: (timestamp: number) => string;
   readonly nextKnowledgeId?: (timestamp: number) => string;
@@ -179,6 +182,11 @@ export class CanonicalCliRepositoryService
       repository: this.repository,
     });
     this.reviewInboxService = new ReviewInboxService({
+      ...(options.conversationReviews === undefined
+        ? {}
+        : {
+            conversations: options.conversationReviews.readerFor(this.repoId),
+          }),
       details: this.admin,
       repo: this.repo,
       repoId: this.repoId,

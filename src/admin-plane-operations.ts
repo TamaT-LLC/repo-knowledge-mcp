@@ -355,12 +355,11 @@ export function assertMutationBinding(
 
 export function assertStatusTransition(
   current: KnowledgeStatus,
-  target: "active" | "rejected",
+  target: "active" | "deprecated" | "rejected",
 ): void {
-  if (
-    (current !== "proposed" && current !== "stale") ||
-    (target !== "active" && target !== "rejected")
-  ) {
+  const allowed: readonly KnowledgeStatus[] =
+    target === "deprecated" ? ["active", "stale"] : ["proposed", "stale"];
+  if (!allowed.includes(current)) {
     throw new AdminPlaneError(
       "INVALID_ADMIN_STATE",
       `cannot transition knowledge from ${current} to ${target}`,

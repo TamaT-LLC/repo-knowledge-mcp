@@ -21,6 +21,7 @@ import {
   executeReviewSession,
 } from "./cli-review-session.js";
 import type {
+  CliReviewOperations,
   ParsedCliCommand,
   RepoKnowledgeCliIo,
   RunRepoKnowledgeCliOptions,
@@ -48,6 +49,7 @@ export type {
   CliRepositoryOperations,
   CliRepositoryOperationsResolver,
   CliRepositorySelection,
+  CliReviewOperations,
   ParsedCliCommand,
   RepoKnowledgeCliIo,
   RepoKnowledgeServeRequest,
@@ -95,6 +97,7 @@ Commands:
   add --active <fields>         Add active manual knowledge (TTY only)
   add --global <fields>         Add an active personal rule (TTY only)
   reindex --global              Rebuild the personal rule index
+  review --global               Review pending personal rules in one session
   always-return add|remove <id> Change a personal rule's always-return setting
   always-return list            Show settings, origin, date and rule status
   serve --allow-always-return-changes
@@ -277,13 +280,19 @@ async function executeCliCommand(
       return;
     }
 
-    case "review": {
+    case "review":
+    case "review-global": {
       assertReviewTerminal(options.io);
+      const open: (() => Promise<CliReviewOperations>) | undefined =
+        command.kind === "review"
+          ? () => options.operationsResolver.resolve(command.selection)
+          : options.globalReview;
+      if (open === undefined) throw new Error("Global store unavailable");
       const service = await runCliActivity(
         options.io,
         "review.open",
         "Opening the review inbox",
-        () => options.operationsResolver.resolve(command.selection),
+        open,
       );
       return executeReviewSession(service, options.io);
     }

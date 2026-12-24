@@ -13,6 +13,16 @@ import {
   sortAndDedupeStrings,
 } from "./canonical.js";
 import {
+  hasProposedConversationKnowledge,
+  heldKnowledgeIds,
+} from "./conversation-knowledge-summary.js";
+import {
+  type ConversationReview,
+  type ConversationReviewPage,
+  type ConversationReviewReader,
+  ConversationReviewSchema,
+} from "./conversation-review.js";
+import {
   EvidenceActorSchema,
   EvidenceIdSchema,
   EvidenceStatusSchema,
@@ -32,6 +42,7 @@ import {
   type Severity,
 } from "./domain-schemas.js";
 import type { ProjectedKnowledge } from "./domain-projection.js";
+import { GLOBAL_STORE_ID } from "./global-always-return.js";
 import type { KnowledgeDocument } from "./knowledge-document.js";
 import type {
   CanonicalKnowledgeReadView,
@@ -68,6 +79,8 @@ const ReviewInboxPossibleMatchSchema = z.strictObject({
 
 const ReviewInboxItemBaseShape = {
   category: KnowledgeCategorySchema,
+  /** Present only when conversations have to do with the item. */
+  conversation: ConversationReviewSchema.optional(),
   created_at: IsoDateTimeSchema,
   detail: z.string(),
   etag: NonEmptyStringSchema,
@@ -117,11 +130,17 @@ export const ReviewInboxRequestSchema = compileWhenHot(
   }),
 );
 
+/** The global store is reviewed under its store ID. */
+const ReviewStoreNameSchema = z.union([
+  z.literal(GLOBAL_STORE_ID),
+  RepositoryNameSchema,
+]);
+
 // Not compileWhenHot: compiling measured no faster.
 export const ReviewInboxResultSchema = z.strictObject({
   items: z.array(ReviewInboxItemSchema),
   next_cursor: z.string().nullable(),
-  repo: RepositoryNameSchema,
+  repo: ReviewStoreNameSchema,
   total_count: z.number().int().nonnegative(),
 });
 
@@ -176,6 +195,8 @@ export interface ReviewInboxDetailReader {
 }
 
 export interface ReviewInboxServiceOptions {
+  /** Without it, held rules are listed and conversations are not shown. */
+  readonly conversations?: ConversationReviewReader;
   readonly details: ReviewInboxDetailReader;
   readonly maxProjectionRetries?: number;
   readonly repo: string;
@@ -217,13 +238,15 @@ export class ReviewInboxService {
   readonly repo: string;
   readonly repoId: string;
 
+  private readonly conversations: ConversationReviewReader | undefined;
   private readonly details: ReviewInboxDetailReader;
   private readonly maxProjectionRetries: number;
   private readonly repository: ReviewInboxRepository;
 
   constructor(options: ReviewInboxServiceOptions) {
-    this.repo = RepositoryNameSchema.parse(options.repo);
+    this.repo = ReviewStoreNameSchema.parse(options.repo);
     this.repoId = RepositoryIdSchema.parse(options.repoId);
+    this.conversations = options.conversations;
     this.details = options.details;
     this.repository = options.repository;
     this.maxProjectionRetries = parseProjectionRetries(
@@ -242,9 +265,11 @@ export class ReviewInboxService {
     for (let attempt = 0; attempt <= this.maxProjectionRetries; attempt += 1) {
       const initial = (await this.repository.readKnowledgeView()).snapshot;
       assertCursorGeneration(cursor, initial.canonicalDigest);
+      const held = await this.readHeld(initial);
       try {
         const result = await this.readPage(
           initial,
+          held,
           parsed,
           filterSha256,
           cursor,
@@ -273,15 +298,35 @@ export class ReviewInboxService {
     );
   }
 
+  /** Outside the retry loop's error handling: a settings error is its own. */
+  private async readHeld(
+    snapshot: CanonicalProjectionSnapshot,
+  ): Promise<ReadonlySet<string>> {
+    if (
+      this.conversations === undefined ||
+      !hasProposedConversationKnowledge(snapshot)
+    ) {
+      return new Set();
+    }
+    return heldKnowledgeIds(
+      snapshot,
+      this.repoId,
+      await this.conversations.thresholds(),
+    );
+  }
+
   private async readPage(
     snapshot: CanonicalProjectionSnapshot,
+    held: ReadonlySet<string>,
     request: ParsedReviewInboxRequest,
     filterSha256: string,
     cursor: ReviewInboxCursor | null,
   ): Promise<ReviewInboxResult> {
-    const filtered = collectInboxDescriptors(snapshot, this.repoId).filter(
-      (descriptor) => matchesRequest(descriptor, request),
-    );
+    const filtered = collectInboxDescriptors(
+      snapshot,
+      this.repoId,
+      held,
+    ).filter((descriptor) => matchesRequest(descriptor, request));
     const afterCursor =
       cursor === null
         ? filtered
@@ -291,8 +336,9 @@ export class ReviewInboxService {
     const limit = request.limit ?? DEFAULT_REVIEW_INBOX_LIMIT;
     const page = afterCursor.slice(0, limit);
     const items: ReviewInboxItem[] = [];
+    const conversations = this.conversations?.open(snapshot);
     for (const descriptor of page) {
-      items.push(await this.hydrate(descriptor));
+      items.push(await this.hydrate(descriptor, conversations));
     }
     const nextCursor =
       afterCursor.length > limit
@@ -311,7 +357,17 @@ export class ReviewInboxService {
     });
   }
 
-  private async hydrate(descriptor: InboxDescriptor): Promise<ReviewInboxItem> {
+  private async hydrate(
+    descriptor: InboxDescriptor,
+    conversations: ConversationReviewPage | undefined,
+  ): Promise<ReviewInboxItem> {
+    const conversation = await conversations?.describe({
+      knowledge: descriptor.knowledge,
+      proposalId:
+        descriptor.kind === "knowledge"
+          ? null
+          : descriptor.proposal.proposal_id,
+    });
     if (descriptor.kind === "knowledge") {
       const review = await this.details.getKnowledgeReview(
         descriptor.knowledge.id,
@@ -323,6 +379,7 @@ export class ReviewInboxService {
           descriptor.evidence,
           descriptor.createdAt,
           descriptor.updatedAt,
+          conversation,
         ),
         item_id: descriptor.itemId,
         kind: "knowledge",
@@ -345,6 +402,7 @@ export class ReviewInboxService {
         descriptor.evidence,
         descriptor.createdAt,
         descriptor.updatedAt,
+        conversation,
       ),
       category: patch.category ?? review.knowledge.category,
       detail: patch.detail ?? review.knowledge.detail,
@@ -365,6 +423,7 @@ export class ReviewInboxService {
 function collectInboxDescriptors(
   snapshot: CanonicalProjectionSnapshot,
   repoId: string,
+  held: ReadonlySet<string>,
 ): InboxDescriptor[] {
   const knowledgeById = new Map(
     snapshot.domain.knowledge
@@ -388,7 +447,7 @@ function collectInboxDescriptors(
   const descriptors: InboxDescriptor[] = [];
 
   for (const knowledge of knowledgeById.values()) {
-    if (!isInboxKnowledge(knowledge)) continue;
+    if (!isInboxKnowledge(knowledge) || held.has(knowledge.id)) continue;
     assertDocumentBinding(documentById, knowledge);
     const evidence = evidenceByKnowledge.get(knowledge.id) ?? [];
     descriptors.push({
@@ -499,6 +558,7 @@ function reviewItemBase(
   evidence: readonly KnowledgeEvidence[],
   createdAt: string,
   updatedAt: string,
+  conversation: ConversationReview | undefined,
 ) {
   const selectedIds = new Set(evidence.map((item) => item.evidence_id));
   const selectedEvidence = review.evidence.filter((item) =>
@@ -512,6 +572,7 @@ function reviewItemBase(
   }
   return {
     category: review.category,
+    ...(conversation === undefined ? {} : { conversation }),
     created_at: createdAt,
     detail: review.detail,
     etag: review.etag,

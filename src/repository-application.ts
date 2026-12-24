@@ -8,6 +8,7 @@ import {
   type CliRepositoryOperationsFactoryContext,
 } from "./cli-maintenance-service.js";
 import type { CliRepositoryOperations } from "./cli.js";
+import type { ConversationReviewRuntime } from "./conversation-review-runtime.js";
 import {
   DISTILLATION_OUTPUT_SCHEMA_DIGEST,
   DISTILLATION_OUTPUT_SCHEMA_VERSION,
@@ -64,6 +65,8 @@ export interface RepositoryApplicationOperations
 export interface RepositoryApplicationFactoryOptions {
   readonly adapter?: LlmProviderAdapter;
   readonly config: RepoKnowledgeConfig;
+  /** Conversation details of `review` and `stats`; without it none are shown. */
+  readonly conversationReviews?: ConversationReviewRuntime;
   readonly enumerator?: SyncPullRequestEnumerator;
   readonly environment?: Readonly<Record<string, string | undefined>>;
   readonly ghRunner?: GhRunnerLike;
@@ -98,6 +101,7 @@ export class DefaultRepositoryApplicationFactory
   private readonly adapter: LlmProviderAdapter;
   private readonly applications = new Map<string, CachedApplication>();
   private readonly config: RepoKnowledgeConfig;
+  private readonly conversationReviews: ConversationReviewRuntime | undefined;
   private readonly enumerator: SyncPullRequestEnumerator;
   private readonly jevClient: JevClient | undefined;
   private readonly prompt: DistillationPromptTemplate;
@@ -107,6 +111,7 @@ export class DefaultRepositoryApplicationFactory
 
   constructor(options: RepositoryApplicationFactoryOptions) {
     this.config = RepoKnowledgeConfigSchema.parse(options.config);
+    this.conversationReviews = options.conversationReviews;
     this.prompt = options.prompt;
     this.repositoryContext = JSON.parse(
       canonicalizeJson(options.repositoryContext ?? {}),
@@ -284,7 +289,11 @@ export class DefaultRepositoryApplicationFactory
     // CLI stats reads through the same canonical projection and checkpoint
     // inputs as the MCP stats tool, so both surfaces return the identical
     // versioned aggregation for one canonical state.
+    const conversationReviews = this.conversationReviews;
     const statsReads = new StatsReadService({
+      ...(conversationReviews === undefined
+        ? {}
+        : { conversationThresholds: () => conversationReviews.thresholds() }),
       repo: repository.currentName,
       repoId: repository.repoId,
       repository: repositoryStore,
@@ -293,6 +302,7 @@ export class DefaultRepositoryApplicationFactory
     });
     const cli = new CanonicalCliRepositoryService({
       config: this.config,
+      ...(conversationReviews === undefined ? {} : { conversationReviews }),
       outputSchemaDigest: DISTILLATION_OUTPUT_SCHEMA_DIGEST,
       promptDigest: this.prompt.promptDigest,
       promptVersion: this.prompt.promptVersion,
@@ -302,13 +312,21 @@ export class DefaultRepositoryApplicationFactory
       repository: repositoryStore,
       repositoryContext: this.repositoryContext,
     });
-    return combineOperations(cli, statsReads, {
-      ingestPullRequest: (request) => ingest.ingestPullRequest(request),
-      prepareDistillation: (request) => host.prepare(request),
-      submitExtract: (request) => submit.submitExtract(request),
-      submitFinalize: (request) => submit.submitFinalize(request),
-      syncRepo: (request) => sync.sync(request),
-    });
+    return {
+      ...combineOperations(cli, statsReads, {
+        ingestPullRequest: (request) => ingest.ingestPullRequest(request),
+        prepareDistillation: (request) => host.prepare(request),
+        submitExtract: (request) => submit.submitExtract(request),
+        submitFinalize: (request) => submit.submitFinalize(request),
+        syncRepo: (request) => sync.sync(request),
+      }),
+      ...(conversationReviews === undefined
+        ? {}
+        : {
+            deprecateRule: (target) =>
+              conversationReviews.deprecateRule(target),
+          }),
+    };
   }
 }
 
