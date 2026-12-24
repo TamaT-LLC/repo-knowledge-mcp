@@ -93,7 +93,10 @@ export interface PlanContext {
   readonly isExcluded: (repoId: string) => boolean;
   /** True when the `repo_id` is in the registry and has a store. */
   readonly isRegistered: (repoId: string) => boolean;
-  /** Every conversation job in every store. */
+  /**
+   * Every conversation job in every store, each under the cluster its own
+   * was merged into.
+   */
   readonly jobs: readonly ConversationDistillJob[];
   readonly key: ConversationKey;
 }
@@ -127,13 +130,16 @@ function cachedPrefixHmac(key: ConversationKey, prefix: string): string {
   return value;
 }
 
+/** What decides whether an utterance may be sent, apart from any job. */
+export type ExclusionContext = Pick<
+  PlanContext,
+  "config" | "isDenied" | "isExcluded" | "isRegistered" | "key"
+>;
+
 /** Why an utterance may not go into a job yet, or `null` when it may. */
-function exclusionReason(
+export function exclusionReason(
   record: UtteranceRecord,
-  context: Pick<
-    PlanContext,
-    "config" | "isDenied" | "isExcluded" | "isRegistered" | "key"
-  >,
+  context: ExclusionContext,
 ): ExclusionReason | null {
   const { project } = record;
   if (project.kind === "unresolved") return "unresolved";

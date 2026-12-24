@@ -2170,7 +2170,9 @@ describe("episodes", () => {
       area.appendEpisodes([episode("1"), episode("2")]),
     );
     expect(
-      (await store().readEpisodes()).map((record) => record.episode_id),
+      (await store().readEpisodes()).map(
+        (record) => record.type === "episode" && record.episode_id,
+      ),
     ).toEqual([0, 1, 2].map((digit) => `ep_${String(digit).repeat(32)}`));
     expect((await stat(path)).mode & 0o777).toBe(0o600);
   });
