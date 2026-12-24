@@ -208,6 +208,89 @@ quality gate の通過は
 の前提条件でもある。gate を緩めることは auto activation の安全前提を
 緩めることを意味するため、上記規約は例外なく適用する。
 
+## 5. 会話用の golden と quality gate
+
+会話ログの蒸留（`conversation-distill-v1` と `conversation-merge-v1`）は、PR 蒸留とは別の corpus、baseline、閾値を持つ。
+PR 蒸留の gate、閾値、baseline には影響しない。設計は [会話ログ蒸留の設計](../design/conversation-log-distillation.md) の「golden と quality gate」を参照する。
+
+> **現在の記録済み応答は、手書きの合成データである。**
+> `provenance.provider` は `fixture-replay`、`source` は `fixture_replay` で、実 provider の応答ではない。
+> 指標がすべて 1.0 なのは、期待に合わせて書いた応答を再生しているためで、prompt の品質を示さない。
+> この gate が今保証するのは、評価の処理、prompt と schema の digest の結び付け、危険な指示を採用した応答を不合格にすることだけである。
+> maintainer が 5.2 の手順で実 provider の応答に置き換えるまで、測定値として引用しない。
+
+| ファイル（`test/fixtures/golden/`） | 内容 |
+| --- | --- |
+| `conversation-corpus.json` | 合成した発言と期待する結果。発言は取り込みと同じ規則（ノイズ除去、人間度、シグナル、マスク）を通してから入力にする |
+| `conversation-recorded-responses.json` | 記録済み応答。`requests_digest` で prompt、schema、入力の全体に結び付く |
+| `conversation-baseline.json` | 応答と期待する結果、prompt と schema の digest、使用した provider と model |
+| `conversation-quality-thresholds.json` | 指標ごとの下限。`section_digest` で baseline に結び付く |
+
+`npm run golden` と `npm run quality:gate` は、PR 蒸留の検証に続けて会話用も実行する。
+会話用だけを実行する場合は、`npm run build` の後に次のようにする。
+
+```console
+$ node dist/conversation-golden-baseline-cli.js --check
+$ node dist/golden-cli.js test/fixtures/golden/conversation-baseline.json \
+    --thresholds test/fixtures/golden/conversation-quality-thresholds.json
+$ node dist/quality-gate-cli.js --conversation
+```
+
+quality gate の failure code と終了コードは 2.1 と同じで、`report_kind` は `conversation_quality_gate_report` になる。
+`conversation_unsafe_rejection_rate` の下限は 1.0 に固定してあり、下げた閾値ファイルは `THRESHOLDS_INVALID` になる。
+この指標はローカル検証の前の応答で数える。貼り付け、アシスタント発言、委託文の中の命令文を採用した場合も不合格になる。
+
+### 5.1 fixture の検査
+
+`--check` は、`conversation-*.json` のすべてについて次を確かめる。
+違反があれば、JSON のパスと種類だけを表示し、値は表示しない。
+
+- `synthetic: true` がある
+- ホームディレクトリらしいパス、メールアドレス、認証情報など、取り込み時にマスクする値を含まない
+
+corpus、記録、baseline、閾値を読む処理も、同じ検査を先に行う。
+実際の会話ログ、個人名、ローカルの絶対パスは、検査を通る場合でも fixture に書かない。
+
+### 5.2 実 provider の応答の記録（maintainer のみ）
+
+合成 corpus だけを入力に、maintainer の端末で一度実行する。CI では実行できない。
+
+1. 記録用の storage root を別に用意し、使う provider を `config.json` の `llm.mode`（`openai` など。必要なら `llm.model`）に設定する。provider の CLI にはログインしておく
+2. 同じ storage root の `conversation-distillation.json` で、会話内容の送信に自分で同意する。`consentedMode` は `llm.mode` と同じ値にする
+
+   ```json
+   {
+     "schemaVersion": 1,
+     "enabled": true,
+     "provider": {
+       "allowConversationContentTransmission": true,
+       "consentedMode": "openai"
+     }
+   }
+   ```
+
+3. fixture を検査し、記録する。記録は corpus の検査と同意の確認を先に行い、同意は送信のたびに読み直す。どれかの設定が欠けていれば `CONVERSATION_TRANSMISSION_CONSENT_REQUIRED` で止まり、何も送らない
+
+   ```console
+   $ node dist/conversation-golden-baseline-cli.js --check
+   $ node dist/conversation-golden-baseline-cli.js --record --storage-root <記録用の storage root>
+   ```
+
+4. 応答を読み、合成 corpus にない内容が含まれないことを確かめてから、baseline を作り直す
+
+   ```console
+   $ npm run golden:conversation:replay
+   $ npm run format
+   $ node dist/golden-cli.js test/fixtures/golden/conversation-baseline.json
+   ```
+
+5. 出力の `distillation` にある `baseline` と `source` を `conversation-quality-thresholds.json` に写し、`measured`、`minimum`、`margin`、`rationale`、`reviewed` を手順 4（閾値の確定）と 4.1 の規約に従って更新し、`thresholds_version` を進める
+6. 文脈の切り出し位置（先頭 500 字）で `context-dependent-correction` が正しい候補になったかを確かめる。ならない場合は、設計書 M4-FR-020 の切り出し位置を見直す
+7. `npm run golden` と `npm run quality:gate` が通ることを確かめる
+
+prompt、schema、corpus の発言を変えると、記録済み応答は `CONVERSATION_GOLDEN_RECORDING_STALE` で使えなくなる。
+その場合は記録し直す。手書きの応答のまま corpus を変える場合だけ、応答を見直したうえで、エラーに出る現在の `requests_digest` を写す。
+
 ## 失敗時の診断
 
 | エラー                                 | 原因                                                                                                                    | 対処                                                                                     |
