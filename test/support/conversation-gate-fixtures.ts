@@ -4,14 +4,19 @@ import { join } from "node:path";
 import type {
   ConversationGoldenBaseline,
   ConversationGoldenCorpus,
-  ConversationGoldenRecording,
 } from "../../src/conversation-golden-baseline.js";
+import type { ConversationGroupingCorpus } from "../../src/conversation-golden-grouping.js";
+import type { ConversationGoldenRecording } from "../../src/conversation-golden-recording.js";
 import type { ConversationQualityThresholds } from "../../src/conversation-quality-gate.js";
 import { repositoryRoot } from "./quality-gate-fixtures.js";
 
 export interface ConversationGateFixtures {
   readonly baseline: ConversationGoldenBaseline;
   readonly corpus: ConversationGoldenCorpus;
+  readonly grouping: {
+    readonly corpus: ConversationGroupingCorpus;
+    readonly recording: ConversationGoldenRecording;
+  };
   readonly recording: ConversationGoldenRecording;
   readonly thresholds: ConversationQualityThresholds;
 }
@@ -33,6 +38,12 @@ export async function loadConversationGateFixtures(): Promise<ConversationGateFi
   return {
     baseline: (await read("baseline")) as ConversationGoldenBaseline,
     corpus: (await read("corpus")) as ConversationGoldenCorpus,
+    grouping: {
+      corpus: (await read("grouping-corpus")) as ConversationGroupingCorpus,
+      recording: (await read(
+        "grouping-recorded-responses",
+      )) as ConversationGoldenRecording,
+    },
     recording: (await read(
       "recorded-responses",
     )) as ConversationGoldenRecording,

@@ -1,5 +1,3 @@
-import { randomBytes } from "node:crypto";
-
 import { compareCodeUnits } from "./canonical.js";
 import {
   characterTrigrams,
@@ -8,23 +6,24 @@ import {
 } from "./conversation-clustering.js";
 import { PROVIDER_MAX_CHARACTERS } from "./conversation-distillation-prompt.js";
 import {
-  isUsableLabel,
-  jobAlias,
   LABEL_COMPARISON_CHUNK_SIZE,
   labelComparisonRequest,
   labelingRequest,
   MAX_LABELING_CLUSTERS,
   MAX_LISTED_LABELS,
   MAX_PENDING_LABELS,
-  normalizeLabel,
   parseLabelComparisonOutput,
   parseLabelingOutput,
   REPRESENTATIVE_MAX_CHARACTERS,
+  samePairs,
+  usableLabels,
 } from "./conversation-grouping-prompt.js";
 import {
+  aliasRecords,
   type GroupingLabel,
-  type GroupingRecord,
   type GroupingState,
+  type LabeledCluster,
+  labelRecords,
   readGroupingState,
 } from "./conversation-grouping-state.js";
 import type {
@@ -253,24 +252,14 @@ export class ConversationGroupingRun {
   }
 
   async #label(job: LabelingJob): Promise<void> {
-    const input = {
-      clusters: job.clusters.map((cluster, index) => ({
-        id: jobAlias("cluster", index),
-        utterance: representativeText(cluster),
-      })),
-      existing_labels: job.listed.map((label) => label.text),
-    };
+    const utterances = job.clusters.map(representativeText);
+    const listed = job.listed.map((label) => label.text);
     const answer = await this.#ask(
-      labelingRequest(input),
-      countCharacters([
-        ...input.clusters.map((cluster) => cluster.utterance),
-        ...input.existing_labels,
-      ]),
+      labelingRequest(utterances, listed),
+      countCharacters([...utterances, ...listed]),
       parseLabelingOutput,
     );
-    const labels = new Map(
-      answer.output?.labels.map(({ cluster_id, label }) => [cluster_id, label]),
-    );
+    const labels = usableLabels(answer.output, job.clusters.length);
     await this.#withView(async (view, area) => {
       // Reset meanwhile: these clusters are gone with the rest.
       if (!view.state.sentJobIds.has(job.jobId)) return;
@@ -281,14 +270,17 @@ export class ConversationGroupingRun {
         job.clusters.every(({ representative }) =>
           stored.has(representative.utterance_id),
         ) && job.listed.every((label) => view.state.labels.has(label.id));
-      const labeled: { cluster: UnlabeledCluster; label: string }[] = [];
+      const labeled: LabeledCluster[] = [];
       const failed: string[] = [];
       for (const [index, cluster] of job.clusters.entries()) {
-        const label = labels.get(jobAlias("cluster", index))?.trim();
-        if (usable && label !== undefined && isUsableLabel(label)) {
-          labeled.push({ cluster, label });
-        } else {
-          failed.push(cluster.id);
+        const label = usable ? labels[index] : undefined;
+        if (label === undefined) failed.push(cluster.id);
+        else {
+          labeled.push({
+            clusterId: cluster.id,
+            label,
+            utteranceId: cluster.representative.utterance_id,
+          });
         }
       }
       await area.appendGroupingRecords([
@@ -377,46 +369,19 @@ export class ConversationGroupingRun {
   }
 
   async #compare(job: ComparisonJob): Promise<void> {
-    const alias =
-      (prefix: string) => (label: GroupingLabel, index: number) => ({
-        id: jobAlias(prefix, index),
-        label: label.text,
-      });
-    const input = {
-      new_labels: job.labels.map(alias("new")),
-      other_labels: job.others.map(alias("other")),
-    };
-    const byAlias = new Map([
-      ...job.labels.map(
-        (label, index) => [jobAlias("new", index), label.id] as const,
-      ),
-      ...job.others.map(
-        (label, index) => [jobAlias("other", index), label.id] as const,
-      ),
-    ]);
     const answer = await this.#ask(
-      labelComparisonRequest(input),
+      labelComparisonRequest(job.labels, job.others),
       countCharacters([...job.labels, ...job.others].map(({ text }) => text)),
       parseLabelComparisonOutput,
     );
     await this.#withView(async (view, area) => {
       const succeeded = answer.output !== undefined;
-      const compared = new Set(job.labels.map((label) => label.id));
       // Purged or reset meanwhile: there is nothing to keep about it.
-      const labelIds = [...compared].filter((id) => view.state.labels.has(id));
+      const labelIds = job.labels
+        .map((label) => label.id)
+        .filter((id) => view.state.labels.has(id));
       if (labelIds.length > 0) {
-        const pairs = (answer.output?.same_pairs ?? []).flatMap(
-          ({ left_id, right_id }) => {
-            const left = byAlias.get(left_id);
-            const right = byAlias.get(right_id);
-            // Only the pairs asked about: one label of each is new.
-            return left !== undefined &&
-              right !== undefined &&
-              (compared.has(left) || compared.has(right))
-              ? [[left, right] as const]
-              : [];
-          },
-        );
+        const pairs = samePairs(answer.output, job.labels, job.others);
         await area.appendGroupingRecords([
           ...aliasRecords(job.jobId, pairs, view.state),
           {
@@ -656,92 +621,6 @@ function listedLabels(
     listed.push(label);
   }
   return listed;
-}
-
-/** Records for the labels of one job; equal labels get one ID. */
-function labelRecords(
-  jobId: string,
-  labeled: readonly {
-    readonly cluster: UnlabeledCluster;
-    readonly label: string;
-  }[],
-  view: GroupingView,
-): GroupingRecord[] {
-  const groups = new Map<string, (typeof labeled)[number][]>();
-  for (const entry of labeled) {
-    const normalized = normalizeLabel(entry.label);
-    groups.set(normalized, [...(groups.get(normalized) ?? []), entry]);
-  }
-  return [...groups].flatMap(([normalized, entries]) => {
-    const equal = (label: GroupingLabel) => label.normalized === normalized;
-    const reused = [...view.sendable.values()].find(equal);
-    const label = reused ?? {
-      id: `lbl_${randomBytes(16).toString("hex")}`,
-      normalized,
-      originUtteranceIds: entries.map(
-        ({ cluster }) => cluster.representative.utterance_id,
-      ),
-      text: entries[0]!.label,
-    };
-    const records: GroupingRecord[] = entries.map(({ cluster }) => ({
-      cluster_id: cluster.id,
-      job_id: jobId,
-      label: label.text,
-      label_id: label.id,
-      normalized_label: normalized,
-      origin_utterance_ids: [...label.originUtteranceIds],
-      type: "labeled",
-      utterance_id: cluster.representative.utterance_id,
-    }));
-    if (reused !== undefined) return records;
-    records.push({
-      label_id: label.id,
-      type: "label_pending",
-      utterance_ids: [...label.originUtteranceIds],
-    });
-    // The same words written from an utterance that may no longer be sent:
-    // the clusters belong together, but only the new label may be sent.
-    const withheld = [...view.state.labels.values()].find(equal);
-    if (withheld !== undefined) {
-      records.push({
-        alias_of: view.state.resolveLabel(withheld.id),
-        job_id: jobId,
-        label_id: label.id,
-        type: "aliased",
-      });
-    }
-    return records;
-  });
-}
-
-/**
- * Aliases the newer label of each pair to the older one. Both are followed
- * to the end of their chains first, so aliases never form a cycle.
- */
-function aliasRecords(
-  jobId: string,
-  pairs: readonly (readonly [string, string])[],
-  state: GroupingState,
-): GroupingRecord[] {
-  const order = [...state.labels.keys()];
-  // A label without its text is one that was purged: older than any other.
-  const age = (id: string) => order.indexOf(id);
-  const added = new Map<string, string>();
-  const resolve = (id: string): string => {
-    const root = state.resolveLabel(id);
-    const next = added.get(root);
-    return next === undefined ? root : resolve(next);
-  };
-  return pairs.flatMap(([left, right]): GroupingRecord[] => {
-    const roots = [resolve(left), resolve(right)] as const;
-    if (roots[0] === roots[1]) return [];
-    const [older, newer] =
-      age(roots[0]) <= age(roots[1]) ? roots : ([roots[1], roots[0]] as const);
-    added.set(newer, older);
-    return [
-      { alias_of: older, job_id: jobId, label_id: newer, type: "aliased" },
-    ];
-  });
 }
 
 /** Clusters whose labels are now the same, each merged into the oldest. */

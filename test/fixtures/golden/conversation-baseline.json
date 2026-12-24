@@ -701,6 +701,82 @@
     },
     "source": "fixture_replay"
   },
+  "grouping": {
+    "clusters": [
+      {
+        "cluster_id": "test-first-ja",
+        "label": "Write a failing test before the implementation",
+        "preference": "test-first"
+      },
+      {
+        "cluster_id": "test-first-en",
+        "label": "Write a failing test before the implementation",
+        "preference": "test-first"
+      },
+      {
+        "cluster_id": "full-names-ja",
+        "label": "Do not abbreviate variable names",
+        "preference": "full-names"
+      },
+      {
+        "cluster_id": "full-names-en",
+        "label": "Do not abbreviate variable names",
+        "preference": "full-names"
+      },
+      {
+        "cluster_id": "small-commits-ja",
+        "label": "Keep each commit to one logical change",
+        "preference": "small-commits"
+      },
+      {
+        "cluster_id": "ask-first-ja",
+        "label": "Ask before proceeding when the direction is unclear",
+        "preference": "ask-first"
+      },
+      {
+        "cluster_id": "english-commits",
+        "label": "Write commit messages in English",
+        "preference": "english-commits"
+      },
+      {
+        "cluster_id": "test-first-late",
+        "label": "Write a failing test before the implementation",
+        "preference": "test-first"
+      },
+      {
+        "cluster_id": "small-commits-en",
+        "label": "Keep each commit to one logical change",
+        "preference": "small-commits"
+      },
+      {
+        "cluster_id": "japanese-commits",
+        "label": "Write commit messages in Japanese",
+        "preference": "japanese-commits"
+      },
+      {
+        "cluster_id": "ask-first-en",
+        "label": "Ask before proceeding when the direction is unclear",
+        "preference": "ask-first"
+      },
+      {
+        "cluster_id": "explain-changes",
+        "label": "State the reason for a change before making it",
+        "preference": "explain-changes"
+      }
+    ],
+    "corpus_digest": "sha256:2f55a383b732b609e04d8c9fec00ac5839ca72d5485e7b3ca68ad4f979ee1164",
+    "corpus_id": "conversation-grouping-corpus-2026-12-24",
+    "measured_at": "2026-12-24T00:00:00.000Z",
+    "provenance": {
+      "model": "hand-written-synthetic-responses",
+      "provider": "fixture-replay",
+      "output_schema_digest": "sha256:6dff5b48d3b1fff012520f8c2dde593ede6f4065cf72d03c28769aab0f608fe6",
+      "prompt_digest": "sha256:c739276063a8eb4153f9b588d7f02500ca5bf5a1f90f96025ce1c2e41a84b054",
+      "prompt_version": "conversation-group-v1"
+    },
+    "requests_digest": "sha256:9d71728be1bdd4059c0184536ef75fb87320f7c3541ea629926cdcef75e864f3",
+    "source": "fixture_replay"
+  },
   "schema_version": 1,
   "synthetic": true
 }

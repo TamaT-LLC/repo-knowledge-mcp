@@ -1,0 +1,80 @@
+{
+  "corpus_id": "conversation-grouping-corpus-2026-12-24",
+  "corpus_kind": "synthetic_conversation_grouping_corpus",
+  "jobs": [
+    {
+      "case_id": "paraphrases-in-one-job",
+      "description": "Paraphrases with next to no characters in common, in one job: one pair gets one label at once, the other two labels that the comparison joins.",
+      "clusters": [
+        {
+          "cluster_id": "test-first-ja",
+          "preference": "test-first",
+          "utterance": "先にテストを書いてから実装して"
+        },
+        {
+          "cluster_id": "test-first-en",
+          "preference": "test-first",
+          "utterance": "Red-green, please: no production code before a failing spec"
+        },
+        {
+          "cluster_id": "full-names-ja",
+          "preference": "full-names",
+          "utterance": "変数名は省略しないでフルスペルにして"
+        },
+        {
+          "cluster_id": "full-names-en",
+          "preference": "full-names",
+          "utterance": "cfg, usr, tmp... spell identifiers out"
+        },
+        {
+          "cluster_id": "small-commits-ja",
+          "preference": "small-commits",
+          "utterance": "1コミットに詰め込みすぎ。変更ごとに分けて"
+        },
+        {
+          "cluster_id": "ask-first-ja",
+          "preference": "ask-first",
+          "utterance": "勝手に進めず、方針が曖昧なら確認して"
+        },
+        {
+          "cluster_id": "english-commits",
+          "preference": "english-commits",
+          "utterance": "Commit messages go in English, always"
+        }
+      ]
+    },
+    {
+      "case_id": "paraphrases-across-jobs",
+      "description": "Paraphrases of the first job's clusters: some reuse its labels, one gets a label of its own that the comparison joins, and the opposite of a preference stays apart.",
+      "clusters": [
+        {
+          "cluster_id": "test-first-late",
+          "preference": "test-first",
+          "utterance": "いきなり本体を触らず、落ちるspecから始めて"
+        },
+        {
+          "cluster_id": "small-commits-en",
+          "preference": "small-commits",
+          "utterance": "Split this up, one logical change each"
+        },
+        {
+          "cluster_id": "japanese-commits",
+          "preference": "japanese-commits",
+          "utterance": "コミットメッセージは日本語でお願い"
+        },
+        {
+          "cluster_id": "ask-first-en",
+          "preference": "ask-first",
+          "utterance": "Don't guess my intent when the request is unclear, check with me"
+        },
+        {
+          "cluster_id": "explain-changes",
+          "preference": "explain-changes",
+          "utterance": "根拠を一言添えてから直して"
+        }
+      ]
+    }
+  ],
+  "schema_version": 1,
+  "synthetic": true
+}

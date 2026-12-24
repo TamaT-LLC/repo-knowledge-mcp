@@ -96,58 +96,102 @@ const MAX_LABEL_WORDS = 12;
 /** Keeps the largest comparison job under the provider limit (M4-NFR-007). */
 const MAX_LABEL_CHARACTERS = 80;
 
-const LabelingOutputSchema = z.strictObject({
+export const LabelingOutputSchema = z.strictObject({
   labels: z.array(
     z.strictObject({ cluster_id: z.string(), label: z.string() }),
   ),
 });
-export type LabelingOutput = z.infer<typeof LabelingOutputSchema>;
+type LabelingOutput = z.infer<typeof LabelingOutputSchema>;
 
-const LabelComparisonOutputSchema = z.strictObject({
+export const LabelComparisonOutputSchema = z.strictObject({
   same_pairs: z.array(
     z.strictObject({ left_id: z.string(), right_id: z.string() }),
   ),
 });
-export type LabelComparisonOutput = z.infer<typeof LabelComparisonOutputSchema>;
+type LabelComparisonOutput = z.infer<typeof LabelComparisonOutputSchema>;
 
-/** Clusters go by job-local aliases: their real IDs stay here. */
-export interface LabelingInput {
-  readonly clusters: readonly {
-    readonly id: string;
-    readonly utterance: string;
-  }[];
-  readonly existing_labels: readonly string[];
-}
-
-export interface LabelComparisonInput {
-  readonly new_labels: readonly AliasedLabel[];
-  readonly other_labels: readonly AliasedLabel[];
-}
-
-interface AliasedLabel {
+interface ComparedLabel {
   readonly id: string;
-  readonly label: string;
+  readonly text: string;
 }
 
-/** Names the items of one job `prefix-1`, `prefix-2`, … */
-export function jobAlias(prefix: string, index: number): string {
+/** Items go by job-local names: `prefix-1`, `prefix-2`, … */
+function jobAlias(prefix: string, index: number): string {
   return `${prefix}-${String(index + 1)}`;
 }
 
-export function labelingRequest(input: LabelingInput) {
+/** Labels one representative utterance per cluster. */
+export function labelingRequest(
+  utterances: readonly string[],
+  existingLabels: readonly string[],
+) {
   return {
-    input: wrapUntrustedConversationData(input),
+    input: wrapUntrustedConversationData({
+      clusters: utterances.map((utterance, index) => ({
+        id: jobAlias("cluster", index),
+        utterance,
+      })),
+      existing_labels: existingLabels,
+    }),
     jsonSchema: CONVERSATION_LABELING_OUTPUT_JSON_SCHEMA,
     system: CONVERSATION_LABELING_SYSTEM_PROMPT,
   };
 }
 
-export function labelComparisonRequest(input: LabelComparisonInput) {
+/** Compares new labels with each other and with the others. */
+export function labelComparisonRequest(
+  labels: readonly ComparedLabel[],
+  others: readonly ComparedLabel[],
+) {
+  const aliased = (prefix: string, items: readonly ComparedLabel[]) =>
+    items.map(({ text }, index) => ({
+      id: jobAlias(prefix, index),
+      label: text,
+    }));
   return {
-    input: wrapUntrustedConversationData(input),
+    input: wrapUntrustedConversationData({
+      new_labels: aliased("new", labels),
+      other_labels: aliased("other", others),
+    }),
     jsonSchema: CONVERSATION_LABEL_COMPARISON_OUTPUT_JSON_SCHEMA,
     system: CONVERSATION_LABEL_COMPARISON_SYSTEM_PROMPT,
   };
+}
+
+/** The label of each cluster of the request; `undefined` without a usable one. */
+export function usableLabels(
+  output: LabelingOutput | undefined,
+  clusters: number,
+): (string | undefined)[] {
+  const labels = new Map(
+    output?.labels.map(({ cluster_id, label }) => [cluster_id, label.trim()]),
+  );
+  return Array.from({ length: clusters }, (_, index) => {
+    const label = labels.get(jobAlias("cluster", index));
+    return label !== undefined && isUsableLabel(label) ? label : undefined;
+  });
+}
+
+/** The pairs of an answer that the request asked about, by label ID. */
+export function samePairs(
+  output: LabelComparisonOutput | undefined,
+  labels: readonly ComparedLabel[],
+  others: readonly ComparedLabel[],
+): (readonly [string, string])[] {
+  const byAlias = new Map([
+    ...labels.map(({ id }, index) => [jobAlias("new", index), id] as const),
+    ...others.map(({ id }, index) => [jobAlias("other", index), id] as const),
+  ]);
+  const compared = new Set(labels.map(({ id }) => id));
+  return (output?.same_pairs ?? []).flatMap(({ left_id, right_id }) => {
+    const left = byAlias.get(left_id);
+    const right = byAlias.get(right_id);
+    return left !== undefined &&
+      right !== undefined &&
+      (compared.has(left) || compared.has(right))
+      ? [[left, right] as const]
+      : [];
+  });
 }
 
 export function parseLabelingOutput(outputText: string): LabelingOutput {
@@ -169,7 +213,7 @@ export function normalizeLabel(label: string): string {
 }
 
 /** A label as asked for: a short English sentence with nothing to mask. */
-export function isUsableLabel(label: string): boolean {
+function isUsableLabel(label: string): boolean {
   return (
     normalizeLabel(label).length > 0 &&
     [...label].length <= MAX_LABEL_CHARACTERS &&

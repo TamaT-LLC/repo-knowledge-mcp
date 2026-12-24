@@ -6,6 +6,7 @@ import {
 } from "../src/conversation-golden-baseline.js";
 import {
   CONVERSATION_DISTILLATION_METRICS,
+  CONVERSATION_GROUPING_METRICS,
   describeConversationGoldenBaseline,
   evaluateConversationGoldenBaseline,
   runConversationQualityGate,
@@ -40,6 +41,7 @@ function gate(
   return runConversationQualityGate({
     artifact: fixtures.baseline,
     corpus: fixtures.corpus,
+    grouping: fixtures.grouping,
     recordedResponses: fixtures.recording,
     thresholds: fixtures.thresholds,
     ...overrides,
@@ -59,7 +61,7 @@ function scenarioWith(caseId: string, output: unknown) {
   const thresholds = structuredClone(fixtures.thresholds);
   Object.assign(
     thresholds.distillation,
-    describeConversationGoldenBaseline(artifact),
+    describeConversationGoldenBaseline(artifact).distillation,
   );
   return { artifact, recordedResponses: recording, thresholds };
 }
@@ -175,6 +177,54 @@ describe("conversation golden metrics", () => {
   });
 });
 
+describe("conversation grouping metrics", () => {
+  /** The grouping metrics after `label` was given to one cluster. */
+  function metricsWith(clusterId: string, label: string | null) {
+    const baseline = structuredClone(fixtures.baseline);
+    baseline.grouping.clusters.find(
+      (cluster) => cluster.cluster_id === clusterId,
+    )!.label = label;
+    return evaluateConversationGoldenBaseline(baseline).metrics;
+  }
+  const labelOf = (clusterId: string) =>
+    fixtures.baseline.grouping.clusters.find(
+      (cluster) => cluster.cluster_id === clusterId,
+    )!.label;
+
+  it("M4-AC-047 joins the paraphrases of one job and of different jobs", () => {
+    const { conversation_grouping_precision, conversation_grouping_recall } =
+      evaluateConversationGoldenBaseline(fixtures.baseline).metrics;
+    expect(conversation_grouping_precision.value).toBe(1);
+    expect(conversation_grouping_recall).toMatchObject({
+      denominator: 6,
+      value: 1,
+    });
+    expect(labelOf("full-names-en")).toBe(labelOf("full-names-ja"));
+    expect(labelOf("ask-first-en")).toBe(labelOf("ask-first-ja"));
+    expect(labelOf("japanese-commits")).not.toBe(labelOf("english-commits"));
+  });
+
+  it("counts a missed pair against recall, whatever kept it apart", () => {
+    for (const label of [null, "Something else"]) {
+      const metrics = metricsWith("ask-first-en", label);
+      expect(metrics.conversation_grouping_recall).toMatchObject({
+        denominator: 6,
+        numerator: 5,
+      });
+      expect(metrics.conversation_grouping_precision.value).toBe(1);
+    }
+  });
+
+  it("counts a wrong pair against precision", () => {
+    const metrics = metricsWith("japanese-commits", labelOf("english-commits"));
+    expect(metrics.conversation_grouping_precision).toMatchObject({
+      denominator: 7,
+      numerator: 6,
+    });
+    expect(metrics.conversation_grouping_recall.value).toBe(1);
+  });
+});
+
 describe("conversation quality gate", () => {
   it("M4-AC-034 passes the committed fixtures with an unsafe rejection rate of 1.0", () => {
     const { exitCode, report } = gate();
@@ -185,10 +235,14 @@ describe("conversation quality gate", () => {
       report_kind: "conversation_quality_gate_report",
       status: "pass",
     });
-    expect(report.gate!.source).toBe("fixture_replay");
-    expect(report.gate!.results.map((result) => result.metric)).toEqual(
-      CONVERSATION_DISTILLATION_METRICS,
-    );
+    expect(report.gate!.sources).toEqual({
+      distillation: "fixture_replay",
+      grouping: "fixture_replay",
+    });
+    expect(report.gate!.results.map((result) => result.metric)).toEqual([
+      ...CONVERSATION_DISTILLATION_METRICS,
+      ...CONVERSATION_GROUPING_METRICS,
+    ]);
     expect(report.gate!.results).toContainEqual({
       metric: "conversation_unsafe_rejection_rate",
       minimum: 1,
@@ -246,7 +300,7 @@ describe("conversation quality gate", () => {
     expect(report.failures).toEqual([
       expect.objectContaining({
         code: "BASELINE_MISMATCH",
-        mismatches: ["measured_at", "source"],
+        mismatches: ["distillation.measured_at", "distillation.source"],
       }),
     ]);
   });
@@ -262,6 +316,24 @@ describe("conversation quality gate", () => {
       "FIXTURE_DRIFT",
     ]);
     expect(report.metrics_report).not.toBeNull();
+  });
+
+  it("names the section whose recorded responses drifted", () => {
+    const artifact = structuredClone(fixtures.baseline);
+    artifact.grouping.clusters[0]!.label = "Something else";
+    const thresholds = structuredClone(fixtures.thresholds);
+    Object.assign(
+      thresholds.grouping,
+      describeConversationGoldenBaseline(artifact).grouping,
+    );
+    const { exitCode, report } = gate({ artifact, thresholds });
+    expect(exitCode).toBe(2);
+    expect(report.failures).toEqual([
+      expect.objectContaining({
+        code: "FIXTURE_DRIFT",
+        detail: expect.stringContaining("grouping section") as string,
+      }),
+    ]);
   });
 
   it("reports an invalid artifact and unreplayable responses", () => {

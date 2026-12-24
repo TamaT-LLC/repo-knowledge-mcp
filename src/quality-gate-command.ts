@@ -22,6 +22,7 @@ const USAGE = [
   "                   [--prompt <distill.md>] [--trust <trust.json>]",
   "  quality-gate-cli --conversation [--artifact <baseline.json>] [--thresholds <thresholds.json>]",
   "                   [--corpus <corpus.json>] [--recorded <recorded-responses.json>]",
+  "                   [--grouping-corpus <corpus.json>] [--grouping-recorded <recorded-responses.json>]",
   "",
   "Runs the offline M2 quality gate from recorded predictions only, or with",
   "--conversation the one for conversation distillation. No network",
@@ -47,6 +48,10 @@ const DEFAULT_CONVERSATION_PATHS: GateInputPaths = {
   recordedPath: "test/fixtures/golden/conversation-recorded-responses.json",
   thresholdsPath: "test/fixtures/golden/conversation-quality-thresholds.json",
 };
+const DEFAULT_GROUPING_CORPUS_PATH =
+  "test/fixtures/golden/conversation-grouping-corpus.json";
+const DEFAULT_GROUPING_RECORDED_PATH =
+  "test/fixtures/golden/conversation-grouping-recorded-responses.json";
 const USAGE_EXIT_CODE = 2;
 
 interface GateInputPaths {
@@ -58,6 +63,8 @@ interface GateInputPaths {
 
 interface ParsedArguments extends GateInputPaths {
   readonly conversation: boolean;
+  readonly groupingCorpusPath: string;
+  readonly groupingRecordedPath: string;
   readonly promptPath: string;
   readonly trustPath?: string;
 }
@@ -103,6 +110,10 @@ async function runParsedQualityGate(
     return runConversationQualityGate({
       artifact,
       corpus,
+      grouping: {
+        corpus: await readJson(parsed.groupingCorpusPath),
+        recording: await readJson(parsed.groupingRecordedPath),
+      },
       recordedResponses: recordedPredictions,
       thresholds,
     });
@@ -133,6 +144,8 @@ function parseArguments(argv: readonly string[]): ParsedArguments {
   const paths: { -readonly [Key in keyof GateInputPaths]: string } = {
     ...(conversation ? DEFAULT_CONVERSATION_PATHS : DEFAULT_REVIEW_PATHS),
   };
+  let groupingCorpusPath: string | undefined;
+  let groupingRecordedPath: string | undefined;
   let promptPath: string | undefined;
   let trustPath: string | undefined;
   for (let index = 0; index < argv.length; index += 1) {
@@ -146,6 +159,14 @@ function parseArguments(argv: readonly string[]): ParsedArguments {
         break;
       case "--corpus":
         paths.corpusPath = requireValue(argv, index, argument);
+        index += 1;
+        break;
+      case "--grouping-corpus":
+        groupingCorpusPath = requireValue(argv, index, argument);
+        index += 1;
+        break;
+      case "--grouping-recorded":
+        groupingRecordedPath = requireValue(argv, index, argument);
         index += 1;
         break;
       case "--prompt":
@@ -173,9 +194,20 @@ function parseArguments(argv: readonly string[]): ParsedArguments {
       "--prompt and --trust do not apply to --conversation: its prompts are part of the package",
     );
   }
+  if (
+    !conversation &&
+    (groupingCorpusPath ?? groupingRecordedPath) !== undefined
+  ) {
+    throw new UsageError(
+      "--grouping-corpus and --grouping-recorded need --conversation",
+    );
+  }
   return {
     ...paths,
     conversation,
+    groupingCorpusPath: groupingCorpusPath ?? DEFAULT_GROUPING_CORPUS_PATH,
+    groupingRecordedPath:
+      groupingRecordedPath ?? DEFAULT_GROUPING_RECORDED_PATH,
     promptPath: promptPath ?? DEFAULT_PROMPT_PATH,
     ...(trustPath === undefined ? {} : { trustPath }),
   };

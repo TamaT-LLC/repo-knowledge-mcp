@@ -116,6 +116,23 @@ describe.each(["in-process", "subprocess"] as const)(
       },
     );
 
+    it("reads the grouping inputs only with --conversation", async () => {
+      const path = join(repositoryRoot, "package.json");
+      for (const flag of ["--grouping-corpus", "--grouping-recorded"]) {
+        const refused = await executeCli([CLI, flag, path], {
+          cwd: repositoryRoot,
+          reject: false,
+        });
+        expect(refused.exitCode).toBe(2);
+        expect(refused.stderr).toContain("need --conversation");
+        const invalid = await runCli(["--conversation", flag, path]);
+        expect(invalid.exitCode).toBe(2);
+        expect(invalid.report).toMatchObject({
+          failures: [{ code: "REPLAY_FAILED" }],
+        });
+      }
+    });
+
     it("passes the committed fixtures offline with exit code 0", async () => {
       const first = await executeCli([CLI], {
         cwd: repositoryRoot,

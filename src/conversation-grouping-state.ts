@@ -1,6 +1,9 @@
+import { randomBytes } from "node:crypto";
+
 import { z } from "zod";
 
 import { followLinks, LabelIdSchema } from "./conversation-clustering.js";
+import { normalizeLabel } from "./conversation-grouping-prompt.js";
 import { ClusterIdSchema } from "./conversation-job-state.js";
 import { UtteranceIdSchema } from "./conversation-records.js";
 import {
@@ -194,4 +197,94 @@ export function readGroupingState(
       compared.get(left)?.has(right) === true ||
       compared.get(right)?.has(left) === true,
   };
+}
+
+/** A cluster a labelling job answered for. */
+export interface LabeledCluster {
+  readonly clusterId: string;
+  readonly label: string;
+  /** Its representative utterance. */
+  readonly utteranceId: string;
+}
+
+/** Records for the labels of one job; equal labels get one ID. */
+export function labelRecords(
+  jobId: string,
+  labeled: readonly LabeledCluster[],
+  known: {
+    /** The labels a new one may be equal to. */
+    readonly sendable: ReadonlyMap<string, GroupingLabel>;
+    readonly state: GroupingState;
+  },
+  nextLabelId: () => string = () => `lbl_${randomBytes(16).toString("hex")}`,
+): GroupingRecord[] {
+  const groups = new Map<string, LabeledCluster[]>();
+  for (const entry of labeled) {
+    const normalized = normalizeLabel(entry.label);
+    groups.set(normalized, [...(groups.get(normalized) ?? []), entry]);
+  }
+  return [...groups].flatMap(([normalized, entries]) => {
+    const equal = (label: GroupingLabel) => label.normalized === normalized;
+    const reused = [...known.sendable.values()].find(equal);
+    const label = reused ?? {
+      id: nextLabelId(),
+      normalized,
+      originUtteranceIds: entries.map((entry) => entry.utteranceId),
+      text: entries[0]!.label,
+    };
+    const records: GroupingRecord[] = entries.map((entry) => ({
+      cluster_id: entry.clusterId,
+      job_id: jobId,
+      label: label.text,
+      label_id: label.id,
+      normalized_label: normalized,
+      origin_utterance_ids: [...label.originUtteranceIds],
+      type: "labeled",
+      utterance_id: entry.utteranceId,
+    }));
+    if (reused !== undefined) return records;
+    records.push({
+      label_id: label.id,
+      type: "label_pending",
+      utterance_ids: [...label.originUtteranceIds],
+    });
+    // The same words written from an utterance that may no longer be sent:
+    // the clusters belong together, but only the new label may be sent.
+    const withheld = [...known.state.labels.values()].find(equal);
+    if (withheld !== undefined) {
+      records.push({
+        alias_of: known.state.resolveLabel(withheld.id),
+        job_id: jobId,
+        label_id: label.id,
+        type: "aliased",
+      });
+    }
+    return records;
+  });
+}
+
+/**
+ * Aliases the newer label of each pair to the older one. Both are followed
+ * to the end of their chains first, so aliases never form a cycle.
+ */
+export function aliasRecords(
+  jobId: string,
+  pairs: readonly (readonly [string, string])[],
+  state: GroupingState,
+): GroupingRecord[] {
+  const order = [...state.labels.keys()];
+  const added = new Map<string, string>();
+  const resolve = (id: string) => followLinks(state.resolveLabel(id), added);
+  return pairs.flatMap(([left, right]): GroupingRecord[] => {
+    const roots = [resolve(left), resolve(right)];
+    if (roots[0] === roots[1]) return [];
+    // A root without its text was purged: -1 makes it older than any other.
+    const [older, newer] = roots.sort(
+      (a, b) => order.indexOf(a) - order.indexOf(b),
+    ) as [string, string];
+    added.set(newer, older);
+    return [
+      { alias_of: older, job_id: jobId, label_id: newer, type: "aliased" },
+    ];
+  });
 }

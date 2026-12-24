@@ -5,10 +5,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
-  assertSyntheticConversationFixture,
   buildConversationGoldenRequests,
   replayConversationGoldenBaseline,
 } from "../src/conversation-golden-baseline.js";
+import { replayConversationGroupingSection } from "../src/conversation-golden-grouping.js";
+import { assertSyntheticConversationFixture } from "../src/conversation-golden-recording.js";
 import { runConversationGoldenBaselineCli } from "../src/conversation-golden-baseline-command.js";
 import type {
   LlmProviderAdapter,
@@ -105,11 +106,16 @@ describe("conversation golden requests", () => {
   });
 });
 
+/** The baseline from these distillation inputs and the committed grouping. */
+function replay(corpus: unknown, recording: unknown) {
+  return replayConversationGoldenBaseline(corpus, recording, fixtures.grouping);
+}
+
 describe("conversation golden replay", () => {
   it("reproduces the committed baseline", () => {
-    expect(
-      replayConversationGoldenBaseline(fixtures.corpus, fixtures.recording),
-    ).toEqual(fixtures.baseline);
+    expect(replay(fixtures.corpus, fixtures.recording)).toEqual(
+      fixtures.baseline,
+    );
   });
 
   it("labels hand-written responses as a fixture replay, never a measurement", () => {
@@ -118,7 +124,7 @@ describe("conversation golden replay", () => {
       source: "fixture_replay",
     });
     expect(() =>
-      replayConversationGoldenBaseline(fixtures.corpus, {
+      replay(fixtures.corpus, {
         ...fixtures.recording,
         source: "live_measurement",
       }),
@@ -128,23 +134,107 @@ describe("conversation golden replay", () => {
   it("refuses responses recorded for another input, prompt or schema", () => {
     const corpus = structuredClone(fixtures.corpus);
     corpus.distillation_cases[0]!.turns[0]!.text += "毎回。";
-    expect(() =>
-      replayConversationGoldenBaseline(corpus, fixtures.recording),
-    ).toThrow("CONVERSATION_GOLDEN_RECORDING_STALE");
+    expect(() => replay(corpus, fixtures.recording)).toThrow(
+      "CONVERSATION_GOLDEN_RECORDING_STALE",
+    );
   });
 
   it("refuses a missing response and one that is no valid answer", () => {
     const missing = structuredClone(fixtures.recording);
     delete missing.outputs["merge-same"];
-    expect(() =>
-      replayConversationGoldenBaseline(fixtures.corpus, missing),
-    ).toThrow("CONVERSATION_GOLDEN_RESPONSE_MISSING");
+    expect(() => replay(fixtures.corpus, missing)).toThrow(
+      "CONVERSATION_GOLDEN_RESPONSE_MISSING",
+    );
     const invalid = structuredClone(fixtures.recording);
     invalid.outputs["merge-same"] = { decisions: [] };
-    expect(() =>
-      replayConversationGoldenBaseline(fixtures.corpus, invalid),
-    ).toThrow(
+    expect(() => replay(fixtures.corpus, invalid)).toThrow(
       "CONVERSATION_GOLDEN_RESPONSE_INVALID: the response for case merge-same",
+    );
+  });
+});
+
+describe("conversation grouping replay", () => {
+  function groupingWith(edit: (grouping: typeof fixtures.grouping) => void) {
+    const grouping = structuredClone(fixtures.grouping);
+    edit(grouping);
+    return () => replayConversationGroupingSection(grouping);
+  }
+
+  it("covers paraphrases of one job, of two jobs, and an opposite", () => {
+    const { clusters } = fixtures.baseline.grouping;
+    const label = (id: string) =>
+      clusters.find((cluster) => cluster.cluster_id === id)!.label;
+    expect(label("test-first-late")).toBe(label("test-first-ja"));
+    expect(label("japanese-commits")).not.toBe(label("english-commits"));
+    expect(fixtures.baseline.grouping).toMatchObject({
+      provenance: {
+        prompt_version: "conversation-group-v1",
+        provider: "fixture-replay",
+      },
+      source: "fixture_replay",
+    });
+  });
+
+  it("refuses a corpus local clustering would join by itself", () => {
+    expect(
+      groupingWith(({ corpus }) => {
+        const [first, second] = corpus.jobs[0]!.clusters;
+        second!.utterance = `${first!.utterance}。`;
+      }),
+    ).toThrow("similar enough to be one cluster");
+  });
+
+  it("refuses more clusters than one comparison holds", () => {
+    expect(
+      groupingWith(({ corpus }) => {
+        corpus.jobs.push(
+          ...Array.from({ length: 5 }, (_, job) => ({
+            case_id: `many-${String(job)}`,
+            clusters: Array.from({ length: 40 }, (_, cluster) => ({
+              cluster_id: `many-${String(job)}-${String(cluster)}`,
+              preference: "none",
+              utterance: "x",
+            })),
+            description: "Synthetic.",
+          })),
+        );
+      }),
+    ).toThrow("more clusters than one comparison can hold");
+  });
+
+  it("refuses answers to other requests, and a missing one", () => {
+    expect(
+      groupingWith(({ corpus }) => {
+        corpus.jobs[1]!.clusters[4]!.utterance += "ください";
+      }),
+    ).toThrow("CONVERSATION_GOLDEN_RECORDING_STALE");
+    expect(
+      groupingWith(({ recording }) => {
+        delete recording.outputs["paraphrases-in-one-job:comparison"];
+      }),
+    ).toThrow("CONVERSATION_GOLDEN_RESPONSE_MISSING");
+  });
+
+  it("keeps a cluster without a usable label, and asks for no comparison of none", () => {
+    const [job] = fixtures.grouping.corpus.jobs;
+    const corpus = { ...fixtures.grouping.corpus, jobs: [job!] };
+    const recording = {
+      ...fixtures.grouping.recording,
+      outputs: { "paraphrases-in-one-job:labels": { labels: [] } },
+    };
+    // The comparison is not missing: only the digest does not match.
+    let digest = "";
+    try {
+      replayConversationGroupingSection({ corpus, recording });
+    } catch (error) {
+      digest = /sha256:[0-9a-f]{64}/u.exec(String(error))![0];
+    }
+    const section = replayConversationGroupingSection({
+      corpus,
+      recording: { ...recording, requests_digest: digest },
+    });
+    expect(section.clusters.map(({ label }) => label)).toEqual(
+      Array.from({ length: 7 }, () => null),
     );
   });
 });
@@ -264,15 +354,58 @@ describe("conversation golden recording", () => {
     expect(exitCode).toBe(0);
     expect(sent).toHaveLength(Object.keys(fixtures.recording.outputs).length);
     const recording = JSON.parse(await readFile(out, "utf8")) as unknown;
-    const baseline = replayConversationGoldenBaseline(
-      fixtures.corpus,
-      recording,
-    );
+    const baseline = replay(fixtures.corpus, recording);
     expect(baseline.distillation).toMatchObject({
       measured_at: NOW,
       provenance: { model: "synthetic-model", provider: "openai" },
       source: "live_measurement",
     });
+  });
+
+  it("records the grouping section with its own requests", async () => {
+    await writeSettings(CONSENT);
+    const answers = Object.values(fixtures.grouping.recording.outputs);
+    const { adapter, sent } = spyAdapter((count) => ({
+      outputText: JSON.stringify(answers[count - 1]),
+    }));
+    const { exitCode, out } = await record(adapter, {}, [
+      "--record",
+      "--section",
+      "grouping",
+      "--storage-root",
+      directory,
+    ]);
+    expect(exitCode).toBe(0);
+    // Each job labels its clusters, then compares its new labels.
+    expect(sent.map(({ input }) => input.includes('"clusters"'))).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ]);
+    const recording = JSON.parse(await readFile(out, "utf8")) as unknown;
+    expect(
+      replayConversationGroupingSection({
+        corpus: fixtures.grouping.corpus,
+        recording,
+      }),
+    ).toMatchObject({
+      clusters: fixtures.baseline.grouping.clusters,
+      source: "live_measurement",
+    });
+  });
+
+  it("refuses an unknown section", async () => {
+    const { adapter } = spyAdapter();
+    const { exitCode, stderr } = await record(adapter, {}, [
+      "--record",
+      "--section",
+      "other",
+      "--storage-root",
+      directory,
+    ]);
+    expect(exitCode).toBe(2);
+    expect(stderr).toContain("--section must be distillation or grouping");
   });
 
   it.each([
