@@ -95,19 +95,29 @@ describe("SyncStatusStore", () => {
 });
 
 function run(outcome: SyncRunRecord["outcome"], hour: number): SyncRunRecord {
-  return {
-    error_code:
-      outcome === "succeeded"
-        ? null
-        : outcome === "partial_failure"
-          ? "SYNC_PARTIAL_FAILURE"
-          : "GH_EXIT_NON_ZERO",
+  const base = {
     finished_at: at(hour, 30),
-    has_more: outcome === "failed" ? null : outcome !== "succeeded",
-    outcome,
     repo_id: REPO_ID,
     started_at: at(hour, 0),
   };
+  switch (outcome) {
+    case "succeeded":
+      return { ...base, error_code: null, has_more: false, outcome };
+    case "partial_failure":
+      return {
+        ...base,
+        error_code: "SYNC_PARTIAL_FAILURE",
+        has_more: true,
+        outcome,
+      };
+    case "failed":
+      return {
+        ...base,
+        error_code: "GH_EXIT_NON_ZERO",
+        has_more: null,
+        outcome,
+      };
+  }
 }
 
 function at(hour: number, second: number): string {

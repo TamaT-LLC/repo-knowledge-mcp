@@ -60,16 +60,22 @@ interface RecordArguments {
   readonly date: string;
   readonly days: number;
   readonly logPath: string;
-  readonly missing: boolean;
   readonly notes?: string;
+  readonly observation: DayObservation;
   readonly pilotId: string;
-  readonly qualityGatePath?: string;
-  readonly reason?: string;
   readonly recordedAt?: string;
-  readonly statsPath?: string;
   readonly startDate: string;
-  readonly syncLogPath?: string;
 }
+
+/** Whether the day was observed by machine, and what each case must supply. */
+type DayObservation =
+  | { readonly kind: "missing"; readonly reason: string }
+  | {
+      readonly kind: "observed";
+      readonly qualityGatePath?: string;
+      readonly statsPath: string;
+      readonly syncLogPath: string;
+    };
 
 interface SummarizeArguments {
   readonly command: "summarize";
@@ -115,25 +121,7 @@ async function runRecord(
   const date = parseRecordDate(parsed.date);
   assertRecordDateInWindow(date, parsed.startDate, parsed.days);
   const recordedAt = parsed.recordedAt ?? new Date().toISOString();
-  const record = parsed.missing
-    ? buildMissingDailyRecord({
-        date,
-        ...(parsed.notes === undefined ? {} : { notes: parsed.notes }),
-        pilotId: parsed.pilotId,
-        reason: parsed.reason!,
-        recordedAt,
-      })
-    : buildObservedDailyRecord({
-        date,
-        ...(parsed.notes === undefined ? {} : { notes: parsed.notes }),
-        pilotId: parsed.pilotId,
-        ...(parsed.qualityGatePath === undefined
-          ? {}
-          : { qualityGateReport: await readJson(parsed.qualityGatePath) }),
-        recordedAt,
-        stats: await readJson(parsed.statsPath!),
-        syncSummaries: await readSyncLog(parsed.syncLogPath!),
-      });
+  const record = await buildDailyRecord(parsed, date, recordedAt);
   const logPath = await canonicalLogPath(parsed.logPath);
   // Read-check-append is one critical section: without the lock, two
   // concurrent record runs could both pass the duplicate/pilot check and
@@ -148,6 +136,31 @@ async function runRecord(
     },
   );
   io.stdout.write(`${JSON.stringify(record, null, 2)}\n`);
+}
+
+async function buildDailyRecord(
+  parsed: RecordArguments,
+  date: string,
+  recordedAt: string,
+): Promise<PilotDailyRecord> {
+  const { notes, observation, pilotId } = parsed;
+  const common = {
+    date,
+    ...(notes === undefined ? {} : { notes }),
+    pilotId,
+    recordedAt,
+  };
+  if (observation.kind === "missing") {
+    return buildMissingDailyRecord({ ...common, reason: observation.reason });
+  }
+  return buildObservedDailyRecord({
+    ...common,
+    ...(observation.qualityGatePath === undefined
+      ? {}
+      : { qualityGateReport: await readJson(observation.qualityGatePath) }),
+    stats: await readJson(observation.statsPath),
+    syncSummaries: await readSyncLog(observation.syncLogPath),
+  });
 }
 
 function parseRecordDate(value: string): string {
@@ -302,24 +315,30 @@ function parseArguments(argv: readonly string[]): ParsedArguments {
 }
 
 function parseRecordArguments(argv: readonly string[]): RecordArguments {
-  const {
-    date,
-    days,
-    logPath,
-    missing,
-    notes,
-    pilotId,
-    qualityGatePath,
-    reason,
-    recordedAt,
-    statsPath,
-    startDate,
-    syncLogPath,
-  } = readRecordOptions(argv);
+  const options = readRecordOptions(argv);
+  const { date, days, logPath, notes, pilotId, recordedAt, startDate } =
+    options;
   if (logPath === undefined) throw new UsageError("--log is required");
   if (pilotId === undefined) throw new UsageError("--pilot is required");
   if (date === undefined) throw new UsageError("--date is required");
   if (startDate === undefined) throw new UsageError("--start is required");
+  return {
+    command: "record",
+    date,
+    days,
+    logPath,
+    ...(notes === undefined ? {} : { notes }),
+    observation: parseDayObservation(options),
+    pilotId,
+    ...(recordedAt === undefined ? {} : { recordedAt }),
+    startDate,
+  };
+}
+
+function parseDayObservation(
+  options: ReturnType<typeof readRecordOptions>,
+): DayObservation {
+  const { missing, qualityGatePath, reason, statsPath, syncLogPath } = options;
   if (missing) {
     if (reason === undefined) {
       throw new UsageError("--reason is required with --missing");
@@ -332,31 +351,22 @@ function parseRecordArguments(argv: readonly string[]): RecordArguments {
     if (qualityGatePath !== undefined) {
       throw new UsageError("--missing cannot be combined with --quality-gate");
     }
-  } else {
-    if (reason !== undefined) {
-      throw new UsageError("--reason requires --missing");
-    }
-    if (syncLogPath === undefined) {
-      throw new UsageError("--sync-log is required (or use --missing)");
-    }
-    if (statsPath === undefined) {
-      throw new UsageError("--stats is required (or use --missing)");
-    }
+    return { kind: "missing", reason };
+  }
+  if (reason !== undefined) {
+    throw new UsageError("--reason requires --missing");
+  }
+  if (syncLogPath === undefined) {
+    throw new UsageError("--sync-log is required (or use --missing)");
+  }
+  if (statsPath === undefined) {
+    throw new UsageError("--stats is required (or use --missing)");
   }
   return {
-    command: "record",
-    date,
-    days,
-    logPath,
-    missing,
-    ...(notes === undefined ? {} : { notes }),
-    pilotId,
+    kind: "observed",
     ...(qualityGatePath === undefined ? {} : { qualityGatePath }),
-    ...(reason === undefined ? {} : { reason }),
-    ...(recordedAt === undefined ? {} : { recordedAt }),
-    ...(statsPath === undefined ? {} : { statsPath }),
-    startDate,
-    ...(syncLogPath === undefined ? {} : { syncLogPath }),
+    statsPath,
+    syncLogPath,
   };
 }
 

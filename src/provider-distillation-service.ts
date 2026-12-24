@@ -103,22 +103,29 @@ export type ProviderDistillationRunResult =
   | ProviderDistillationFailedResult
   | ProviderDistillationPendingResult;
 
-export type ProviderDistillationDiagnosticEvent =
-  | "provider_call_completed"
-  | "provider_call_failed"
-  | "provider_call_started"
-  | "provider_output_invalid";
-
-/** Whitelisted diagnostic fields intentionally cannot carry review content. */
-export interface ProviderDistillationDiagnostic {
+interface ProviderDistillationDiagnosticBase {
   readonly attempt: number;
-  readonly candidate_count?: number;
-  readonly event: ProviderDistillationDiagnosticEvent;
   readonly job_id: string;
   readonly model: string | null;
   readonly provider: string;
-  readonly validation_issue_count?: number;
 }
+
+/** Whitelisted diagnostic fields intentionally cannot carry review content. */
+export type ProviderDistillationDiagnostic =
+  | (ProviderDistillationDiagnosticBase & {
+      readonly candidate_count: number;
+      readonly event: "provider_call_completed";
+    })
+  | (ProviderDistillationDiagnosticBase & {
+      readonly event: "provider_call_failed" | "provider_call_started";
+    })
+  | (ProviderDistillationDiagnosticBase & {
+      readonly event: "provider_output_invalid";
+      readonly validation_issue_count: number;
+    });
+
+export type ProviderDistillationDiagnosticEvent =
+  ProviderDistillationDiagnostic["event"];
 
 export type ProviderDistillationDiagnosticSink = (
   diagnostic: ProviderDistillationDiagnostic,

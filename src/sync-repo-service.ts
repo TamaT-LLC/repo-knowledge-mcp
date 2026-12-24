@@ -236,12 +236,13 @@ export class SyncRepoService {
       throw error;
     }
     await statusStore.recordRun({
-      error_code: summary.failed === 0 ? null : "SYNC_PARTIAL_FAILURE",
       finished_at: this.now().toISOString(),
       has_more: summary.has_more,
-      outcome: summary.failed === 0 ? "succeeded" : "partial_failure",
       repo_id: repository.repoId,
       started_at: startedAt,
+      ...(summary.failed === 0
+        ? { error_code: null, outcome: "succeeded" }
+        : { error_code: "SYNC_PARTIAL_FAILURE", outcome: "partial_failure" }),
     });
     return summary;
   }

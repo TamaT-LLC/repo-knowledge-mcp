@@ -26,6 +26,7 @@ import { assertNoSensitiveContent } from "./sensitive-content.js";
 import type { CanonicalProjectionSnapshot } from "./sqlite-projection.js";
 
 import {
+  MAX_PREPARE_BLOCKED_JOB_METADATA,
   type PrepareDistillationRequest,
   type HostAssistedFinalizeJob,
   type HostAssistedPreparedJob,
@@ -44,16 +45,14 @@ import {
   computeCandidateSetSha256,
   assertCandidateIdentityPreserved,
   findLeasedJob,
-  jobMetadata,
   isPrepareLeaseEligible,
   comparePrepareCandidates,
   hostAssistedTransmissionAllowed,
   validatePrepareLimit,
   cloneCanonicalJson,
   operationTimestamp,
-  appendBlocked,
   isSafePerJobError,
-  blockedReason,
+  oversizedJob,
   blockedJobFromError,
   sensitiveContentBlockedJob,
   hostError,
@@ -150,9 +149,9 @@ export class HostAssistedDistillationService {
     for (const candidate of candidates) {
       if (jobs.length >= limit) break;
 
-      const preview = this.previewCandidate(snapshot, candidate);
-      if (preview.blocked !== undefined) {
-        appendBlocked(blockedJobs, preview.blocked);
+      const previewBlocked = this.previewBlockedJob(snapshot, candidate);
+      if (previewBlocked !== null) {
+        blockedJobs.push(previewBlocked);
         continue;
       }
 
@@ -168,7 +167,7 @@ export class HostAssistedDistillationService {
       try {
         const prepared = await this.prepareLeasedJob(lease);
         if (prepared.blocked !== undefined) {
-          appendBlocked(blockedJobs, prepared.blocked);
+          blockedJobs.push(prepared.blocked);
           continue;
         }
         assertNoSensitiveContent(prepared.job, "host_assisted_payload");
@@ -176,64 +175,48 @@ export class HostAssistedDistillationService {
       } catch (error) {
         if (!isSafePerJobError(error)) throw error;
         const failed = await this.failOwnedLease(lease);
-        appendBlocked(
-          blockedJobs,
-          blockedJobFromError(failed ?? lease.job, error),
-        );
+        blockedJobs.push(blockedJobFromError(failed ?? lease.job, error));
       }
     }
 
-    return { blocked_jobs: blockedJobs, jobs, state: "prepared" };
+    return {
+      blocked_jobs: blockedJobs.slice(0, MAX_PREPARE_BLOCKED_JOB_METADATA),
+      jobs,
+      state: "prepared",
+    };
   }
 
-  private previewCandidate(
+  /** Checks what can be decided from the snapshot before leasing the job. */
+  private previewBlockedJob(
     snapshot: CanonicalProjectionSnapshot,
     job: DistillJob,
-  ):
-    | { readonly blocked: HostAssistedBlockedJob }
-    | { readonly blocked?: undefined } {
+  ): HostAssistedBlockedJob | null {
     let source: CurrentHostAssistedDistillationSource;
     try {
       source = this.currentSource(snapshot, job);
       if (job.state === "awaiting_finalize") {
-        const blocked = sensitiveContentBlockedJob(job, {
+        return sensitiveContentBlockedJob(job, {
           candidates: extractCandidates(snapshot, job.job_id),
         });
-        if (blocked !== null) return { blocked };
       }
     } catch (error) {
       if (!isSafePerJobError(error)) throw error;
-      return {
-        blocked: {
-          job: jobMetadata(job),
-          reason: blockedReason(error),
-        },
-      };
+      return blockedJobFromError(job, error);
     }
 
-    if (job.state !== "awaiting_finalize") {
-      const content = prepareReviewContent(
-        source,
-        this.config.hostAssistedDistillation.includeDiffHunk,
-      );
-      const blocked = sensitiveContentBlockedJob(job, {
-        comments: content.comments,
-        ...(content.path === null ? {} : { path: content.path }),
-      });
-      if (blocked !== null) return { blocked };
-      const maximum = this.config.hostAssistedDistillation.maxCharactersPerJob;
-      if (content.characters > maximum) {
-        return {
-          blocked: {
-            job: jobMetadata(job),
-            max_characters_per_job: maximum,
-            reason: "max_characters_exceeded",
-            review_content_characters: content.characters,
-          },
-        };
-      }
-    }
-    return {};
+    const content = prepareReviewContent(
+      source,
+      this.config.hostAssistedDistillation.includeDiffHunk,
+    );
+    const sensitive = sensitiveContentBlockedJob(job, {
+      comments: content.comments,
+      ...(content.path === null ? {} : { path: content.path }),
+    });
+    if (sensitive !== null) return sensitive;
+    const maximum = this.config.hostAssistedDistillation.maxCharactersPerJob;
+    return content.characters > maximum
+      ? oversizedJob(job, content.characters, maximum)
+      : null;
   }
 
   private async prepareLeasedJob(
@@ -257,12 +240,7 @@ export class HostAssistedDistillationService {
     if (content.characters > maximum) {
       const failed = await this.failOwnedLease(lease);
       return {
-        blocked: {
-          job: jobMetadata(failed ?? job),
-          max_characters_per_job: maximum,
-          reason: "max_characters_exceeded",
-          review_content_characters: content.characters,
-        },
+        blocked: oversizedJob(failed ?? job, content.characters, maximum),
       };
     }
 

@@ -41,13 +41,13 @@ import type { CanonicalProjectionSnapshot } from "./sqlite-projection.js";
 import {
   DEFAULT_PREPARE_DISTILLATION_LIMIT,
   MAX_PREPARE_DISTILLATION_LIMIT,
-  MAX_PREPARE_BLOCKED_JOB_METADATA,
   REQUIRED_HOST_ASSISTED_SETTINGS,
   type HostAssistedSetting,
   type HostAssistedDistillationJobMetadata,
   type HostAssistedDistillationActor,
-  type HostAssistedBlockedJobReason,
   type HostAssistedBlockedJob,
+  type HostAssistedInvalidatedJob,
+  type HostAssistedOversizedJob,
   type HostAssistedDistillationDisabledResult,
   type HostAssistedDistillationErrorCode,
   HostAssistedDistillationError,
@@ -484,13 +484,6 @@ export function operationTimestamp(now: () => Date): number {
   return timestamp;
 }
 
-export function appendBlocked(
-  blocked: HostAssistedBlockedJob[],
-  value: HostAssistedBlockedJob,
-): void {
-  if (blocked.length < MAX_PREPARE_BLOCKED_JOB_METADATA) blocked.push(value);
-}
-
 type SafePerJobError =
   | HostAssistedDistillationError
   | SensitiveContentTransmissionError;
@@ -506,12 +499,23 @@ export function isSafePerJobError(error: unknown): error is SafePerJobError {
   );
 }
 
-export function blockedReason(
+export function blockedJobFromError(
+  job: DistillJob,
   error: SafePerJobError,
-): HostAssistedBlockedJobReason {
+): HostAssistedBlockedJob {
   if (error instanceof SensitiveContentTransmissionError) {
-    return "sensitive_content_detected";
+    return {
+      job: jobMetadata(job),
+      reason: "sensitive_content_detected",
+      sensitive_content_findings: error.findings,
+    };
   }
+  return { job: jobMetadata(job), reason: invalidatedReason(error) };
+}
+
+function invalidatedReason(
+  error: HostAssistedDistillationError,
+): HostAssistedInvalidatedJob["reason"] {
   switch (error.code) {
     case "DISTILLATION_CONTEXT_CHANGED":
       return "distillation_context_changed";
@@ -526,16 +530,16 @@ export function blockedReason(
   }
 }
 
-export function blockedJobFromError(
+export function oversizedJob(
   job: DistillJob,
-  error: SafePerJobError,
-): HostAssistedBlockedJob {
+  characters: number,
+  maximum: number,
+): HostAssistedOversizedJob {
   return {
     job: jobMetadata(job),
-    reason: blockedReason(error),
-    ...(error instanceof SensitiveContentTransmissionError
-      ? { sensitive_content_findings: error.findings }
-      : {}),
+    max_characters_per_job: maximum,
+    reason: "max_characters_exceeded",
+    review_content_characters: characters,
   };
 }
 

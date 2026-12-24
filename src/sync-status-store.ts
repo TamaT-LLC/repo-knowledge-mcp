@@ -67,14 +67,29 @@ export class SyncStatusError extends Error {
   }
 }
 
-export interface SyncRunRecord {
-  readonly error_code: string | null;
+interface SyncRunBase {
   readonly finished_at: string;
-  readonly has_more: boolean | null;
-  readonly outcome: SyncRunOutcome;
   readonly repo_id: string;
   readonly started_at: string;
 }
+
+/** One finished run; only a run that enumerated pull requests knows has_more. */
+export type SyncRunRecord =
+  | (SyncRunBase & {
+      readonly error_code: null;
+      readonly has_more: boolean;
+      readonly outcome: "succeeded";
+    })
+  | (SyncRunBase & {
+      readonly error_code: string;
+      readonly has_more: boolean;
+      readonly outcome: "partial_failure";
+    })
+  | (SyncRunBase & {
+      readonly error_code: string;
+      readonly has_more: null;
+      readonly outcome: "failed";
+    });
 
 /**
  * Persists `sync/status.json` via atomic replace. Writers hold the repository
