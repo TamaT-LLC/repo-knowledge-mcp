@@ -138,8 +138,7 @@ export class ProviderConversationHarness {
   /** Runs before each answer; may throw or return the answer's text. */
   intercept: (
     request: SentRequest,
-  ) => Promise<string | undefined | void> | string | undefined | void = () =>
-    undefined;
+  ) => Promise<string | undefined> | string | undefined = () => undefined;
   readonly #answers: Record<RequestKind, (request: SentRequest) => unknown> = {
     compare: ({ body }) => ({
       same_pairs: body.new_labels.flatMap((left, index) =>

@@ -150,12 +150,12 @@ function* groupingRequests(
 ): Generator<GoldenRequest<unknown>, GroupingResult, unknown> {
   const records: GroupingRecord[] = [];
   const sent: unknown[] = [];
-  const clusterIds = corpus.jobs.flatMap((job) =>
-    job.clusters.map((cluster) => cluster.cluster_id),
-  );
   let labels = 0;
   // Numbered, so the same answers give the same section.
-  const nextLabelId = () => `lbl_${String((labels += 1)).padStart(32, "0")}`;
+  const nextLabelId = () => {
+    labels += 1;
+    return `lbl_${String(labels).padStart(32, "0")}`;
+  };
   function* ask<T>(
     entry: GoldenRequest<T>,
   ): Generator<GoldenRequest<unknown>, T, unknown> {

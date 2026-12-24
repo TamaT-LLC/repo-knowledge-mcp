@@ -1,6 +1,5 @@
 import { z } from "zod";
 
-import { sha256Jcs } from "./canonical.js";
 import { isDistillableUtterance } from "./conversation-clustering.js";
 import { parseConversationDistillationConfig } from "./conversation-config.js";
 import {
@@ -62,10 +61,6 @@ import {
   UtteranceRecordSchema,
   type UtteranceRecord,
 } from "./conversation-records.js";
-import {
-  redactConversationText,
-  type ConversationRedactionKind,
-} from "./conversation-redaction.js";
 import { maskToFixpoint } from "./conversation-store.js";
 import {
   CandidateIdSchema,
@@ -76,11 +71,6 @@ import {
   SeveritySchema,
   Sha256DigestSchema,
 } from "./domain-schemas.js";
-import type {
-  LlmProviderAdapter,
-  StructuredCompletionRequest,
-  StructuredCompletionResponse,
-} from "./llm-provider.js";
 import { assertNoSensitiveContent } from "./sensitive-content.js";
 import { addCustomIssue, addDuplicateIdIssues } from "./zod-issues.js";
 
