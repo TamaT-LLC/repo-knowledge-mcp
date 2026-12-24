@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -98,6 +98,7 @@ describe("repository registry", () => {
     await expect(
       readFile(join(missing, "repositories.json")),
     ).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readdir(missing)).rejects.toMatchObject({ code: "ENOENT" });
     const registry = new RepositoryRegistry(root);
     // acme/Widget was renamed to acme/gadget; a new acme/widget took the name.
     await registry.register({
