@@ -10,7 +10,10 @@ import {
 } from "../src/conversation-config.js";
 import { PROVIDER_MAX_CHARACTERS } from "../src/conversation-distillation-prompt.js";
 import { RepoKnowledgeConfigSchema } from "../src/domain-schemas.js";
-import { LlmProviderError } from "../src/llm-provider.js";
+import {
+  LlmProviderError,
+  type LlmProviderErrorCode,
+} from "../src/llm-provider.js";
 import { RepositoryRegistry } from "../src/repository-registry.js";
 import { evaluateConversationProviderTransmission } from "../src/provider-transmission.js";
 import {
@@ -38,15 +41,9 @@ afterEach(async () => {
   await rm(harness.root, { force: true, recursive: true });
 });
 
-function providerError(failureKind: "model" | "system") {
-  return new LlmProviderError(
-    failureKind === "model"
-      ? "PROVIDER_RESPONSE_INVALID"
-      : "AUTHENTICATION_MISSING",
-    failureKind,
-    "anthropic",
-    "synthetic failure",
-  );
+/** As the CLI adapters throw them: every failure is of kind `system`. */
+function providerError(code: LlmProviderErrorCode) {
+  return new LlmProviderError(code, "system", "anthropic", "synthetic failure");
 }
 
 /** The jobs of a completed or stopped provider run. */
@@ -367,7 +364,7 @@ describe("distillation by the provider", () => {
     ]);
   });
 
-  it("goes on after a model failure and stops at a provider failure", async () => {
+  it("goes on after an unusable answer and stops without a login", async () => {
     for (const project of [APP, LIB, SECRET]) {
       await harness.save(
         harness.draft(`${ASK} ${project.repo_id}`, { project }),
@@ -377,7 +374,9 @@ describe("distillation by the provider", () => {
     let failures = 0;
     harness.intercept = () => {
       failures += 1;
-      throw providerError(failures === 1 ? "model" : "system");
+      throw providerError(
+        failures === 1 ? "PROVIDER_RESPONSE_INVALID" : "AUTHENTICATION_MISSING",
+      );
     };
     // The three texts are close enough to be one cluster of the global store.
     const report = await harness.distill();
@@ -389,6 +388,56 @@ describe("distillation by the provider", () => {
       state: "stopped",
       stopped_by: { code: "AUTHENTICATION_MISSING" },
     });
+  });
+
+  it("does not retire a job while no provider can be used", async () => {
+    await harness.save(harness.draft(ASK), harness.draft(ASK));
+    harness.intercept = () => {
+      throw providerError("AUTHENTICATION_MISSING");
+    };
+    for (let run = 0; run < 4; run += 1) {
+      expect((await harness.distill()).provider).toMatchObject({
+        state: "stopped",
+      });
+      harness.now += 1_000;
+    }
+    harness.intercept = () => undefined;
+    expect(jobsOf(await harness.distill())).toMatchObject([
+      { created_proposed: 1, state: "completed" },
+    ]);
+  });
+
+  it("keeps extracted candidates while no provider can be used", async () => {
+    await harness.save(harness.draft(ASK), harness.draft(ASK));
+    await harness.distill();
+    const other = "コミットする際はテスト一式の成功を確認すること";
+    await harness.save(harness.draft(other), harness.draft(other));
+    harness.intercept = ({ kind }) => {
+      if (kind === "merge") throw providerError("AUTHENTICATION_MISSING");
+      return undefined;
+    };
+    for (let run = 0; run < 4; run += 1) {
+      await harness.distill();
+      harness.now += 1_000;
+    }
+    harness.intercept = () => undefined;
+    expect(jobsOf(await harness.distill())).toMatchObject([
+      { state: "completed" },
+    ]);
+    // Only the merge was repeated.
+    expect(harness.requests("extract")).toHaveLength(2);
+  });
+
+  it("retires a job whose own requests fail three times", async () => {
+    await harness.save(harness.draft(ASK), harness.draft(ASK));
+    harness.intercept = () => {
+      throw providerError("PROVIDER_REQUEST_FAILED");
+    };
+    for (let run = 0; run < 5; run += 1) {
+      await harness.distill();
+      harness.now += 1_000;
+    }
+    expect(harness.requests("extract")).toHaveLength(3);
   });
 
   it("throws an error that is not the provider's, with the job given back", async () => {

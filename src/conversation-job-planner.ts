@@ -362,17 +362,30 @@ function isAbandoned(job: ConversationDistillJob): boolean {
 export const MAX_CONVERSATION_JOB_ATTEMPTS = 3;
 
 /**
+ * `last_error` codes that say nothing about the job: no provider could be
+ * used. Failing with one leaves the job retryable whatever its lease count,
+ * so days without a login do not retire it.
+ */
+export const PROVIDER_UNAVAILABLE_ERRORS: ReadonlySet<string> = new Set([
+  "AUTHENTICATION_MISSING",
+  "INVALID_CONFIGURATION",
+  "TRANSMISSION_NOT_ALLOWED",
+]);
+
+/**
  * The job's retries are used up: the one JSON-validation retry, or
- * {@link MAX_CONVERSATION_JOB_ATTEMPTS} leases for any other failure. A job
- * ended by purge or reset-key keeps its lease count but is never exhausted:
- * it is rebuilt as an unfinished end.
+ * {@link MAX_CONVERSATION_JOB_ATTEMPTS} leases for any other failure but
+ * {@link PROVIDER_UNAVAILABLE_ERRORS}. A job ended by purge or reset-key
+ * keeps its lease count but is never exhausted: it is rebuilt as an
+ * unfinished end.
  */
 function retriesExhausted(job: ConversationDistillJob): boolean {
   return (
     job.state === "failed" &&
     !isAbandoned(job) &&
     (job.validation_failures > 1 ||
-      job.attempts >= MAX_CONVERSATION_JOB_ATTEMPTS)
+      (job.attempts >= MAX_CONVERSATION_JOB_ATTEMPTS &&
+        !PROVIDER_UNAVAILABLE_ERRORS.has(job.last_error ?? "")))
   );
 }
 

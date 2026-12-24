@@ -4,6 +4,7 @@ import type { ConversationStore } from "./conversation-store.js";
 import type { RepoKnowledgeConfig } from "./domain-schemas.js";
 import type {
   LlmProviderAdapter,
+  LlmProviderError,
   StructuredCompletionRequest,
   StructuredCompletionResponse,
 } from "./llm-provider.js";
@@ -21,6 +22,17 @@ export class ConversationTransmissionRefusedError extends Error {
     );
     this.name = "ConversationTransmissionRefusedError";
   }
+}
+
+/**
+ * The provider did answer, but not usably: the next request may still work.
+ * Judged by the code, because the CLI adapters call every failure `system`.
+ */
+export function isUnusableAnswer({ code }: LlmProviderError): boolean {
+  return (
+    code === "PROVIDER_RESPONSE_INVALID" ||
+    code === "PROVIDER_RESPONSE_TRUNCATED"
+  );
 }
 
 export interface ConversationProviderSessionOptions {

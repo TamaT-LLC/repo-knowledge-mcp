@@ -798,6 +798,9 @@ review content の送信の同意（`allowCloudTransmission`）では、会話�
 まだ比べていないラベルがあれば、これらの条件に関係なく比べます。
 統合の記録は `conversations/grouping-runs.jsonl` に残します。purge は、削除した発言から作ったラベルの文字列をこのファイルから消します。既に束ねたクラスタは元に戻しません。
 
+1 回の実行で送る数の上限のうち、半分までを統合に先に使います（`--limit 1` では蒸留できる job を先に送ります）。
+統合の要求が時間切れなどで失敗した場合は、その実行の統合だけを打ち切り、蒸留は続けます。
+
 出力の JSON の `provider` に結果が入ります。発言本文、ラベル、ルールの文は出力しません。
 
 | `provider.state` | 意味 |
@@ -806,7 +809,7 @@ review content の送信の同意（`allowCloudTransmission`）では、会話�
 | `planned` | `--plan`。何も送らず、書き込まない |
 | `busy` | 別の `distill-conversations` が送信中。job だけを作る |
 | `completed` | 終了した。`jobs` に job ごとの結果、`grouping` に統合の件数を示す |
-| `stopped` | provider の認証切れや同意の取り消しで途中で止まった。`stopped_by` に理由を示し、終了コードは 1 になる。送れなかった job は次回に処理する |
+| `stopped` | provider の認証切れや同意の取り消しで途中で止まった。`stopped_by` に理由を示し、終了コードは 1 になる。送れなかった job は次回に処理する。認証切れ、設定の不備、同意の取り消しで失敗した分は、job の再試行の上限に数えない |
 
 送った字数は `conversations status` の `transmitted_characters.provider` に加算します。
 

@@ -32,6 +32,7 @@ import {
 } from "./conversation-job-coordinator.js";
 import {
   MAX_CONVERSATION_JOB_ATTEMPTS,
+  PROVIDER_UNAVAILABLE_ERRORS,
   projectKeyOf,
 } from "./conversation-job-planner.js";
 import {
@@ -500,7 +501,8 @@ export class HostAssistedConversationService {
    * Ends a lease whose answer could not be used. Before the extract is
    * committed the job fails, and a later plan may retry it. After it the
    * candidates are kept: the lease is given back, so a later prepare goes on
-   * from finalize, until the job's attempts are used up.
+   * from finalize, until the job's attempts are used up by failures other
+   * than an unavailable provider.
    */
   async recordFailure(
     lease: Pick<
@@ -531,7 +533,8 @@ export class HostAssistedConversationService {
       };
       if (
         current.state === "awaiting_finalize" &&
-        current.attempts < MAX_CONVERSATION_JOB_ATTEMPTS
+        (current.attempts < MAX_CONVERSATION_JOB_ATTEMPTS ||
+          PROVIDER_UNAVAILABLE_ERRORS.has(failure.message))
       ) {
         writer.job("leaseRevoked", generation);
       } else {

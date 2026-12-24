@@ -332,6 +332,41 @@ describe("when unlabeled clusters are labeled", () => {
     });
   });
 
+  it.each([
+    ["PROVIDER_REQUEST_FAILED", 1],
+    ["PROVIDER_RESPONSE_TRUNCATED", 2],
+  ] as const)(
+    "distills ready jobs although labeling fails with %s",
+    async (code, labelingRequests) => {
+      const ask = "コミットの前に必ずテストを実行してください";
+      await harness.save(
+        ...singles(41),
+        harness.draft(ask),
+        harness.draft(ask),
+      );
+      harness.intercept = ({ kind }) => {
+        if (kind !== "label") return undefined;
+        throw new LlmProviderError(code, "system", "anthropic", "synthetic");
+      };
+      const { provider } = await harness.distill();
+      expect(provider).toMatchObject({
+        grouping: { failed_jobs: labelingRequests, labeled_clusters: 0 },
+        jobs: [{ state: "completed" }],
+        state: "completed",
+      });
+    },
+  );
+
+  it("gives a limit of one to a ready job before grouping", async () => {
+    const ask = "コミットの前に必ずテストを実行してください";
+    await harness.save(...singles(10), harness.draft(ask), harness.draft(ask));
+    expect((await harness.distill({ limit: 1 })).provider).toMatchObject({
+      grouping: { labeled_clusters: 0 },
+      jobs: [{ state: "completed" }],
+    });
+    expect(await group({ limit: 1 })).toMatchObject({ labeled_clusters: 10 });
+  });
+
   it("carries over the clusters of a run that ended before the answer", async () => {
     await harness.save(harness.draft(unlikeText(0)));
     harness.intercept = () => {

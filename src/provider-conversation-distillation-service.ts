@@ -28,6 +28,7 @@ import {
 import {
   ConversationProviderSession,
   ConversationTransmissionRefusedError,
+  isUnusableAnswer,
 } from "./conversation-provider-session.js";
 import type { ConversationMergeDecision } from "./conversation-evidence.js";
 import type { ConversationStore } from "./conversation-store.js";
@@ -231,9 +232,9 @@ export class ProviderConversationDistillationService {
     try {
       // Half of the run at most goes to grouping first: carried-over
       // clusters are sent whatever else waits, and a long backlog of them
-      // does not keep ready jobs from being distilled. It gets what the
-      // jobs leave.
-      if (grouping !== null) left -= await grouping.run(Math.ceil(limit / 2));
+      // does not keep ready jobs from being distilled. A limit of one goes
+      // to a ready job. Grouping gets what the jobs leave.
+      if (grouping !== null) left -= await grouping.run(Math.floor(limit / 2));
       await distill();
       const merged = grouping?.mergedClusters;
       if (grouping !== null && left > 0) left -= await grouping.run(left);
@@ -439,7 +440,7 @@ function classifyFailure(error: unknown): {
     return {
       code: error.code,
       kind: error.failureKind,
-      stops: error.failureKind === "system",
+      stops: !isUnusableAnswer(error),
     };
   }
   if (error instanceof ConversationProviderOutputError) {

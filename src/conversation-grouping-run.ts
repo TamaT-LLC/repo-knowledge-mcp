@@ -35,7 +35,10 @@ import type {
 } from "./conversation-job-coordinator.js";
 import { exclusionReason } from "./conversation-job-planner.js";
 import { ConversationProviderOutputError } from "./conversation-provider-prompt.js";
-import type { ConversationProviderSession } from "./conversation-provider-session.js";
+import {
+  isUnusableAnswer,
+  type ConversationProviderSession,
+} from "./conversation-provider-session.js";
 import {
   type ExpiredTombstone,
   matchesExcludedProject,
@@ -138,6 +141,8 @@ export class ConversationGroupingRun {
   readonly #failedComparisons = new Set<string>();
   /** A condition that held once holds until every cluster is labeled. */
   #trigger: GroupingTrigger | null = null;
+  /** A request failed without an answer: grouping sends no more. */
+  #requestFailed = false;
   #failedJobs = 0;
   #labeled = 0;
   #merged = 0;
@@ -156,7 +161,7 @@ export class ConversationGroupingRun {
     let sent = 0;
     // One step past the limit merges what the last answer tied together.
     for (;;) {
-      const job = await this.#next(sent < limit);
+      const job = await this.#next(sent < limit && !this.#requestFailed);
       if (job === null) return sent;
       sent += 1;
       await (job.kind === "labeling" ? this.#label(job) : this.#compare(job));
@@ -408,8 +413,10 @@ export class ConversationGroupingRun {
   }
 
   /**
-   * One request. An answer nobody can use only fails this job; anything
-   * else is returned to be thrown once the job is recorded as failed.
+   * One request. An answer nobody can use only fails this job. A request
+   * without an answer (a timeout, an outage) also ends grouping, but not the
+   * run: ready jobs are still tried. Anything else is returned to be thrown
+   * once the job is recorded as failed.
    */
   async #ask<T>(
     request: Parameters<ConversationProviderSession["send"]>[0],
@@ -420,9 +427,16 @@ export class ConversationGroupingRun {
       const response = await this.#options.session.send(request, characters);
       return { output: parse(response.outputText) };
     } catch (error) {
+      if (
+        error instanceof LlmProviderError &&
+        error.code === "PROVIDER_REQUEST_FAILED"
+      ) {
+        this.#requestFailed = true;
+        return {};
+      }
       return error instanceof ConversationProviderOutputError ||
         error instanceof SensitiveContentTransmissionError ||
-        (error instanceof LlmProviderError && error.failureKind === "model")
+        (error instanceof LlmProviderError && isUnusableAnswer(error))
         ? {}
         : { stop: error };
     }
