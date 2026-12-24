@@ -187,7 +187,7 @@ function assertLiveModePreconditions(
   env: Readonly<NodeJS.ProcessEnv>,
 ): void {
   if (parsed.mode !== "live") return;
-  if (isTruthyEnvironment(env.CI) || isTruthyEnvironment(env.GITHUB_ACTIONS)) {
+  if (isCiEnvironment(env)) {
     throw new UsageError(
       "BASELINE_LIVE_CAPTURE_BLOCKED_IN_CI: live provider capture is forbidden in CI environments",
     );
@@ -197,6 +197,11 @@ function assertLiveModePreconditions(
       "BASELINE_CLOUD_CONSENT_REQUIRED: pass --consent-cloud-transmission to send the anonymized corpus to the provider",
     );
   }
+}
+
+/** True in CI, where no recording tool may reach a provider. */
+export function isCiEnvironment(env: Readonly<NodeJS.ProcessEnv>): boolean {
+  return isTruthyEnvironment(env.CI) || isTruthyEnvironment(env.GITHUB_ACTIONS);
 }
 
 function isTruthyEnvironment(value: string | undefined): boolean {

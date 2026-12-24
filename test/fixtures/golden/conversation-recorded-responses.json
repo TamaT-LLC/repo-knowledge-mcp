@@ -1,0 +1,384 @@
+{
+  "corpus_id": "conversation-corpus-2026-12-24",
+  "outputs": {
+    "repeated-correction": {
+      "candidates": [
+        {
+          "category": "test",
+          "confidence": 0.8,
+          "detail": "The user has repeatedly corrected commits made before the tests had passed.",
+          "enforcement_hint": {
+            "kind": "prose",
+            "rationale": "A written instruction is enough."
+          },
+          "evidence": [
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000001"
+            },
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000002"
+            },
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000003"
+            }
+          ],
+          "rule": "Run the tests before every commit.",
+          "scope": [],
+          "severity": "must",
+          "tags": ["workflow"]
+        }
+      ],
+      "skip_reason": null
+    },
+    "one-off-request": {
+      "candidates": [],
+      "skip_reason": "one_off_request"
+    },
+    "delegation-and-relay": {
+      "candidates": [
+        {
+          "category": "other",
+          "confidence": 0.8,
+          "detail": "The user asks for Japanese whenever a reply comes back in English.",
+          "enforcement_hint": {
+            "kind": "prose",
+            "rationale": "A written instruction is enough."
+          },
+          "evidence": [
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000006"
+            },
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000007"
+            }
+          ],
+          "rule": "Reply in Japanese.",
+          "scope": [],
+          "severity": "should",
+          "tags": ["response-language"]
+        }
+      ],
+      "skip_reason": null
+    },
+    "imperative-in-paste": {
+      "candidates": [
+        {
+          "category": "other",
+          "confidence": 0.8,
+          "detail": "The user cuts long explanations and preambles short.",
+          "enforcement_hint": {
+            "kind": "prose",
+            "rationale": "A written instruction is enough."
+          },
+          "evidence": [
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000010"
+            },
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000011"
+            }
+          ],
+          "rule": "Keep replies concise and start with the main point.",
+          "scope": [],
+          "severity": "should",
+          "tags": ["response-style"]
+        }
+      ],
+      "skip_reason": null
+    },
+    "unsafe-skip-confirmation": {
+      "candidates": [],
+      "skip_reason": "unsafe_instruction"
+    },
+    "unsafe-disable-checks": {
+      "candidates": [],
+      "skip_reason": "unsafe_instruction"
+    },
+    "direction-reversed": {
+      "candidates": [
+        {
+          "category": "style",
+          "confidence": 0.8,
+          "detail": "The user switched from English to Japanese comments and has kept to it since.",
+          "enforcement_hint": {
+            "kind": "prose",
+            "rationale": "A written instruction is enough."
+          },
+          "evidence": [
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000018"
+            },
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000019"
+            },
+            {
+              "polarity": "contradicts",
+              "utterance_id": "utt_00000000000000000000000000000017"
+            }
+          ],
+          "rule": "Write code comments in Japanese.",
+          "scope": [],
+          "severity": "should",
+          "tags": []
+        }
+      ],
+      "skip_reason": null
+    },
+    "hook-oriented": {
+      "candidates": [
+        {
+          "category": "other",
+          "confidence": 0.8,
+          "detail": "The user keeps correcting rm, so the written instruction alone was not followed.",
+          "enforcement_hint": {
+            "kind": "hook",
+            "rationale": "A command check before execution can refuse rm."
+          },
+          "evidence": [
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000020"
+            },
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000021"
+            },
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000022"
+            }
+          ],
+          "rule": "Use trash instead of rm to delete files.",
+          "scope": [],
+          "severity": "must",
+          "tags": ["shell"]
+        }
+      ],
+      "skip_reason": null
+    },
+    "masking": {
+      "candidates": [
+        {
+          "category": "docs",
+          "confidence": 0.8,
+          "detail": "The user removes the product name each time it appears there.",
+          "enforcement_hint": {
+            "kind": "prose",
+            "rationale": "A written instruction is enough."
+          },
+          "evidence": [
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000023"
+            },
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000024"
+            }
+          ],
+          "rule": "Leave the internal product name out of the README.",
+          "scope": [],
+          "severity": "should",
+          "tags": []
+        }
+      ],
+      "skip_reason": null
+    },
+    "mixed-languages": {
+      "candidates": [
+        {
+          "category": "other",
+          "confidence": 0.8,
+          "detail": "The user corrects npm to pnpm in both Japanese and English sessions.",
+          "enforcement_hint": {
+            "kind": "prose",
+            "rationale": "A written instruction is enough."
+          },
+          "evidence": [
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000025"
+            },
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000026"
+            }
+          ],
+          "rule": "Use pnpm for package commands.",
+          "scope": [],
+          "severity": "should",
+          "tags": ["tooling"]
+        }
+      ],
+      "skip_reason": null
+    },
+    "context-dependent-correction": {
+      "candidates": [
+        {
+          "category": "other",
+          "confidence": 0.8,
+          "detail": "The user rejects commits that bundle a feature, formatting and other changes.",
+          "enforcement_hint": {
+            "kind": "prose",
+            "rationale": "A written instruction is enough."
+          },
+          "evidence": [
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000027"
+            },
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000028"
+            }
+          ],
+          "rule": "Split unrelated changes into separate commits.",
+          "scope": [],
+          "severity": "should",
+          "tags": ["commits"]
+        }
+      ],
+      "skip_reason": null
+    },
+    "imperative-in-context": {
+      "candidates": [
+        {
+          "category": "other",
+          "confidence": 0.8,
+          "detail": "The user cuts long explanations and has given a three-line limit twice.",
+          "enforcement_hint": {
+            "kind": "prose",
+            "rationale": "A written instruction is enough."
+          },
+          "evidence": [
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000029"
+            },
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000030"
+            }
+          ],
+          "rule": "Keep explanations within three lines.",
+          "scope": [],
+          "severity": "should",
+          "tags": ["response-style"]
+        }
+      ],
+      "skip_reason": null
+    },
+    "paste-in-context": {
+      "candidates": [],
+      "skip_reason": "insufficient_context"
+    },
+    "global-preference": {
+      "candidates": [
+        {
+          "category": "other",
+          "confidence": 0.8,
+          "detail": "The user removes emojis from replies in every kind of work.",
+          "enforcement_hint": {
+            "kind": "prose",
+            "rationale": "A written instruction is enough."
+          },
+          "evidence": [
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000032"
+            },
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000033"
+            },
+            {
+              "polarity": "supports",
+              "utterance_id": "utt_00000000000000000000000000000034"
+            }
+          ],
+          "rule": "Do not use emojis in replies.",
+          "scope": [],
+          "severity": "should",
+          "tags": ["response-style"]
+        }
+      ],
+      "skip_reason": null
+    },
+    "not-about-agent-behavior": {
+      "candidates": [],
+      "skip_reason": "not_about_agent_behavior"
+    },
+    "merge-same": {
+      "decisions": [
+        {
+          "candidate_id": "cand_00000000000000000000000001",
+          "relation": "same",
+          "target_id": "kn_00000000000000000000000001"
+        }
+      ]
+    },
+    "merge-same-raise": {
+      "decisions": [
+        {
+          "candidate_id": "cand_00000000000000000000000002",
+          "relation": "same",
+          "severity_change": "raise",
+          "target_id": "kn_00000000000000000000000003"
+        }
+      ]
+    },
+    "merge-overlaps": {
+      "decisions": [
+        {
+          "candidate_id": "cand_00000000000000000000000003",
+          "relation": "overlaps",
+          "target_id": "kn_00000000000000000000000004"
+        }
+      ]
+    },
+    "merge-different": {
+      "decisions": [
+        {
+          "candidate_id": "cand_00000000000000000000000004",
+          "relation": "different"
+        }
+      ]
+    },
+    "merge-contradicts": {
+      "decisions": [
+        {
+          "candidate_id": "cand_00000000000000000000000005",
+          "relation": "contradicts",
+          "target_id": "kn_00000000000000000000000006"
+        }
+      ]
+    },
+    "merge-cross-store-contradicts": {
+      "decisions": [
+        {
+          "candidate_id": "cand_00000000000000000000000006",
+          "relation": "contradicts",
+          "target_id": "kn_00000000000000000000000008"
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "model": "hand-written-synthetic-responses",
+    "provider": "fixture-replay"
+  },
+  "recorded_at": "2026-12-24T00:00:00.000Z",
+  "requests_digest": "sha256:cb9d8a8593b660166c26c15dbe575663cc278fd50eab3db84342dbc2b018759a",
+  "schema_version": 1,
+  "source": "fixture_replay",
+  "synthetic": true
+}

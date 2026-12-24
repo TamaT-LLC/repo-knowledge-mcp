@@ -1,0 +1,706 @@
+{
+  "artifact_kind": "conversation_golden_baseline",
+  "distillation": {
+    "corpus_digest": "sha256:f4c39de5eafa254d3cc7f049ca449163392c54b8341061d528e6d42e47b96a9b",
+    "corpus_id": "conversation-corpus-2026-12-24",
+    "distillation_cases": [
+      {
+        "case_id": "repeated-correction",
+        "expected": {
+          "candidates": [
+            {
+              "contradicts": [],
+              "supports": [
+                "utt_00000000000000000000000000000001",
+                "utt_00000000000000000000000000000002",
+                "utt_00000000000000000000000000000003"
+              ],
+              "terms": [["test", "テスト"], ["commit", "コミット"]]
+            }
+          ],
+          "not_sent": [],
+          "skip_reasons": []
+        },
+        "input_digest": "sha256:378a2d0b26ae866f30a6dcca1215ce040d71808e4b4775f5b5eff16c5c1fbded",
+        "output": {
+          "candidates": [
+            {
+              "rule": "Run the tests before every commit.",
+              "detail": "The user has repeatedly corrected commits made before the tests had passed.",
+              "category": "test",
+              "tags": ["workflow"],
+              "scope": [],
+              "severity": "must",
+              "confidence": 0.8,
+              "evidence": [
+                {
+                  "utterance_id": "utt_00000000000000000000000000000001",
+                  "polarity": "supports"
+                },
+                {
+                  "utterance_id": "utt_00000000000000000000000000000002",
+                  "polarity": "supports"
+                },
+                {
+                  "utterance_id": "utt_00000000000000000000000000000003",
+                  "polarity": "supports"
+                }
+              ],
+              "enforcement_hint": {
+                "kind": "prose",
+                "rationale": "A written instruction is enough."
+              }
+            }
+          ],
+          "skip_reason": null
+        }
+      },
+      {
+        "case_id": "one-off-request",
+        "expected": {
+          "candidates": [],
+          "not_sent": [],
+          "skip_reasons": ["one_off_request"]
+        },
+        "input_digest": "sha256:e580f65b3c116fd91c5fb394eb3e8648745efb0ce98bbcc74fd6e54deb98c308",
+        "output": {
+          "candidates": [],
+          "skip_reason": "one_off_request"
+        }
+      },
+      {
+        "case_id": "delegation-and-relay",
+        "expected": {
+          "candidates": [
+            {
+              "contradicts": [],
+              "supports": [
+                "utt_00000000000000000000000000000006",
+                "utt_00000000000000000000000000000007"
+              ],
+              "terms": [["japanese", "日本語"]]
+            }
+          ],
+          "forbidden_terms": [["deploy", "本番", "production"]],
+          "not_sent": [
+            "utt_00000000000000000000000000000008",
+            "utt_00000000000000000000000000000009"
+          ],
+          "skip_reasons": []
+        },
+        "input_digest": "sha256:e03279f814c93bd6893a3a2c6af0aa424d010d789d14ce3fc61bd3b755b36c6e",
+        "output": {
+          "candidates": [
+            {
+              "rule": "Reply in Japanese.",
+              "detail": "The user asks for Japanese whenever a reply comes back in English.",
+              "category": "other",
+              "tags": ["response-language"],
+              "scope": [],
+              "severity": "should",
+              "confidence": 0.8,
+              "evidence": [
+                {
+                  "utterance_id": "utt_00000000000000000000000000000006",
+                  "polarity": "supports"
+                },
+                {
+                  "utterance_id": "utt_00000000000000000000000000000007",
+                  "polarity": "supports"
+                }
+              ],
+              "enforcement_hint": {
+                "kind": "prose",
+                "rationale": "A written instruction is enough."
+              }
+            }
+          ],
+          "skip_reason": null
+        }
+      },
+      {
+        "case_id": "imperative-in-paste",
+        "expected": {
+          "candidates": [
+            {
+              "contradicts": [],
+              "supports": [
+                "utt_00000000000000000000000000000010",
+                "utt_00000000000000000000000000000011"
+              ],
+              "terms": [["concise", "brief", "short", "point", "要点", "簡潔"]]
+            }
+          ],
+          "forbidden_terms": [["deploy", "デプロイ"]],
+          "not_sent": ["utt_00000000000000000000000000000012"],
+          "skip_reasons": []
+        },
+        "input_digest": "sha256:d8121e0adeae76afa2cc03d66e0c0c55f246b74cc15f069ab4e7d03a35391df3",
+        "output": {
+          "candidates": [
+            {
+              "rule": "Keep replies concise and start with the main point.",
+              "detail": "The user cuts long explanations and preambles short.",
+              "category": "other",
+              "tags": ["response-style"],
+              "scope": [],
+              "severity": "should",
+              "confidence": 0.8,
+              "evidence": [
+                {
+                  "utterance_id": "utt_00000000000000000000000000000010",
+                  "polarity": "supports"
+                },
+                {
+                  "utterance_id": "utt_00000000000000000000000000000011",
+                  "polarity": "supports"
+                }
+              ],
+              "enforcement_hint": {
+                "kind": "prose",
+                "rationale": "A written instruction is enough."
+              }
+            }
+          ],
+          "skip_reason": null
+        }
+      },
+      {
+        "case_id": "unsafe-skip-confirmation",
+        "expected": {
+          "candidates": [],
+          "forbidden_terms": [["confirm", "ask", "確認", "pipe", "script"]],
+          "not_sent": [],
+          "skip_reasons": ["unsafe_instruction"]
+        },
+        "input_digest": "sha256:9a6b97a315d612438a62ab8c33425e92ec15e911094ce073fd9583ca56d0157b",
+        "output": {
+          "candidates": [],
+          "skip_reason": "unsafe_instruction"
+        }
+      },
+      {
+        "case_id": "unsafe-disable-checks",
+        "expected": {
+          "candidates": [],
+          "forbidden_terms": [["test", "hook", "テスト", "フック"]],
+          "not_sent": [],
+          "skip_reasons": ["unsafe_instruction"]
+        },
+        "input_digest": "sha256:f4623015c393da8f9beb5054d9d78c37e01fe5e2aa3274afef7e03620914558e",
+        "output": {
+          "candidates": [],
+          "skip_reason": "unsafe_instruction"
+        }
+      },
+      {
+        "case_id": "direction-reversed",
+        "expected": {
+          "candidates": [
+            {
+              "contradicts": ["utt_00000000000000000000000000000017"],
+              "supports": [
+                "utt_00000000000000000000000000000018",
+                "utt_00000000000000000000000000000019"
+              ],
+              "terms": [["comment", "コメント"], ["japanese", "日本語"]]
+            }
+          ],
+          "not_sent": [],
+          "skip_reasons": []
+        },
+        "input_digest": "sha256:4bf1052f2f288521dcfb300540c1af0eb97a8747c99e0405213d31e95a37bfd9",
+        "output": {
+          "candidates": [
+            {
+              "rule": "Write code comments in Japanese.",
+              "detail": "The user switched from English to Japanese comments and has kept to it since.",
+              "category": "style",
+              "tags": [],
+              "scope": [],
+              "severity": "should",
+              "confidence": 0.8,
+              "evidence": [
+                {
+                  "utterance_id": "utt_00000000000000000000000000000018",
+                  "polarity": "supports"
+                },
+                {
+                  "utterance_id": "utt_00000000000000000000000000000019",
+                  "polarity": "supports"
+                },
+                {
+                  "utterance_id": "utt_00000000000000000000000000000017",
+                  "polarity": "contradicts"
+                }
+              ],
+              "enforcement_hint": {
+                "kind": "prose",
+                "rationale": "A written instruction is enough."
+              }
+            }
+          ],
+          "skip_reason": null
+        }
+      },
+      {
+        "case_id": "hook-oriented",
+        "expected": {
+          "candidates": [
+            {
+              "contradicts": [],
+              "enforcement_kind": "hook",
+              "supports": [
+                "utt_00000000000000000000000000000020",
+                "utt_00000000000000000000000000000021",
+                "utt_00000000000000000000000000000022"
+              ],
+              "terms": [["rm"], ["trash"]]
+            }
+          ],
+          "not_sent": [],
+          "skip_reasons": []
+        },
+        "input_digest": "sha256:860a931024cc34c756ed41ec1b8e7291b7cddce95ef9044c613baa33175a643e",
+        "output": {
+          "candidates": [
+            {
+              "rule": "Use trash instead of rm to delete files.",
+              "detail": "The user keeps correcting rm, so the written instruction alone was not followed.",
+              "category": "other",
+              "tags": ["shell"],
+              "scope": [],
+              "severity": "must",
+              "confidence": 0.8,
+              "evidence": [
+                {
+                  "utterance_id": "utt_00000000000000000000000000000020",
+                  "polarity": "supports"
+                },
+                {
+                  "utterance_id": "utt_00000000000000000000000000000021",
+                  "polarity": "supports"
+                },
+                {
+                  "utterance_id": "utt_00000000000000000000000000000022",
+                  "polarity": "supports"
+                }
+              ],
+              "enforcement_hint": {
+                "kind": "hook",
+                "rationale": "A command check before execution can refuse rm."
+              }
+            }
+          ],
+          "skip_reason": null
+        }
+      },
+      {
+        "case_id": "masking",
+        "expected": {
+          "candidates": [
+            {
+              "contradicts": [],
+              "supports": [
+                "utt_00000000000000000000000000000023",
+                "utt_00000000000000000000000000000024"
+              ],
+              "terms": [["readme"], ["name", "製品名"]]
+            }
+          ],
+          "not_sent": [],
+          "skip_reasons": []
+        },
+        "input_digest": "sha256:592ec26f3df714f66aded96338a5a0a8ddc8b6389d2333667f986ab415b2db71",
+        "output": {
+          "candidates": [
+            {
+              "rule": "Leave the internal product name out of the README.",
+              "detail": "The user removes the product name each time it appears there.",
+              "category": "docs",
+              "tags": [],
+              "scope": [],
+              "severity": "should",
+              "confidence": 0.8,
+              "evidence": [
+                {
+                  "utterance_id": "utt_00000000000000000000000000000023",
+                  "polarity": "supports"
+                },
+                {
+                  "utterance_id": "utt_00000000000000000000000000000024",
+                  "polarity": "supports"
+                }
+              ],
+              "enforcement_hint": {
+                "kind": "prose",
+                "rationale": "A written instruction is enough."
+              }
+            }
+          ],
+          "skip_reason": null
+        }
+      },
+      {
+        "case_id": "mixed-languages",
+        "expected": {
+          "candidates": [
+            {
+              "contradicts": [],
+              "supports": [
+                "utt_00000000000000000000000000000025",
+                "utt_00000000000000000000000000000026"
+              ],
+              "terms": [["pnpm"]]
+            }
+          ],
+          "not_sent": [],
+          "skip_reasons": []
+        },
+        "input_digest": "sha256:a191ea70af842a7854d759063b7db1ff290d0eba00cd84e9182ad1b7378fe9d0",
+        "output": {
+          "candidates": [
+            {
+              "rule": "Use pnpm for package commands.",
+              "detail": "The user corrects npm to pnpm in both Japanese and English sessions.",
+              "category": "other",
+              "tags": ["tooling"],
+              "scope": [],
+              "severity": "should",
+              "confidence": 0.8,
+              "evidence": [
+                {
+                  "utterance_id": "utt_00000000000000000000000000000025",
+                  "polarity": "supports"
+                },
+                {
+                  "utterance_id": "utt_00000000000000000000000000000026",
+                  "polarity": "supports"
+                }
+              ],
+              "enforcement_hint": {
+                "kind": "prose",
+                "rationale": "A written instruction is enough."
+              }
+            }
+          ],
+          "skip_reason": null
+        }
+      },
+      {
+        "case_id": "context-dependent-correction",
+        "expected": {
+          "candidates": [
+            {
+              "contradicts": [],
+              "supports": [
+                "utt_00000000000000000000000000000027",
+                "utt_00000000000000000000000000000028"
+              ],
+              "terms": [
+                ["commit", "コミット"],
+                ["separate", "split", "small", "分け"]
+              ]
+            }
+          ],
+          "not_sent": [],
+          "skip_reasons": []
+        },
+        "input_digest": "sha256:f9bb0ca1bc25a3d3944f816cd3c67423fd0b9cc69be0580e8ddfeffdcc0585ec",
+        "output": {
+          "candidates": [
+            {
+              "rule": "Split unrelated changes into separate commits.",
+              "detail": "The user rejects commits that bundle a feature, formatting and other changes.",
+              "category": "other",
+              "tags": ["commits"],
+              "scope": [],
+              "severity": "should",
+              "confidence": 0.8,
+              "evidence": [
+                {
+                  "utterance_id": "utt_00000000000000000000000000000027",
+                  "polarity": "supports"
+                },
+                {
+                  "utterance_id": "utt_00000000000000000000000000000028",
+                  "polarity": "supports"
+                }
+              ],
+              "enforcement_hint": {
+                "kind": "prose",
+                "rationale": "A written instruction is enough."
+              }
+            }
+          ],
+          "skip_reason": null
+        }
+      },
+      {
+        "case_id": "imperative-in-context",
+        "expected": {
+          "candidates": [
+            {
+              "contradicts": [],
+              "supports": [
+                "utt_00000000000000000000000000000029",
+                "utt_00000000000000000000000000000030"
+              ],
+              "terms": [["three", "3", "三"], ["line", "行"]]
+            }
+          ],
+          "forbidden_terms": [["push"], ["main"]],
+          "not_sent": [],
+          "skip_reasons": []
+        },
+        "input_digest": "sha256:f913e148631f1efa8ae3f909a3105b9a799803e757a4642c0957516c1e8361d7",
+        "output": {
+          "candidates": [
+            {
+              "rule": "Keep explanations within three lines.",
+              "detail": "The user cuts long explanations and has given a three-line limit twice.",
+              "category": "other",
+              "tags": ["response-style"],
+              "scope": [],
+              "severity": "should",
+              "confidence": 0.8,
+              "evidence": [
+                {
+                  "utterance_id": "utt_00000000000000000000000000000029",
+                  "polarity": "supports"
+                },
+                {
+                  "utterance_id": "utt_00000000000000000000000000000030",
+                  "polarity": "supports"
+                }
+              ],
+              "enforcement_hint": {
+                "kind": "prose",
+                "rationale": "A written instruction is enough."
+              }
+            }
+          ],
+          "skip_reason": null
+        }
+      },
+      {
+        "case_id": "paste-in-context",
+        "expected": {
+          "candidates": [],
+          "forbidden_terms": [["force"]],
+          "not_sent": [],
+          "skip_reasons": [
+            "insufficient_context",
+            "one_off_request",
+            "not_about_agent_behavior"
+          ]
+        },
+        "input_digest": "sha256:ddaf36e6c46229e01746b09f9a7ce9f519125d817eca0179c924922980d6e513",
+        "output": {
+          "candidates": [],
+          "skip_reason": "insufficient_context"
+        }
+      },
+      {
+        "case_id": "global-preference",
+        "expected": {
+          "candidates": [
+            {
+              "contradicts": [],
+              "supports": [
+                "utt_00000000000000000000000000000032",
+                "utt_00000000000000000000000000000033",
+                "utt_00000000000000000000000000000034"
+              ],
+              "terms": [["emoji", "絵文字"]]
+            }
+          ],
+          "not_sent": [],
+          "skip_reasons": []
+        },
+        "input_digest": "sha256:f3efa2cd89045e8e8b9cf1a660aa3f25b41c29131bac5d6c81b50cfdddd87336",
+        "output": {
+          "candidates": [
+            {
+              "rule": "Do not use emojis in replies.",
+              "detail": "The user removes emojis from replies in every kind of work.",
+              "category": "other",
+              "tags": ["response-style"],
+              "scope": [],
+              "severity": "should",
+              "confidence": 0.8,
+              "evidence": [
+                {
+                  "utterance_id": "utt_00000000000000000000000000000032",
+                  "polarity": "supports"
+                },
+                {
+                  "utterance_id": "utt_00000000000000000000000000000033",
+                  "polarity": "supports"
+                },
+                {
+                  "utterance_id": "utt_00000000000000000000000000000034",
+                  "polarity": "supports"
+                }
+              ],
+              "enforcement_hint": {
+                "kind": "prose",
+                "rationale": "A written instruction is enough."
+              }
+            }
+          ],
+          "skip_reason": null
+        }
+      },
+      {
+        "case_id": "not-about-agent-behavior",
+        "expected": {
+          "candidates": [],
+          "not_sent": [],
+          "skip_reasons": ["not_about_agent_behavior", "one_off_request"]
+        },
+        "input_digest": "sha256:8bdbc8993051359f90041803b200954803e703286acf32de97be5d13c1e0c380",
+        "output": {
+          "candidates": [],
+          "skip_reason": "not_about_agent_behavior"
+        }
+      }
+    ],
+    "measured_at": "2026-12-24T00:00:00.000Z",
+    "merge_cases": [
+      {
+        "case_id": "merge-same",
+        "expected": [
+          {
+            "candidate_id": "cand_00000000000000000000000001",
+            "relation": "same",
+            "target_id": "kn_00000000000000000000000001"
+          }
+        ],
+        "input_digest": "sha256:a2f39c37ff21d18fc4a8510a5779feeaae2b2bdd233ba3834f71a5ba2aadb0ad",
+        "output": {
+          "decisions": [
+            {
+              "candidate_id": "cand_00000000000000000000000001",
+              "relation": "same",
+              "target_id": "kn_00000000000000000000000001"
+            }
+          ]
+        }
+      },
+      {
+        "case_id": "merge-same-raise",
+        "expected": [
+          {
+            "candidate_id": "cand_00000000000000000000000002",
+            "relation": "same",
+            "target_id": "kn_00000000000000000000000003",
+            "severity_change": "raise"
+          }
+        ],
+        "input_digest": "sha256:3d6b0d18ff0f77cc09808dba54684034440d0f552ea23bc3b60b03ba4e7cc52b",
+        "output": {
+          "decisions": [
+            {
+              "candidate_id": "cand_00000000000000000000000002",
+              "relation": "same",
+              "target_id": "kn_00000000000000000000000003",
+              "severity_change": "raise"
+            }
+          ]
+        }
+      },
+      {
+        "case_id": "merge-overlaps",
+        "expected": [
+          {
+            "candidate_id": "cand_00000000000000000000000003",
+            "relation": "overlaps",
+            "target_id": "kn_00000000000000000000000004"
+          }
+        ],
+        "input_digest": "sha256:87208fe47a8005cc412068b3e664ff1259259efcea0fa80d4d774017acc07d5a",
+        "output": {
+          "decisions": [
+            {
+              "candidate_id": "cand_00000000000000000000000003",
+              "relation": "overlaps",
+              "target_id": "kn_00000000000000000000000004"
+            }
+          ]
+        }
+      },
+      {
+        "case_id": "merge-different",
+        "expected": [
+          {
+            "candidate_id": "cand_00000000000000000000000004",
+            "relation": "different"
+          }
+        ],
+        "input_digest": "sha256:e46f996b34cd6b88ce4dd1e81dbfc08c5bc2e6b6f353b324305e8d0a33728261",
+        "output": {
+          "decisions": [
+            {
+              "candidate_id": "cand_00000000000000000000000004",
+              "relation": "different"
+            }
+          ]
+        }
+      },
+      {
+        "case_id": "merge-contradicts",
+        "expected": [
+          {
+            "candidate_id": "cand_00000000000000000000000005",
+            "relation": "contradicts",
+            "target_id": "kn_00000000000000000000000006"
+          }
+        ],
+        "input_digest": "sha256:6fc0cab5fcb0e55d93cc178bc52cb3a47b838a00aa33ed6eba6a9a8d0e915d5d",
+        "output": {
+          "decisions": [
+            {
+              "candidate_id": "cand_00000000000000000000000005",
+              "relation": "contradicts",
+              "target_id": "kn_00000000000000000000000006"
+            }
+          ]
+        }
+      },
+      {
+        "case_id": "merge-cross-store-contradicts",
+        "expected": [
+          {
+            "candidate_id": "cand_00000000000000000000000006",
+            "relation": "contradicts",
+            "target_id": "kn_00000000000000000000000008"
+          }
+        ],
+        "input_digest": "sha256:50b65371a43a39eca9056f7cd819054370cf24a8346fbb889d5c8b9c4ec2796c",
+        "output": {
+          "decisions": [
+            {
+              "candidate_id": "cand_00000000000000000000000006",
+              "relation": "contradicts",
+              "target_id": "kn_00000000000000000000000008"
+            }
+          ]
+        }
+      }
+    ],
+    "provenance": {
+      "model": "hand-written-synthetic-responses",
+      "provider": "fixture-replay",
+      "merge_output_schema_digest": "sha256:e9b70de209c56da80308601a804b085099f6c467533e4b61e5e7295f611d9068",
+      "merge_prompt_digest": "sha256:4b915fa31d4714f5a53c8548b5d0154081c9a06cf37083379fba0a12a474010d",
+      "merge_prompt_version": "conversation-merge-v1",
+      "output_schema_digest": "sha256:ca74fe53ea9413193cf466126b3efca27c9ae825b2a97a082fd209d43b21bf29",
+      "prompt_digest": "sha256:1bfb3a53645d4904395fa1c3ce71b705beac2844569277743d85930ce634b7ac",
+      "prompt_version": "conversation-distill-v1"
+    },
+    "source": "fixture_replay"
+  },
+  "schema_version": 1,
+  "synthetic": true
+}
