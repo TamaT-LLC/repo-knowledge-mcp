@@ -224,11 +224,12 @@ interface StoredCopy extends UtteranceCopy {
   readonly id: string;
 }
 
-/** Same source and text, within 10 minutes, and the same project or session. */
+/**
+ * Whether two copies of one text from one source (see `copyKey`) are one
+ * utterance: within 10 minutes, and in the same project or session.
+ */
 function sameUtterance(left: UtteranceCopy, right: UtteranceCopy): boolean {
   return (
-    left.source === right.source &&
-    left.digest === right.digest &&
     Math.abs(left.time - right.time) <= DUPLICATE_WINDOW_MS &&
     ((left.project !== null && left.project === right.project) ||
       (left.session !== null && left.session === right.session))
@@ -298,6 +299,7 @@ function storedIndex(
   };
 }
 
+/** Copies that may be one utterance share a source and a text. */
 function copyKey(copy: UtteranceCopy): string {
   return `${copy.source}\0${copy.digest}`;
 }

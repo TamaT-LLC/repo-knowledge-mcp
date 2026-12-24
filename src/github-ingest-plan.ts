@@ -302,6 +302,10 @@ function completeSnapshotThreadIds(snapshot: PullRequestSnapshot): string[] {
   ].sort(compareCodeUnits);
 }
 
+/**
+ * What a review says, without when it was read. The snapshot's own lists add
+ * nothing: they name exactly the threads digested here.
+ */
 function currentSemanticDigest(
   normalized: NormalizedGitHubPullRequestSnapshot,
 ): string {
@@ -314,7 +318,6 @@ function currentSemanticDigest(
     pull_request: stablePullRequest(
       normalized.records.pullRequests[0]!.payload,
     ),
-    snapshot: stableSnapshot(normalized.snapshot),
     threads: [...normalized.records.threadObservations]
       .sort((first, second) =>
         compareCodeUnits(first.payload.thread_id, second.payload.thread_id),
@@ -360,12 +363,8 @@ function previousSemanticDigest(
       )
       .map(stableComment),
     pull_request: stablePullRequest(pullRequest),
-    snapshot: stableSnapshot(previousSnapshot),
-    threads: threads
-      .sort((first, second) =>
-        compareCodeUnits(first.thread_id, second.thread_id),
-      )
-      .map(stableThread),
+    // Already in thread ID order.
+    threads: threads.map(stableThread),
   });
 }
 
@@ -409,15 +408,5 @@ function stableComment(value: CommentObservation): unknown {
     thread_id: value.thread_id,
     updated_at: value.updated_at,
     url: value.url,
-  };
-}
-
-function stableSnapshot(value: PullRequestSnapshot): unknown {
-  return {
-    complete: value.complete,
-    pr_number: value.pr_number,
-    repo_id: value.repo_id,
-    review_summary_ids: value.review_summary_ids,
-    thread_ids: value.thread_ids,
   };
 }

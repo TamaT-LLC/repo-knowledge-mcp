@@ -15,7 +15,10 @@ const NOON = "2026-08-06T12:00:00.000Z";
 describe("currentPullRequestSnapshotId", () => {
   it("follows the snapshot the pull request points at", () => {
     const store = storeWith(
-      [pullRequestSnapshot("snap_old"), pullRequestSnapshot("snap_new")],
+      [
+        pullRequestSnapshot("snap_new"),
+        pullRequestSnapshot("snap_old", "2026-08-06T11:00:00.000Z"),
+      ],
       "snap_old",
     );
 
@@ -40,6 +43,14 @@ describe("currentPullRequestSnapshotId", () => {
     expect(currentPullRequestSnapshotId(store, REPO_ID, 7)).toBe("snap_b");
   });
 
+  it("does not fall back past the snapshot the pull request points at", () => {
+    const store = storeWith([pullRequestSnapshot("snap_a")], "snap_missing");
+
+    expect(currentPullRequestSnapshotId(store, REPO_ID, 7)).toBe(
+      "snap_missing",
+    );
+  });
+
   it("returns null for another repository or pull request", () => {
     const store = storeWith([pullRequestSnapshot("snap_a")], "snap_a");
 
@@ -51,7 +62,7 @@ describe("currentPullRequestSnapshotId", () => {
 describe("snapshotContainsThread", () => {
   const snapshot = {
     ...pullRequestSnapshot("snap_a"),
-    review_summary_ids: ["review-1"],
+    review_summary_ids: ["review-1", "review-2"],
     thread_ids: ["thread-1"],
   };
 

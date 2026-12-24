@@ -34,6 +34,7 @@ describe("collectConnection", () => {
       collectConnection(source(page(["a", "a"], null), neverFetched)),
     ).rejects.toMatchObject({
       code: "DUPLICATE_GRAPHQL_NODE",
+      message: expect.stringContaining("item a"),
       operation: "initial items page",
     });
     await expect(
@@ -46,12 +47,28 @@ describe("collectConnection", () => {
     });
   });
 
+  it("stops a listing that never ends", async () => {
+    let pages = 1;
+
+    await expect(
+      collectConnection(
+        source(page([], "cursor-1"), async () => page([], `cursor-${++pages}`)),
+      ),
+    ).rejects.toMatchObject({
+      code: "GRAPHQL_PAGINATION_INVALID",
+      message: expect.stringContaining("page safety limit"),
+    });
+  });
+
   it("rejects a cursor that repeats", async () => {
     await expect(
       collectConnection(
         source(page(["a"], "cursor-1"), async () => page([], "cursor-1")),
       ),
-    ).rejects.toMatchObject({ code: "GRAPHQL_PAGINATION_INVALID" });
+    ).rejects.toMatchObject({
+      code: "GRAPHQL_PAGINATION_INVALID",
+      message: expect.stringContaining("cursor"),
+    });
   });
 });
 
