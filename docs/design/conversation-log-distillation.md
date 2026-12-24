@@ -647,6 +647,19 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - `ingest-conversations` の purge の再実行にも canonical への後続処理（evidence の withdrawn）を渡す。送信の方針（`repoPolicies` と `excludeProjects` の名前）は `distill-conversations` と prepare で同じ関数を使う
 - doctor と `conversations status` の鍵の警告は、登録済みリポジトリと global のストアを書き込まずに読み、`CONVERSATION_EVIDENCE_KEY_MISSING` と `CONVERSATION_EVIDENCE_KEY_MISMATCH` とする。鍵が使えない場合は既存の警告に任せる
 
+実装（PR4e）では、ストアをまたぐ矛盾について次のように決めた。
+
+- 相手のストアは、canonical のファイルを一度読み取り、メモリ上に作った projection で検索する。既存の読み取り経路（projection の自動再構築を含む）は writer lock を取り、lock なしで `index.sqlite` を再構築すると、lock を持つ書き込み側が読む projection を古い内容に戻しうるためである。相手のストアには、lock も `index.sqlite` も含めて何も書かない
+- 相手のストアは、job のストアの writer lock を取る前に読む。その lock は相手のストアの変更を防がないため、lock の中で読んでも整合は変わらず、lock を持つ時間だけが延びる。書き込みの途中で読めなかった場合は 3 回まで読み直す。それでも読めなければ `CONVERSATION_REMOTE_STORE_UNREADABLE` で拒む。照合を省いて進めると、矛盾が記録されないまま失われるためである。エラーには、どのストアかを含めない。確定済みの応答の再送は、相手のストアが読めなくても返す
+- 相手のストアの選択と件数は、送信の方針が今許す発言（prepare が送る発言の選択と同じ）で決める。`excludeProjects` に当たるリポジトリと登録簿から外したリポジトリも相手にしない。許す発言が一つも残らないリポジトリの job は、グローバルストアとも照合しない
+- 相手のストアの候補は、候補ごとに全ストアの合計で最大 5 件とし、job のストアの候補とは別の枠にする。job の構成発言を根拠に持つルール（同じクラスタの以前の job が作ったもの）を先に入れ、残りを検索のスコア順に入れる。job のストアが同じ ID のナレッジを持つ場合は、`get_rules` と同じく job のストアのものとして扱う
+- `possible_matches` の項目に、相手のストアのものかどうかは書かない。prompt と `conversation-merge-v1` を変えないためである。相手のストアのルールに `same` と `severity_change: raise` が返された場合は、`severity_change` を無視して関連だけを記録する
+- 相手のストアとの関係では、候補の新旧にかかわらず候補を job のストアの新しい proposed として作る（同じストアの `contradicts` の手順 4 は使わない）。`related_ids` には相手のストアの ID を入れない
+- submit の応答と receipt に、任意の `cross_store_conflicts` と `cross_store_links`（`relation_id` の配列）を加える。記録がなければ省く
+- 一つの候補に付く relation は一つだけである。候補がリポジトリのルールと `same` で、同時にグローバルのルールと逆向きの場合、`same` を選ぶとストアをまたぐ矛盾は記録されない
+- `global_truncated` は、矛盾で除いた後に残った候補を返しきれなかったときだけ true とする。矛盾で除いた件数は `suppressed_global_count` で分かる
+- テーブルを加えたため `PROJECTION_SCHEMA_VERSION` は `6` になる。古い版へ戻したときの挙動は変わらない
+
 #### ConversationEvidence
 
 保存先は `events/conversation_evidence.jsonl` とする。
@@ -1338,7 +1351,7 @@ ID の形式は次のとおりとする。
 ロックと整合は次のとおりとする。
 
 - finalize は job のストアの writer lock だけを取り、相手のストアの writer lock は取らない
-- 相手のストアは既存の読み取り経路（projection の自動再構築を含む）で読む
+- 相手のストアは、canonical のファイルからメモリ上に作った projection で読む（PR4e で変えた。理由は「実装（PR4e）」を参照）
 - prepare と finalize の間に相手のナレッジの revision が変わった場合は、match set の digest が一致しないため、既存の finalize guard と同じく finalize を拒否して prepare からやり直す
 
 読み取り時の扱いは次のとおりとする。
@@ -1639,6 +1652,8 @@ interface ConversationFinalizeJob extends ConversationJobBase {
   merged_evidence?: string[],
   revision_proposals?: string[],
   conflicts?: string[],
+  cross_store_conflicts?: string[],               // relation_id。記録したときだけ
+  cross_store_links?: string[],                   // 同上
   held_count?: number,
 }
 ```

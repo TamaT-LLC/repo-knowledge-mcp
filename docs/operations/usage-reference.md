@@ -766,12 +766,24 @@ MCP client から取り込む場合は `serve --allow-conversation-ingest` で�
 
 `repo-knowledge serve --allow-conversation-distillation` で起動した MCP server だけが、`prepare_conversation_distillation` と `submit_conversation_distillation` を公開します。フラグがなければ tool 一覧は変わりません。フラグがあっても、`conversation-distillation.json` で `enabled`、`hostAssisted.enabled`、`hostAssisted.allowConversationContentTransmission`（global ストアには `hostAssisted.allowGlobalStore` も）を有効にしていなければ、prepare は `disabled` と足りない設定を返し、何も送りません。
 
+`hostAssisted.allowGlobalStore` を有効にすると、複数のプロジェクトの発言に加えて、照合の材料として他のリポジトリのストアにある active と proposed のルール本文も、現在のエージェントのコンテキストに渡ります。この範囲を許容できる場合だけ有効にしてください。
+
 1. `prepare_conversation_distillation`（`limit` は 1 から 3、既定 1）が job を lease し、マスク済みの発言（設定が有効なら直前のアシスタント発言の文脈も）を返します。1 job の送信量は 8,000 字までで、超える分は古い発言の文脈から、次に古い発言から落とします。送信を拒否したリポジトリ、除外したプロジェクト、未登録のリポジトリの発言は入れません。返した字数は `conversations status` の `transmitted_characters.host_assisted` に加算します。purge、取り込み、`reset-key` の実行中は、それが終わるまで待ちます（lock を待ちきれない場合は再試行できるエラーを返します）。purge が条件を保存した後の prepare は、その条件に当たる発言を含む job を返しません。global ストアの job は `store: "global"` を指定したときだけ返します。`store` を省くと、`repo` や `workspace_path`（どちらもなければ server の起動時に決まったリポジトリ）で解決したリポジトリのストアだけを対象にするため、`hostAssisted.allowGlobalStore` を有効にしていても global の job は返りません。
 2. エージェントが返された instructions と output schema に従って候補を作り、`submit_conversation_distillation`（`phase: "extract"`）で送ります。ローカル検証（その lease の prepare で返していない発言 ID、文脈だけを根拠にした候補、貼り付けだけの根拠、global での固有名やパス、危険な操作、送信前の検査で見つかる機密情報）に通らない候補は捨てます。server を再起動すると、再起動前に prepare した extract の submit は `STALE_LEASE` になります。lease の期限が切れてから prepare し直してください。
-3. 候補が残ると `merge_decision_required` と既存ナレッジの候補が返ります。既存ナレッジの候補に送信前の検査で見つかる機密情報があれば、それを返さずに job を失敗にし、`SENSITIVE_CONTENT_DETECTED` を返します（lease し直した finalize の prepare では `blocked_jobs` の `sensitive_content_detected`）。候補ごとに `different`、`overlaps`、`same`、`contradicts` を決め、`phase: "finalize"` で送ります。新しいルールは常に `proposed` で、active なルールは書き換えず、変更提案（revision proposal）として review に出します。
+3. 候補が残ると `merge_decision_required` と既存ナレッジの候補が返ります。既存ナレッジの候補に送信前の検査で見つかる機密情報があれば、それを返さずに job を失敗にし、`SENSITIVE_CONTENT_DETECTED` を返します（lease し直した finalize の prepare では `blocked_jobs` の `sensitive_content_detected`）。候補ごとに `different`、`overlaps`、`same`、`contradicts` を決め、`phase: "finalize"` で送ります。新しいルールは常に `proposed` で、active なルールは書き換えず、変更提案（revision proposal）として review に出します。既存ナレッジの候補には、[別のストアのルール](#cross-store-conflicts)も入ります。候補を出したルールが prepare や extract の後に変わっていれば、finalize は `CONVERSATION_MATCH_SET_CHANGED` になります。照合する別のストアを読めない場合は `CONVERSATION_REMOTE_STORE_UNREADABLE` になります。`repo-knowledge doctor` で原因を確かめ、lease の期限内なら同じ request を再送し、切れていれば prepare し直してください。
 4. 同じ `submission_id` の再送は確定済みの結果を返します。purge の条件に当たった発言を含む job の submit は、どちらの場合も候補を一つも確定しません。purge が条件を保存したが終わっていない間（lease が有効なまま）は、submit が job を `superseded_context` で終わらせます。extract ではこの結果を receipt に残すため再送でも同じ結果が返りますが、finalize では receipt を書かないため、再送は `STALE_LEASE` になります。purge が終わった後は job がすでに failed になっているため、submit は lease の検査で `STALE_LEASE` を返します。`reset-key` の途中では prepare と submit を拒否します。
 
 `doctor` と `conversations status` は、鍵がないのに active な会話 evidence がある場合と、別の鍵の世代の evidence がある場合に警告し、`conversations reset-key` を案内します。読めないストアがあっても残りのストアは照合を続け、そのストアを照合できなかったことも警告します。`doctor` では、どのストアが読めないかを `doctor owner/repository` で確かめるよう案内します。
+
+<a id="cross-store-conflicts"></a>
+
+### リポジトリと global の矛盾
+
+会話から作ったルールは、別のストアのルールとも照合します。リポジトリの job は global ストアと、global の job は発言が含まれる登録済みリポジトリ（発言の多い順に最大 5 件）と照合します。同じ趣旨や逆向きの関係は job のストアに記録し、相手のストアは書き換えません。
+
+`get_rules` は、返すリポジトリのルールと逆向きと記録された global のルールを返しません。両方が active の場合だけで、どちらが新しいかは問いません。除いた件数は `suppressed_global_count` に出ます（なければ省きます）。リポジトリのルールが file や task に一致しない場合や `limit` で返らない場合は、global のルールを除きません。
+
+`repoPolicies` で送信を拒否したリポジトリのルールは照合に使いません。そのため、global のルールと逆向きでも矛盾として記録されず、`get_rules` は両方を返します。
 
 ### 多めにマスクされるもの
 
