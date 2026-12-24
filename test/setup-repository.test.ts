@@ -8,6 +8,7 @@ import { RepoKnowledgeConfigSchema } from "../src/domain-schemas.js";
 import type { GhRunnerLike } from "../src/gh-runner.js";
 import { GitRemoteError } from "../src/git-remote.js";
 import { repositoryStorageId } from "../src/repository-registry.js";
+import { RepositoryResolver } from "../src/repository-resolver.js";
 import { resolveSetupRepository } from "../src/setup-repository.js";
 import type { GuidedSetupRequest } from "../src/setup-service.js";
 
@@ -117,9 +118,15 @@ async function setup(
   await mkdir(workspacePath, { mode: 0o700 });
   return {
     resolve: (request: GuidedSetupRequest) =>
-      resolveSetupRepository(request, RepoKnowledgeConfigSchema.parse({}), {
+      resolveSetupRepository(request, {
+        createResolver: (registry) =>
+          new RepositoryResolver({
+            config: RepoKnowledgeConfigSchema.parse({}),
+            cwd: workspacePath,
+            ghRunner: namingRunner(renames),
+            registry,
+          }),
         cwd: workspacePath,
-        ghRunner: namingRunner(renames),
         gitRemoteReader: {
           async readOrigin() {
             if (origin === null)

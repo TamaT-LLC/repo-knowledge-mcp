@@ -1,7 +1,5 @@
 import { join } from "node:path";
 
-import type { RepoKnowledgeConfig } from "./domain-schemas.js";
-import type { GhRunnerLike } from "./gh-runner.js";
 import {
   GitRemoteError,
   parseGitHubRemoteUrl,
@@ -12,19 +10,20 @@ import {
   repositoryStorageId,
 } from "./repository-registry.js";
 import {
-  RepositoryResolver,
   resolveAllowedWorkspacePath,
   type RepositoryResolution,
+  type RepositoryResolver,
 } from "./repository-resolver.js";
 import { GuidedSetupError, type GuidedSetupRequest } from "./setup-service.js";
 
 /** Registers the repository setup is asked for, or its workspace's origin. */
 export async function resolveSetupRepository(
   request: GuidedSetupRequest,
-  config: RepoKnowledgeConfig,
   options: {
+    readonly createResolver: (
+      registry: Pick<RepositoryRegistry, "register">,
+    ) => Pick<RepositoryResolver, "resolve">;
     readonly cwd: string;
-    readonly ghRunner: GhRunnerLike;
     readonly gitRemoteReader: GitRemoteReader;
     readonly storageRoot: string;
   },
@@ -34,13 +33,7 @@ export async function resolveSetupRepository(
     request,
     options,
   );
-  const resolver = new RepositoryResolver({
-    config,
-    cwd: options.cwd,
-    ghRunner: options.ghRunner,
-    gitRemoteReader: options.gitRemoteReader,
-    registry: unsavedRegistry(options.storageRoot),
-  });
+  const resolver = options.createResolver(unsavedRegistry(options.storageRoot));
   const explicit =
     request.repo === undefined
       ? null

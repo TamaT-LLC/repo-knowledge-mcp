@@ -50,11 +50,11 @@ export function storeSeeing(
     runLockedKnowledgeSearchMutation: async (requests, planner) => {
       const result = await store.runLockedKnowledgeSearchMutation(
         requests,
-        (view) =>
-          planner({
-            ...view,
-            snapshot: changed(view.snapshot, changes.onSearch),
-          }),
+        (view, ...rest) =>
+          planner(
+            { ...view, snapshot: changed(view.snapshot, changes.onSearch) },
+            ...rest,
+          ),
       );
       changes.afterSearch?.();
       return result;

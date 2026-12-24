@@ -38,6 +38,7 @@ import {
 } from "./mcp-server.js";
 import { DefaultRepositoryApplicationFactory } from "./repository-application.js";
 import { RepositoryRegistry } from "./repository-registry.js";
+import { RepositoryResolver } from "./repository-resolver.js";
 import { resolveSetupRepository } from "./setup-repository.js";
 import {
   collectSetupTrustCandidates,
@@ -411,9 +412,16 @@ function createGuidedSetupService(
       return operations.redistill({ selector: "outdated" });
     },
     resolveRepository: (request, config) =>
-      resolveSetupRepository(request, config, {
+      resolveSetupRepository(request, {
+        createResolver: (registry) =>
+          new RepositoryResolver({
+            config,
+            cwd,
+            ghRunner: options.ghRunner,
+            gitRemoteReader,
+            registry,
+          }),
         cwd,
-        ghRunner: options.ghRunner,
         gitRemoteReader,
         storageRoot: options.storageRoot,
       }),
