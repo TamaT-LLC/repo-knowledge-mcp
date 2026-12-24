@@ -61,6 +61,7 @@ import {
   StatsBucketSchema,
   StatsReadService,
   type RepositoryStats,
+  type StatsReadServiceOptions,
   type RepositoryStatsRequest,
 } from "./stats-read-service.js";
 import { SyncCheckpointStore } from "./sync-checkpoint-store.js";
@@ -276,6 +277,11 @@ const OutcomeByTypeSchema = z.record(
   StatsCountSchema,
 );
 
+const TierCountsSchema = z.strictObject({
+  projects: StatsCountSchema,
+  sessions: StatsCountSchema,
+});
+
 export const StatsOutputSchema = compileWhenHot(
   z.strictObject({
     buckets: z
@@ -289,6 +295,16 @@ export const StatsOutputSchema = compileWhenHot(
       )
       .nullable(),
     canonical_digest: RawSha256DigestSchema,
+    conversations: z
+      .strictObject({
+        by_human_tier: z.strictObject({
+          human: TierCountsSchema,
+          sdk_allowlisted: TierCountsSchema,
+        }),
+        held: StatsCountSchema,
+        knowledge: StatsCountSchema,
+      })
+      .optional(),
     evidence: z.strictObject({
       by_source: z.record(SourceProviderSchema, StatsCountSchema),
       by_status: z.record(EvidenceStatusSchema, StatsCountSchema),
@@ -371,7 +387,9 @@ export interface KnowledgeReadServiceResolver {
 export type CanonicalKnowledgeReadServiceResolverOptions = Omit<
   RepositoryResolverOptions,
   "startupRepo" | "startupWorkspace"
-> & { readonly globalStore?: GlobalStore };
+> & {
+  readonly globalStore?: GlobalStore;
+} & Pick<StatsReadServiceOptions, "conversationThresholds">;
 
 /** Connects MCP repository selection to the canonical active-only read service. */
 export class CanonicalKnowledgeReadServiceResolver
@@ -412,7 +430,11 @@ export class CanonicalKnowledgeReadServiceResolver
       repository: repositoryStore,
       syncCheckpoints: new SyncCheckpointStore(resolution.absolutePath),
     });
+    const { conversationThresholds } = this.options;
     const statsReads = new StatsReadService({
+      ...(conversationThresholds === undefined
+        ? {}
+        : { conversationThresholds }),
       repo: resolution.currentName,
       repoId: resolution.repoId,
       repository: repositoryStore,

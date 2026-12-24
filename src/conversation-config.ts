@@ -253,6 +253,19 @@ export async function loadConversationDistillationConfig(
   };
 }
 
+/**
+ * The thresholds now in force, for a command that only reads: the defaults
+ * without a settings file, whose mode is left as it is.
+ */
+export async function loadConversationThresholds(
+  storageRoot: string,
+): Promise<ConversationDistillationConfig["thresholds"]> {
+  const { config } = await loadConversationDistillationConfig(storageRoot, {
+    tightenPermissions: false,
+  });
+  return config.thresholds;
+}
+
 export interface ConversationSourceSelection {
   readonly claudeCode: boolean;
   readonly codex: boolean;

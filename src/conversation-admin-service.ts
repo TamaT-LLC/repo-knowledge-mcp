@@ -10,6 +10,7 @@ import {
   type ConversationDistillationConfig,
   loadConversationDistillationConfig,
 } from "./conversation-config.js";
+import { readRemoteKnowledge } from "./conversation-cross-store.js";
 import {
   ConversationJobCoordinator,
   type ConversationJobStore,
@@ -21,6 +22,10 @@ import {
   storageRootJobStores,
 } from "./conversation-job-coordinator.js";
 import type { ConversationDistillJob } from "./conversation-job-state.js";
+import {
+  type ConversationKnowledgeStats,
+  conversationKnowledgeStats,
+} from "./conversation-knowledge-summary.js";
 import { ConversationStoreError } from "./conversation-key.js";
 import type { PurgeCriteria } from "./conversation-records.js";
 import {
@@ -31,6 +36,7 @@ import {
   type PurgeResult,
   type ResetKeyResult,
 } from "./conversation-store.js";
+import type { ConversationThresholds } from "./conversation-threshold.js";
 import type { ResolvedRepository } from "./repository-registry.js";
 
 /** Which store's jobs could not be read; the message is left out. */
@@ -49,6 +55,11 @@ export type ConversationStatusReport = ConversationStatusConfig & {
   readonly jobs: ConversationJobCounts | null;
   /** The first store whose jobs could not be read, with the error code only. */
   readonly jobs_error: ConversationJobsError | null;
+  /**
+   * Conversation rules over every store, held ones included; `null` without
+   * the registry or when the settings or a store cannot be read.
+   */
+  readonly knowledge: ConversationKnowledgeStats | null;
 } & (
     | ConversationStatus
     | {
@@ -196,6 +207,7 @@ export class ConversationAdminService implements ConversationAdminOperations {
         },
         jobs,
         jobs_error,
+        knowledge: null,
         ...store,
       };
     }
@@ -216,8 +228,32 @@ export class ConversationAdminService implements ConversationAdminOperations {
       },
       jobs,
       jobs_error,
+      knowledge: await this.#knowledgeStats(config.thresholds),
       ...store,
     };
+  }
+
+  /** Read without writing to any store, like the job counts. */
+  async #knowledgeStats(
+    thresholds: ConversationThresholds,
+  ): Promise<ConversationKnowledgeStats | null> {
+    if (this.#jobStores === undefined) return null;
+    try {
+      const views = await readRemoteKnowledge(
+        await this.#jobStores.existing(),
+        () => [],
+      );
+      return conversationKnowledgeStats(
+        views.map(({ storeId, view }) => ({
+          snapshot: view.snapshot,
+          storeId,
+        })),
+        thresholds,
+      );
+    } catch {
+      // Doctor diagnoses the store; status still runs.
+      return null;
+    }
   }
 
   /**
