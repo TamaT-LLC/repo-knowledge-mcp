@@ -650,11 +650,16 @@ history の行は時刻順に追記されるため、取り込みを分けても
 実装（PR4e）では、ストアをまたぐ矛盾について次のように決めた。
 
 - 相手のストアは、canonical のファイルを一度読み取り、メモリ上に作った projection で検索する。既存の読み取り経路（projection の自動再構築を含む）は writer lock を取り、lock なしで `index.sqlite` を再構築すると、lock を持つ書き込み側が読む projection を古い内容に戻しうるためである。相手のストアには、lock も `index.sqlite` も含めて何も書かない
-- 相手のストアは、job のストアの writer lock を取る前に読む。その lock は相手のストアの変更を防がないため、lock の中で読んでも整合は変わらず、lock を持つ時間だけが延びる。書き込みの途中で読めなかった場合は 3 回まで読み直す。それでも読めなければ `CONVERSATION_REMOTE_STORE_UNREADABLE` で拒む。照合を省いて進めると、矛盾が記録されないまま失われるためである。エラーには、どのストアかを含めない。確定済みの応答の再送は、相手のストアが読めなくても返す
+- 相手のストアは、job のストアの writer lock を取る前に読む。その lock は相手のストアの変更を防がないため、lock の中で読んでも整合は変わらず、lock を持つ時間だけが延びる。`transactions/` に適用中の可能性がある transaction（`manifest.json` か `COMMITTED` があるもの）が残っているか、読んでいる間に commit が行われた場合は、ルールだけがあって根拠がまだない状態を読みうるため、読めなかったものとして扱う。どちらのファイルもない staging のディレクトリは適用されていないため、読み取りを妨げない。書き込みの途中で読めなかった場合は 3 回まで読み直す。それでも読めなければ `CONVERSATION_REMOTE_STORE_UNREADABLE` で拒む。照合を省いて進めると、矛盾が記録されないまま失われるためである。エラーには、どのストアかを含めない
+- finalize を prepare し直すときに相手のストアを読めなければ、その job だけを `blocked_jobs` に `remote_store_unreadable` として返し、残りの job の prepare は続ける。後で読めるようになりうるため、job は `Failed` にせず lease だけする。lease が切れるまでは選ばれないため、後ろの job を塞がない
+- 確定済みの応答の再送は、設定、送信の方針、発言、鍵、相手のストアを読む前に判定して返す。どれかが読めなくなっていても応答は変わらない
 - 相手のストアの選択と件数は、送信の方針が今許す発言（prepare が送る発言の選択と同じ）で決める。`excludeProjects` に当たるリポジトリと登録簿から外したリポジトリも相手にしない。許す発言が一つも残らないリポジトリの job は、グローバルストアとも照合しない
+- host-assisted では、`hostAssisted.allowGlobalStore` が無効なら相手のストアを読まず、その本文も渡さない。リポジトリの job の possible match に入るグローバルのルールには、別のプロジェクトの発言から作った未承認の proposed も含まれ、この設定なしに渡してよいとは設計に書いていないためである。その結果、この設定が無効（既定）の間は、host-assisted の job からストアをまたぐ矛盾も関連も記録されず、`get_rules` は逆向きのルールを両方返しうる。M4-AC-040 は、この設定を有効にした場合の条件とする
 - 相手のストアの候補は、候補ごとに全ストアの合計で最大 5 件とし、job のストアの候補とは別の枠にする。job の構成発言を根拠に持つルール（同じクラスタの以前の job が作ったもの）を先に入れ、残りを検索のスコア順に入れる。job のストアが同じ ID のナレッジを持つ場合は、`get_rules` と同じく job のストアのものとして扱う
 - `possible_matches` の項目に、相手のストアのものかどうかは書かない。prompt と `conversation-merge-v1` を変えないためである。相手のストアのルールに `same` と `severity_change: raise` が返された場合は、`severity_change` を無視して関連だけを記録する
 - 相手のストアとの関係では、候補の新旧にかかわらず候補を job のストアの新しい proposed として作る（同じストアの `contradicts` の手順 4 は使わない）。`related_ids` には相手のストアの ID を入れない
+- 相手のルールに active な根拠がない場合（手で追加したルールなど）は、`newer_side` をルールの `updated_at` と比べて決める。同じストアの `contradicts` のように候補が新しいとみなすと、古い会話を理由に、書いたばかりのルールの deprecate を review が案内しうるためである。同時刻は相手が新しいとみなす
+- 既知の制限: 矛盾の record はルールの ID だけを持つため、記録した後にどちらかのルールを書き換えて逆向きでなくなっても、両方が active である間は `get_rules` の抑制と review の表示が続く。revision は承認でも増え、承認と同時に本文を編集できるため、記録時の revision との一致では「逆向きのまま」かどうかを判定できない。本文の digest を持たせるには record の形を変える必要がある。抑制を終えるには、どちらかのルールを deprecate し、必要なら新しいルールとして追加し直す
 - submit の応答と receipt に、任意の `cross_store_conflicts` と `cross_store_links`（`relation_id` の配列）を加える。記録がなければ省く
 - 一つの候補に付く relation は一つだけである。候補がリポジトリのルールと `same` で、同時にグローバルのルールと逆向きの場合、`same` を選ぶとストアをまたぐ矛盾は記録されない
 - `global_truncated` は、矛盾で除いた後に残った候補を返しきれなかったときだけ true とする。矛盾で除いた件数は `suppressed_global_count` で分かる
@@ -1338,7 +1343,7 @@ host-assisted では、グローバル job の possible match に、相手のリ
 
 相手のストアの候補には、`relation` として `contradicts`、`same`、`overlaps` だけを許す。
 `same` と `overlaps` は `ConversationCrossStoreLinkRecorded` を記録し、候補は job のストアに新しい proposed として作る。
-`contradicts` は `ConversationCrossStoreConflictRecorded` を記録し、`newer_side` は、同じストアの `contradicts` の手順 1 と同じく根拠の最新 timestamp で決める。
+`contradicts` は `ConversationCrossStoreConflictRecorded` を記録し、`newer_side` は、同じストアの `contradicts` の手順 1 と同じく根拠の最新 timestamp で決める（相手に根拠がなければ相手の `updated_at` を使う）。
 `newer_side` は review の表示にだけ使い、`get_rules` の抑制には使わない。
 相手のストアのナレッジは書き換えず、相手のストアに revision proposal も作らない。
 
@@ -1626,6 +1631,7 @@ interface ConversationFinalizeJob extends ConversationJobBase {
 `store: "global"` は設定の `hostAssisted.allowGlobalStore` を有効にした場合だけ受け付ける。
 この設定の同意の説明には、グローバル job の発言だけでなく、finalize の possible match として他のリポジトリのストアのナレッジ本文もエージェントに渡ることを含める。
 グローバルストアの job は複数のプロジェクトの発言を含むため、特定のリポジトリで動いているエージェントへ渡す範囲を利用者が決められるようにする。
+リポジトリの job の possible match にグローバルストアのナレッジを入れるのも、この設定を有効にした場合だけとし、説明に含める。
 
 #### submit_conversation_distillation
 
@@ -1795,7 +1801,7 @@ rule 本文に含まれる `<!--`、`-->`、`repo-knowledge:begin`、`repo-knowl
 | 経路 | 送信の条件 |
 | --- | --- |
 | Provider | `enabled`、`provider.allowConversationContentTransmission`、`config.json` の `llm.mode` が `disabled` でない、`provider.consentedMode` が現在の `llm.mode` と一致する、の全部 |
-| host-assisted | `enabled`、`hostAssisted.enabled`、`hostAssisted.allowConversationContentTransmission`、サーバーの起動フラグ、の全部。グローバル job はさらに `hostAssisted.allowGlobalStore`（他のリポジトリのナレッジ本文も渡ることへの同意を含む） |
+| host-assisted | `enabled`、`hostAssisted.enabled`、`hostAssisted.allowConversationContentTransmission`、サーバーの起動フラグ、の全部。グローバル job はさらに `hostAssisted.allowGlobalStore`（他のリポジトリのナレッジ本文も渡ることへの同意を含む）。リポジトリの job とグローバルストアのナレッジとの照合にも `hostAssisted.allowGlobalStore` が要る |
 | 共通の拒否 | `config.json` の `repoPolicies[owner/name].allowCloudTransmission` が `false` のリポジトリの発言は、どちらの経路でも送らない |
 
 `provider.consentedMode` を持つのは、会話ログの出所と送信先の提供元が異なり得るためである。

@@ -544,6 +544,7 @@ interface GlobalMatch extends RuleMatchAccumulator {
  * Global rules a contradiction ties to one of the given repository rules
  * (design: get_rules の出力, step 2), whichever store recorded it. Both sides
  * are active, as only active rules reach here; `newer_side` is not consulted.
+ * A record names rules, not their wording, so it stands after either is edited.
  */
 function contradictedGlobalRules(
   repositoryRuleIds: readonly string[],
