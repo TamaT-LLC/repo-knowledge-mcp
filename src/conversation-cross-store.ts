@@ -58,7 +58,7 @@ export function selectRemoteStores(
 
 /**
  * Reads the stores without their writer locks (design: 同時実行). A read that
- * meets a writer halfway through an append is repeated; a store that stays
+ * meets a writer halfway through a commit is repeated; a store that stays
  * unreadable fails.
  */
 export async function readRemoteKnowledge(

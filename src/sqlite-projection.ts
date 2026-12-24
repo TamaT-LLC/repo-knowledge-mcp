@@ -22,7 +22,7 @@ import {
   RepositoryIdSchema,
   SeveritySchema,
 } from "./domain-schemas.js";
-import { openRegularFileNoFollow } from "./durable-fs.js";
+import { openRegularFileNoFollow, pathExists } from "./durable-fs.js";
 import {
   type AlwaysReturnChange,
   GLOBAL_STORE_ID,
@@ -412,13 +412,22 @@ export async function captureCanonicalStateReadOnly(
 /**
  * Searches a store without its writer lock: the projection is built in
  * memory from one capture, so neither the store nor its `index.sqlite` is
- * written. A capture taken while a writer appends can fail to parse.
+ * written. A capture taken during a commit fails: it could hold a rule
+ * without its evidence and still parse.
  */
 export async function searchCanonicalStateReadOnly(
   repositoryRoot: string,
   searchRequests: readonly ExhaustiveKnowledgeSearchRequest[],
 ): Promise<CanonicalKnowledgeSearchView> {
-  const capture = await captureCanonicalState(resolve(repositoryRoot));
+  const root = resolve(repositoryRoot);
+  const journal = await settledTransactionJournal(root);
+  const capture = await captureCanonicalState(root);
+  if ((await settledTransactionJournal(root)) !== journal) {
+    throw new KnowledgeStoreInvalidError(
+      "transactions",
+      "a transaction ran while the store was read",
+    );
+  }
   const database = new Database(":memory:");
   try {
     rebuildDatabase(database, capture, null);
@@ -431,6 +440,42 @@ export async function searchCanonicalStateReadOnly(
   } finally {
     database.close();
   }
+}
+
+/**
+ * Identifies the state of `transactions/`, or fails while a transaction in
+ * it may be partly applied. A directory with neither a manifest nor a
+ * COMMITTED marker was never applied (a rejected commit leaves one). Its
+ * modification time is part of the state, as is that of `transactions/`, so
+ * a commit that starts and ends between two calls is seen as well.
+ */
+async function settledTransactionJournal(root: string): Promise<string> {
+  const directory = join(root, "transactions");
+  let entries: Dirent[];
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw error;
+  }
+  const modified = async (path: string) =>
+    String((await stat(path, { bigint: true })).mtimeNs);
+  const state = [await modified(directory)];
+  for (const entry of entries) {
+    const path = join(directory, entry.name);
+    if (
+      !entry.isDirectory() ||
+      (await pathExists(join(path, "manifest.json"))) ||
+      (await pathExists(join(path, "COMMITTED")))
+    ) {
+      throw new KnowledgeStoreInvalidError(
+        `transactions/${entry.name}`,
+        "the transaction is unfinished",
+      );
+    }
+    state.push(entry.name, await modified(path));
+  }
+  return state.join("/");
 }
 
 /**

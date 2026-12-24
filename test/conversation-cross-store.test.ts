@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -11,6 +11,7 @@ import {
 } from "../src/conversation-distillation-prompt.js";
 import {
   MAX_REMOTE_STORES,
+  readRemoteKnowledge,
   selectRemoteStores,
 } from "../src/conversation-cross-store.js";
 import {
@@ -82,6 +83,24 @@ vi.mock("../src/posix-file-lock.js", async (importOriginal) => {
           locks.held.splice(locks.held.indexOf(path), 1);
         }
       }),
+  };
+});
+
+/** Runs once, after a read has the knowledge and before it has the events. */
+const midRead = vi.hoisted(() => ({
+  hook: undefined as (() => Promise<unknown>) | undefined,
+}));
+vi.mock("../src/canonical-files.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../src/canonical-files.js")>();
+  return {
+    ...actual,
+    findCanonicalJsonlPaths: async (root: string) => {
+      const { hook } = midRead;
+      midRead.hook = undefined;
+      await hook?.();
+      return actual.findCanonicalJsonlPaths(root);
+    },
   };
 });
 
@@ -420,6 +439,62 @@ describe("M4-AC-040: recording contradictions across stores", () => {
       "contradicts",
       "different",
     ]);
+  });
+});
+
+describe("readRemoteKnowledge during a commit", () => {
+  const read = () =>
+    readRemoteKnowledge(
+      [
+        {
+          absolutePath: harness.storeRoot("R_app"),
+          kind: "repository",
+          repoId: "R_app",
+        },
+      ],
+      () => [],
+    );
+  const transaction = () =>
+    join(
+      harness.storeRoot("R_app"),
+      "transactions",
+      createDomainId("transaction"),
+    );
+
+  it.each(["manifest.json", "COMMITTED"])(
+    "refuses a store whose transaction still has its %s, until it is gone",
+    async (file) => {
+      await harness.writeRule("R_app");
+      const directory = transaction();
+      await mkdir(directory, { recursive: true });
+      await writeFile(join(directory, file), "{}");
+      await expect(read()).rejects.toMatchObject({
+        code: "KNOWLEDGE_STORE_INVALID",
+      });
+      setTimeout(() => void rm(directory, { recursive: true }), 60);
+      const [remote] = await read();
+      expect(remote!.view.snapshot.knowledge).toHaveLength(1);
+    },
+  );
+
+  it("reads a store with a transaction that was never applied", async () => {
+    await harness.writeRule("R_app");
+    await mkdir(join(transaction(), "staged"), { recursive: true });
+    const [remote] = await read();
+    expect(remote!.view.snapshot.knowledge).toHaveLength(1);
+  });
+
+  it("reads again when a whole commit ran during the read", async () => {
+    midRead.hook = () =>
+      harness.mergeRound({
+        decision: { relation: "different" },
+        drafts: APP_DRAFTS,
+        storeId: "R_app",
+      });
+    const [remote] = await read();
+    const { domain } = remote!.view.snapshot;
+    expect(domain.conversationEvidence).toHaveLength(2);
+    expect(domain.knowledge).toHaveLength(1);
   });
 });
 
