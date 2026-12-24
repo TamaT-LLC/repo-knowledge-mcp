@@ -29,6 +29,7 @@ import {
 import {
   awaitingMergeDecision,
   extractReceiptsForJob,
+  type ExtractReceipt,
 } from "./extract-receipt.js";
 import type { FinalizeContext } from "./finalize-guard.js";
 import {
@@ -58,15 +59,10 @@ import {
   SubmitDistillationError,
   type OperationTime,
   type FinalizeReceiptMiss,
+  type ParsedFinalizeRequest,
   type ValidatedSubmitDistillationContext,
   type SkipLifecyclePlan,
 } from "./submit-distillation-types.js";
-
-interface ParsedFinalizeRequest {
-  readonly candidateSetSha256: string;
-  readonly jobId: string;
-  readonly leaseGeneration: number;
-}
 
 export function parseFinalizeRequest(
   request: SubmitFinalizeRequest,
@@ -142,6 +138,44 @@ export function findFinalizeReceiptReplay(
     );
   }
   return phaseReceipt.stable_response;
+}
+
+/** The committed extract receipt this request replays, if there is one. */
+export function findExtractReceiptReplay(
+  snapshot: CanonicalProjectionSnapshot,
+  submissionId: string,
+  requestedJobId: string,
+  requestSha256: string,
+): ExtractReceipt | undefined {
+  const bySubmission = snapshot.domain.submissionReceipts.find(
+    (receipt) => receipt.submission_id === submissionId,
+  );
+  if (bySubmission !== undefined) {
+    if (
+      bySubmission.phase !== "extract" ||
+      bySubmission.request_sha256 !== requestSha256
+    ) {
+      throw new RequestIntegrityError(
+        "IDEMPOTENCY_KEY_REUSED",
+        "submission_id was already committed for a different request",
+      );
+    }
+    return bySubmission;
+  }
+
+  const jobId = JobIdSchema.parse(requestedJobId);
+  const phaseReceipt = extractReceiptsForJob(
+    snapshot.domain.submissionReceipts,
+    jobId,
+  )[0];
+  if (phaseReceipt === undefined) return undefined;
+  if (phaseReceipt.request_sha256 !== requestSha256) {
+    throw submitError(
+      "PHASE_ALREADY_COMMITTED",
+      `extract was already committed for job ${jobId}`,
+    );
+  }
+  return phaseReceipt;
 }
 
 export function requiredExtractCandidateReceipt(

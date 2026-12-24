@@ -264,7 +264,10 @@ export class ProviderDistillationService {
       lease.job.distillation_key !== thread.distillationKey ||
       thread.distillationKey !== expectedKey
     ) {
-      return this.failContextMismatch(lease, access.model, attempt);
+      return this.failLease(lease, access.model, attempt, {
+        failureKind: "system",
+        lastError: "distillation context no longer matches the leased job",
+      });
     }
 
     const input =
@@ -283,58 +286,17 @@ export class ProviderDistillationService {
       model: access.model,
       provider: this.adapter.provider,
     });
-
-    const providerAbort = new AbortController();
-    const providerSignal =
-      request.signal === undefined
-        ? providerAbort.signal
-        : AbortSignal.any([request.signal, providerAbort.signal]);
-    const heartbeat = startProviderLeaseHeartbeat(
-      this.coordinator,
+    const call = await this.callProvider(
       lease,
-      this.leaseHeartbeatIntervalMs,
-      providerAbort,
+      input,
+      access.model,
+      request.signal,
     );
-    let response: StructuredCompletionResponse;
-    try {
-      response = validateProviderResponse(
-        await Promise.race([
-          this.adapter.completeStructured({
-            input,
-            jsonSchema: DISTILLATION_OUTPUT_JSON_SCHEMA,
-            ...(access.model === null ? {} : { model: access.model }),
-            signal: providerSignal,
-            system: this.prompt.instructions,
-          }),
-          heartbeat.failure,
-        ]),
-        this.adapter.provider,
-      );
-    } catch (error) {
-      await heartbeat.stop();
-      if (error instanceof ProviderLeaseHeartbeatError) throw error;
-      const failureKind =
-        error instanceof LlmProviderError ? error.failureKind : "system";
-      const failureCode =
-        error instanceof LlmProviderError
-          ? error.code
-          : "UNEXPECTED_PROVIDER_ERROR";
-      this.diagnosticSink({
-        attempt,
-        event: "provider_call_failed",
-        job_id: jobId,
-        model: access.model,
-        provider: this.adapter.provider,
-      });
-      const job = await this.coordinator.fail({
-        ...lease,
-        failure_kind: failureKind,
-        last_error: `provider request failed (${failureCode})`,
-      });
-      return { failure_kind: failureKind, job, state: "failed" };
+    if (call.kind === "failed") {
+      return this.failLease(lease, access.model, attempt, call);
     }
-    await heartbeat.stop();
 
+    const { response } = call;
     let output: DistillationOutput;
     try {
       output = parseDistillationOutput(
@@ -343,24 +305,7 @@ export class ProviderDistillationService {
       );
     } catch (error) {
       if (!(error instanceof DistillationOutputValidationError)) throw error;
-      this.diagnosticSink({
-        attempt,
-        event: "provider_output_invalid",
-        job_id: jobId,
-        model: response.model,
-        provider: response.provider,
-        validation_issue_count: error.issueCount,
-      });
-      const job = await this.coordinator.fail({
-        ...lease,
-        failure_kind: "json_validation",
-        last_error: error.validationSummary,
-      });
-      return {
-        failure_kind: "json_validation",
-        job,
-        state: job.state === "pending" ? "retry_scheduled" : "failed",
-      };
+      return this.rejectOutput(lease, response, attempt, error);
     }
 
     const job = await this.coordinator.markAwaitingFinalize(lease);
@@ -376,27 +321,108 @@ export class ProviderDistillationService {
       job,
       lease: leaseCredentials(lease),
       output,
-      provenance: {
-        distillation_key: thread.distillationKey,
-        model: NonEmptyStringSchema.parse(response.model),
-        output_schema_digest: this.outputSchemaDigest,
-        output_schema_version: DISTILLATION_OUTPUT_SCHEMA_VERSION,
-        prompt_digest: this.prompt.promptDigest,
-        prompt_version: this.prompt.promptVersion,
-        provider: NonEmptyStringSchema.parse(response.provider),
-        ...(response.responseId === undefined
-          ? {}
-          : { response_id: response.responseId }),
-        trust_policy_digest: this.trustPolicyDigest,
-      },
+      provenance: this.provenance(response, thread.distillationKey),
       state: "extracted",
     };
   }
 
-  private async failContextMismatch(
+  /** Runs the call while a heartbeat renews the lease; it records nothing. */
+  private async callProvider(
+    lease: DistillJobLeaseCredentials,
+    input: string,
+    model: string | null,
+    signal: AbortSignal | undefined,
+  ): Promise<ProviderCallResult> {
+    const providerAbort = new AbortController();
+    const heartbeat = startProviderLeaseHeartbeat(
+      this.coordinator,
+      lease,
+      this.leaseHeartbeatIntervalMs,
+      providerAbort,
+    );
+    let response: StructuredCompletionResponse;
+    try {
+      response = validateProviderResponse(
+        await Promise.race([
+          this.adapter.completeStructured({
+            input,
+            jsonSchema: DISTILLATION_OUTPUT_JSON_SCHEMA,
+            ...(model === null ? {} : { model }),
+            signal:
+              signal === undefined
+                ? providerAbort.signal
+                : AbortSignal.any([signal, providerAbort.signal]),
+            system: this.prompt.instructions,
+          }),
+          heartbeat.failure,
+        ]),
+        this.adapter.provider,
+      );
+    } catch (error) {
+      await heartbeat.stop();
+      if (error instanceof ProviderLeaseHeartbeatError) throw error;
+      const known = error instanceof LlmProviderError ? error : null;
+      return {
+        failureKind: known?.failureKind ?? "system",
+        kind: "failed",
+        lastError: `provider request failed (${known?.code ?? "UNEXPECTED_PROVIDER_ERROR"})`,
+      };
+    }
+    await heartbeat.stop();
+    return { kind: "completed", response };
+  }
+
+  private provenance(
+    response: StructuredCompletionResponse,
+    distillationKey: string,
+  ): DistillationProvenance {
+    return {
+      distillation_key: distillationKey,
+      model: NonEmptyStringSchema.parse(response.model),
+      output_schema_digest: this.outputSchemaDigest,
+      output_schema_version: DISTILLATION_OUTPUT_SCHEMA_VERSION,
+      prompt_digest: this.prompt.promptDigest,
+      prompt_version: this.prompt.promptVersion,
+      provider: NonEmptyStringSchema.parse(response.provider),
+      ...(response.responseId === undefined
+        ? {}
+        : { response_id: response.responseId }),
+      trust_policy_digest: this.trustPolicyDigest,
+    };
+  }
+
+  /** Invalid output goes back to pending until its retries run out. */
+  private async rejectOutput(
+    lease: DistillJobLeaseCredentials,
+    response: StructuredCompletionResponse,
+    attempt: number,
+    error: DistillationOutputValidationError,
+  ): Promise<ProviderDistillationFailedResult> {
+    this.diagnosticSink({
+      attempt,
+      event: "provider_output_invalid",
+      job_id: lease.job_id,
+      model: response.model,
+      provider: response.provider,
+      validation_issue_count: error.issueCount,
+    });
+    const job = await this.coordinator.fail({
+      ...lease,
+      failure_kind: "json_validation",
+      last_error: error.validationSummary,
+    });
+    return {
+      failure_kind: "json_validation",
+      job,
+      state: job.state === "pending" ? "retry_scheduled" : "failed",
+    };
+  }
+
+  private async failLease(
     lease: DistillJobLeaseCredentials,
     model: string | null,
     attempt: number,
+    failure: Omit<ProviderCallFailure, "kind">,
   ): Promise<ProviderDistillationFailedResult> {
     this.diagnosticSink({
       attempt,
@@ -407,12 +433,25 @@ export class ProviderDistillationService {
     });
     const job = await this.coordinator.fail({
       ...lease,
-      failure_kind: "system",
-      last_error: "distillation context no longer matches the leased job",
+      failure_kind: failure.failureKind,
+      last_error: failure.lastError,
     });
-    return { failure_kind: "system", job, state: "failed" };
+    return { failure_kind: failure.failureKind, job, state: "failed" };
   }
 }
+
+interface ProviderCallFailure {
+  readonly failureKind: LlmProviderFailureKind;
+  readonly kind: "failed";
+  readonly lastError: string;
+}
+
+type ProviderCallResult =
+  | ProviderCallFailure
+  | {
+      readonly kind: "completed";
+      readonly response: StructuredCompletionResponse;
+    };
 
 export interface DistillationSourceComment {
   readonly body: string;

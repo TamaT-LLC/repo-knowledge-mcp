@@ -4,7 +4,10 @@ import {
   normalizeComments,
 } from "./canonical.js";
 import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
-import { CanonicalTransactionStore } from "./canonical-transaction-store.js";
+import {
+  CanonicalTransactionStore,
+  type CanonicalAppendRecordRequest,
+} from "./canonical-transaction-store.js";
 import { computeTrustPolicyDigest } from "./config.js";
 import {
   CommentObservationSchema,
@@ -316,113 +319,23 @@ export class CanonicalCliRepositoryService
       const transactionId = TransactionIdSchema.parse(
         this.nextTransactionId(operation.timestamp),
       );
-      const appendRecords: Array<{
-        readonly record: CanonicalJsonlRecord;
-        readonly targetPath: string;
-      }> = [];
-      let createdJobs = 0;
-      let reclassifiedComments = 0;
-      let resetJobs = 0;
-      let unchanged = 0;
-
-      for (const thread of selected) {
-        const source = currentThreadSource(
-          snapshot,
-          thread,
-          this.config,
-          this.repositoryContext,
-          this.outputSchemaDigest,
-          this.promptDigest,
-          this.trustPolicyDigest,
-        );
-        if (source === null) {
-          unchanged += 1;
-          continue;
-        }
-        for (const change of source.identityChanges) {
-          const observationId = ObservationIdSchema.parse(
-            this.nextObservationId(operation.timestamp),
-          );
-          const payload = CommentObservationSchema.parse({
-            ...change.comment,
-            actor: change.actor,
-            observation_id: observationId,
-            observed_at: operation.recordedAt,
-          });
-          appendRecords.push({
-            record: observationRecord(
-              payload,
-              transactionId,
-              operation.recordedAt,
-            ),
-            targetPath: RAW_COMMENT_PATH,
-          });
-          reclassifiedComments += 1;
-        }
-
-        const existing = snapshot.domain.distillJobs.find(
-          (job) =>
-            job.repo_id === this.repoId &&
-            job.thread_id === thread.thread_id &&
-            job.distillation_key === source.distillationKey,
-        );
-        if (existing === undefined) {
-          appendRecords.push({
-            record: createDistillationJobEventRecord({
-              eventId: EventIdSchema.parse(
-                this.nextEventId(operation.timestamp),
-              ),
-              payload: {
-                distillation_key: source.distillationKey,
-                job_id: JobIdSchema.parse(this.nextJobId(operation.timestamp)),
-                repo_id: this.repoId,
-                thread_id: thread.thread_id,
-              },
-              recordedAt: operation.recordedAt,
-              transactionId,
-              type: DISTILLATION_JOB_CREATED,
-            }),
-            targetPath: DISTILL_JOB_EVENT_PATH,
-          });
-          createdJobs += 1;
-          continue;
-        }
-        // --outdated only fills in missing current-key jobs; a thread whose
-        // M2 prompt/schema/trust digest already produced a job is up to date
-        // and must never be re-queued by this selector.
-        if (request.selector === "outdated") {
-          unchanged += 1;
-          continue;
-        }
-        if (isTerminal(existing)) {
-          appendRecords.push({
-            record: createDistillationJobEventRecord({
-              eventId: EventIdSchema.parse(
-                this.nextEventId(operation.timestamp),
-              ),
-              payload: {
-                distillation_key: existing.distillation_key,
-                job_id: existing.job_id,
-                lease_generation: existing.lease_generation,
-              },
-              recordedAt: operation.recordedAt,
-              transactionId,
-              type: DISTILLATION_JOB_REDISTILL_REQUESTED,
-            }),
-            targetPath: DISTILL_JOB_EVENT_PATH,
-          });
-          resetJobs += 1;
-          continue;
-        }
-        unchanged += 1;
-      }
-
+      const plans = selected.map((thread) =>
+        this.planRedistill(snapshot, thread, request.selector),
+      );
+      const appendRecords = plans.flatMap((plan) =>
+        this.redistillRecords(plan, operation, transactionId),
+      );
+      const countJobs = (kind: RedistillJobChange["kind"]) =>
+        plans.filter((plan) => plan.jobChange.kind === kind).length;
       const value = {
-        created_jobs: createdJobs,
-        reclassified_comments: reclassifiedComments,
-        reset_jobs: resetJobs,
+        created_jobs: countJobs("create"),
+        reclassified_comments: plans.reduce(
+          (sum, plan) => sum + plan.identityChanges.length,
+          0,
+        ),
+        reset_jobs: countJobs("reset"),
         selected_threads: selected.length,
-        unchanged,
+        unchanged: countJobs("none"),
       };
       return appendRecords.length === 0
         ? { transaction: null, value }
@@ -436,6 +349,86 @@ export class CanonicalCliRepositoryService
             value,
           };
     });
+  }
+
+  private planRedistill(
+    snapshot: CanonicalProjectionSnapshot,
+    thread: ThreadObservation,
+    selector: CliRedistillRequest["selector"],
+  ): ThreadRedistillPlan {
+    const source = currentThreadSource(
+      snapshot,
+      thread,
+      this.config,
+      this.repositoryContext,
+      this.outputSchemaDigest,
+      this.promptDigest,
+      this.trustPolicyDigest,
+    );
+    if (source === null) {
+      return { identityChanges: [], jobChange: { kind: "none" } };
+    }
+    return {
+      identityChanges: source.identityChanges,
+      jobChange: redistillJobChange(
+        snapshot,
+        {
+          distillation_key: source.distillationKey,
+          repo_id: this.repoId,
+          thread_id: thread.thread_id,
+        },
+        selector,
+      ),
+    };
+  }
+
+  /** Issues IDs in record order: reclassified comments, then the job event. */
+  private redistillRecords(
+    { identityChanges, jobChange }: ThreadRedistillPlan,
+    operation: ReturnType<typeof operationTime>,
+    transactionId: string,
+  ): readonly CanonicalAppendRecordRequest[] {
+    const commentRecords = identityChanges.map((change) => ({
+      record: observationRecord(
+        CommentObservationSchema.parse({
+          ...change.comment,
+          actor: change.actor,
+          observation_id: ObservationIdSchema.parse(
+            this.nextObservationId(operation.timestamp),
+          ),
+          observed_at: operation.recordedAt,
+        }),
+        transactionId,
+        operation.recordedAt,
+      ),
+      targetPath: RAW_COMMENT_PATH,
+    }));
+    if (jobChange.kind === "none") return commentRecords;
+    const event = {
+      eventId: EventIdSchema.parse(this.nextEventId(operation.timestamp)),
+      recordedAt: operation.recordedAt,
+      transactionId,
+    };
+    const record =
+      jobChange.kind === "create"
+        ? createDistillationJobEventRecord({
+            ...event,
+            payload: {
+              ...jobChange.job,
+              job_id: JobIdSchema.parse(this.nextJobId(operation.timestamp)),
+            },
+            type: DISTILLATION_JOB_CREATED,
+          })
+        : createDistillationJobEventRecord({
+            ...event,
+            payload: {
+              distillation_key: jobChange.job.distillation_key,
+              job_id: jobChange.job.job_id,
+              lease_generation: jobChange.job.lease_generation,
+            },
+            type: DISTILLATION_JOB_REDISTILL_REQUESTED,
+          });
+    return [...commentRecords, { record, targetPath: DISTILL_JOB_EVENT_PATH }];
   }
 
   async reconcileDerivedMetadata(): Promise<CliReconcileResult> {
@@ -560,6 +553,41 @@ interface CurrentThreadSource {
     readonly actor: CommentObservation["actor"];
     readonly comment: CommentObservation;
   }[];
+}
+
+type NewJobTarget = Pick<
+  DistillJob,
+  "distillation_key" | "repo_id" | "thread_id"
+>;
+
+/** What redistill does with a thread's job for the current context. */
+type RedistillJobChange =
+  | { readonly job: NewJobTarget; readonly kind: "create" }
+  | { readonly job: DistillJob; readonly kind: "reset" }
+  | { readonly kind: "none" };
+
+interface ThreadRedistillPlan {
+  readonly identityChanges: CurrentThreadSource["identityChanges"];
+  readonly jobChange: RedistillJobChange;
+}
+
+function redistillJobChange(
+  snapshot: CanonicalProjectionSnapshot,
+  target: NewJobTarget,
+  selector: CliRedistillRequest["selector"],
+): RedistillJobChange {
+  const existing = snapshot.domain.distillJobs.find(
+    (job) =>
+      job.repo_id === target.repo_id &&
+      job.thread_id === target.thread_id &&
+      job.distillation_key === target.distillation_key,
+  );
+  if (existing === undefined) return { job: target, kind: "create" };
+  // --outdated only fills in missing current-key jobs; a thread whose
+  // M2 prompt/schema/trust digest already produced a job is up to date
+  // and must never be re-queued by this selector.
+  if (selector === "outdated" || !isTerminal(existing)) return { kind: "none" };
+  return { job: existing, kind: "reset" };
 }
 
 function currentThreadSource(
