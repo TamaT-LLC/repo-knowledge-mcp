@@ -13,7 +13,7 @@ import type { RepoKnowledgeConfig } from "../domain-schemas.js";
 import type { ResolvedTypeSafeCredential } from "../jev-client.js";
 import { getLlmProviderDefinition } from "../llm-provider-config.js";
 import type { LlmSubscriptionInspectorLike } from "../subscription-cli-provider.js";
-import { DoctorReportBuilder, type DoctorCheck } from "./report-builder.js";
+import type { DoctorCheck, DoctorInspection } from "./report-builder.js";
 import {
   countFromRow,
   errorCode,
@@ -36,13 +36,12 @@ const SYNCHRONIZED_PATH =
 
 /** Reports whether the supplied Node.js version and operating system are supported. */
 export function checkRuntime(
-  report: DoctorReportBuilder,
   nodeVersion: string,
   platform: NodeJS.Platform,
-): void {
-  const supportedNode = isSupportedNodeVersion(nodeVersion);
-  report.add(
-    supportedNode
+): readonly DoctorCheck[] {
+  const supportedPlatform = platform === "darwin" || platform === "linux";
+  return [
+    isSupportedNodeVersion(nodeVersion)
       ? {
           details: { version: nodeVersion },
           id: "runtime.node",
@@ -56,9 +55,6 @@ export function checkRuntime(
           remedy: "Install a supported Node.js release and rerun doctor.",
           status: "fail",
         },
-  );
-  const supportedPlatform = platform === "darwin" || platform === "linux";
-  report.add(
     supportedPlatform
       ? {
           details: { platform },
@@ -73,32 +69,70 @@ export function checkRuntime(
           remedy: "Use repo-knowledge on macOS or Linux.",
           status: "fail",
         },
-  );
+  ];
 }
 
 /** Checks route readiness using repository consent, or explicitly labeled global defaults. */
 export async function checkTransmissionConfiguration(
-  report: DoctorReportBuilder,
   config: RepoKnowledgeConfig | null,
   subscriptionInspector: LlmSubscriptionInspectorLike,
   typesafeCredential: ResolvedTypeSafeCredential | null = null,
   repository: string | null = null,
-): Promise<void> {
+): Promise<readonly DoctorCheck[]> {
   if (config === null) {
-    for (const id of [
+    return [
       "config.provider_transmission",
       "config.merge_classifier_transmission",
       "config.host_assisted_transmission",
-    ]) {
-      report.add({
-        id,
-        message:
-          "Transmission consent could not be checked without valid config.",
-        status: "warn",
-      });
-    }
-    return;
+    ].map((id) => ({
+      id,
+      message:
+        "Transmission consent could not be checked without valid config.",
+      status: "warn",
+    }));
   }
+  const consent = transmissionConsent(config, repository);
+  return [
+    withTransmissionConsent(
+      mergeClassifierTransmissionCheck(
+        config.mergeClassifier,
+        consent.mergeClassifier.effective_consent,
+        typesafeCredential,
+      ),
+      repository,
+      consent.mergeClassifier,
+    ),
+    withTransmissionConsent(
+      await providerTransmissionCheck(
+        config.llm,
+        consent.provider.effective_consent,
+        subscriptionInspector,
+      ),
+      repository,
+      consent.provider,
+    ),
+    withGlobalOnlyConsent(
+      hostAssistedTransmissionCheck(config.hostAssistedDistillation),
+      config.hostAssistedDistillation,
+    ),
+  ];
+}
+
+/** Where a route's consent comes from and whether it lets the route run. */
+export interface TransmissionConsent {
+  readonly global_consent: boolean;
+  readonly repository_override: boolean | null;
+  readonly effective_consent: boolean;
+  readonly enabled: boolean;
+}
+
+export function transmissionConsent(
+  config: RepoKnowledgeConfig,
+  repository: string | null,
+): {
+  readonly mergeClassifier: TransmissionConsent;
+  readonly provider: TransmissionConsent;
+} {
   const policy =
     repository === null
       ? {
@@ -109,47 +143,22 @@ export async function checkTransmissionConfiguration(
       : resolveRepositoryPolicy(config, repository);
   const overrides =
     repository === null ? undefined : config.repoPolicies[repository];
-  const addProvider = transmissionCheckReporter(report, repository, {
-    global_consent: config.llm.allowCloudTransmission,
-    repository_override: overrides?.allowCloudTransmission ?? null,
-    effective_consent: policy.allowCloudTransmission,
-    enabled: config.llm.mode !== "disabled" && policy.allowCloudTransmission,
-  });
-  const addMergeClassifier = transmissionCheckReporter(report, repository, {
-    global_consent: config.mergeClassifier.allowCloudTransmission,
-    repository_override: overrides?.allowCloudMergeClassification ?? null,
-    effective_consent: policy.allowCloudMergeClassification,
-    enabled:
-      config.mergeClassifier.mode === "jev" &&
-      policy.allowCloudMergeClassification,
-  });
-  addMergeClassifier(
-    mergeClassifierTransmissionCheck(
-      config.mergeClassifier,
-      policy.allowCloudMergeClassification,
-      typesafeCredential,
-    ),
-  );
-  addProvider(
-    await providerTransmissionCheck(
-      config.llm,
-      policy.allowCloudTransmission,
-      subscriptionInspector,
-    ),
-  );
-
-  const host = config.hostAssistedDistillation;
-  /** Annotates host-assisted diagnostics with their storage-wide consent scope. */
-  const addHost = (check: DoctorCheck): void =>
-    report.add({
-      ...check,
-      details: {
-        global_only: true,
-        enabled: host.enabled && host.allowReviewContentTransmission,
-      },
-      message: `${check.message} Host-assisted consent is global-only for all repositories sharing this storage, including future repositories; there is no repository override. External-distillation opt-out does not disable normal approved-rule outputs to a connected MCP client.`,
-    });
-  addHost(hostAssistedTransmissionCheck(host));
+  return {
+    mergeClassifier: {
+      global_consent: config.mergeClassifier.allowCloudTransmission,
+      repository_override: overrides?.allowCloudMergeClassification ?? null,
+      effective_consent: policy.allowCloudMergeClassification,
+      enabled:
+        config.mergeClassifier.mode === "jev" &&
+        policy.allowCloudMergeClassification,
+    },
+    provider: {
+      global_consent: config.llm.allowCloudTransmission,
+      repository_override: overrides?.allowCloudTransmission ?? null,
+      effective_consent: policy.allowCloudTransmission,
+      enabled: config.llm.mode !== "disabled" && policy.allowCloudTransmission,
+    },
+  };
 }
 
 function mergeClassifierTransmissionCheck(
@@ -297,31 +306,38 @@ function hostAssistedTransmissionCheck(
 }
 
 /** Adds consent provenance and the evaluated repository scope to a diagnostic check. */
-function transmissionCheckReporter(
-  report: DoctorReportBuilder,
+function withTransmissionConsent(
+  check: DoctorCheck,
   repository: string | null,
-  policy: {
-    readonly global_consent: boolean;
-    readonly repository_override: boolean | null;
-    readonly effective_consent: boolean;
-    readonly enabled: boolean;
-  },
-): (check: DoctorCheck) => void {
-  return (check) =>
-    report.add({
-      ...check,
-      details: { ...check.details, ...policy, repository },
-      message:
-        check.message +
-        (repository === null
-          ? " Global defaults only; no repository policy was evaluated."
-          : ` Repository ${repository}: global consent ${String(policy.global_consent)}, repository override ${policy.repository_override === null ? "inherit" : String(policy.repository_override)}, effective consent ${String(policy.effective_consent)}.`),
-    });
+  consent: TransmissionConsent,
+): DoctorCheck {
+  return {
+    ...check,
+    details: { ...check.details, ...consent, repository },
+    message:
+      check.message +
+      (repository === null
+        ? " Global defaults only; no repository policy was evaluated."
+        : ` Repository ${repository}: global consent ${String(consent.global_consent)}, repository override ${consent.repository_override === null ? "inherit" : String(consent.repository_override)}, effective consent ${String(consent.effective_consent)}.`),
+  };
 }
 
-export async function inspectSqliteFeatures(
-  report: DoctorReportBuilder,
-): Promise<void> {
+/** Annotates host-assisted diagnostics with their storage-wide consent scope. */
+function withGlobalOnlyConsent(
+  check: DoctorCheck,
+  host: RepoKnowledgeConfig["hostAssistedDistillation"],
+): DoctorCheck {
+  return {
+    ...check,
+    details: {
+      global_only: true,
+      enabled: host.enabled && host.allowReviewContentTransmission,
+    },
+    message: `${check.message} Host-assisted consent is global-only for all repositories sharing this storage, including future repositories; there is no repository override. External-distillation opt-out does not disable normal approved-rule outputs to a connected MCP client.`,
+  };
+}
+
+export function inspectSqliteFeatures(): DoctorCheck {
   const database = new Database(":memory:");
   try {
     database.exec(
@@ -335,113 +351,130 @@ export async function inspectSqliteFeatures(
       .get('"doctor"');
     if (countFromRow(row) !== 1)
       throw new Error("trigram query returned no row");
-    report.add({
+    return {
       id: "sqlite.features",
       message: "SQLite FTS5 and the trigram tokenizer are available.",
       status: "pass",
-    });
+    };
   } catch (error) {
-    report.add({
+    return {
       details: { error: errorMessage(error) },
       id: "sqlite.features",
       message: "SQLite FTS5 or the trigram tokenizer is unavailable.",
       remedy:
         "Use the supported prebuilt better-sqlite3 runtime for this Node.js version.",
       status: "fail",
-    });
+    };
   } finally {
     database.close();
   }
 }
 
+/** The value says whether the storage root exists. */
 export async function inspectStorage(
-  report: DoctorReportBuilder,
   storageRoot: string,
   filesystemTypeReader: (path: string) => Promise<bigint | number>,
-): Promise<boolean> {
+): Promise<DoctorInspection<boolean>> {
   let metadata: Stats;
   try {
     metadata = await lstat(storageRoot);
   } catch (error) {
-    report.add({
-      id: "storage.permissions",
-      message: "Storage root does not exist or cannot be inspected.",
-      path: storageRoot,
-      remedy:
-        "Run a normal repo-knowledge setup command to create private storage, then rerun doctor.",
-      status: "fail",
-      details: { error: errorCode(error) },
-    });
-    report.add({
-      id: "storage.local_filesystem",
-      message: "Local-filesystem support could not be checked without storage.",
-      path: storageRoot,
-      status: "warn",
-    });
-    return false;
+    return {
+      checks: [
+        {
+          id: "storage.permissions",
+          message: "Storage root does not exist or cannot be inspected.",
+          path: storageRoot,
+          remedy:
+            "Run a normal repo-knowledge setup command to create private storage, then rerun doctor.",
+          status: "fail",
+          details: { error: errorCode(error) },
+        },
+        {
+          id: "storage.local_filesystem",
+          message:
+            "Local-filesystem support could not be checked without storage.",
+          path: storageRoot,
+          status: "warn",
+        },
+      ],
+      value: false,
+    };
   }
+  return {
+    checks: [
+      storagePermissionCheck(storageRoot, metadata),
+      await storageFilesystemCheck(storageRoot, filesystemTypeReader),
+    ],
+    value: true,
+  };
+}
+
+function storagePermissionCheck(
+  storageRoot: string,
+  metadata: Stats,
+): DoctorCheck {
   const permission = metadata.mode & 0o777;
   const privateDirectory =
     metadata.isDirectory() &&
     !metadata.isSymbolicLink() &&
     permission === 0o700;
-  report.add(
-    privateDirectory
-      ? {
-          id: "storage.permissions",
-          message: "Storage root is a real directory with mode 700.",
-          path: storageRoot,
-          status: "pass",
-        }
-      : {
-          details: { mode: octal(permission) },
-          id: "storage.permissions",
-          message:
-            "Storage root must be a non-symlink directory with mode 700.",
-          path: storageRoot,
-          remedy: `Move storage to a private directory and run chmod 700 ${storageRoot}.`,
-          status: "fail",
-        },
-  );
+  return privateDirectory
+    ? {
+        id: "storage.permissions",
+        message: "Storage root is a real directory with mode 700.",
+        path: storageRoot,
+        status: "pass",
+      }
+    : {
+        details: { mode: octal(permission) },
+        id: "storage.permissions",
+        message: "Storage root must be a non-symlink directory with mode 700.",
+        path: storageRoot,
+        remedy: `Move storage to a private directory and run chmod 700 ${storageRoot}.`,
+        status: "fail",
+      };
+}
 
+async function storageFilesystemCheck(
+  storageRoot: string,
+  filesystemTypeReader: (path: string) => Promise<bigint | number>,
+): Promise<DoctorCheck> {
   if (SYNCHRONIZED_PATH.test(storageRoot)) {
-    report.add({
+    return {
       id: "storage.local_filesystem",
       message: "Storage appears to be inside a synchronized filesystem path.",
       path: storageRoot,
       remedy:
         "Move REPO_KNOWLEDGE_HOME to a local, non-synchronized filesystem.",
       status: "fail",
-    });
-    return true;
+    };
   }
   try {
     const type = unsignedFilesystemType(
       await filesystemTypeReader(storageRoot),
     );
     const networkName = NETWORK_FILESYSTEM_TYPES.get(type);
-    report.add(
-      networkName === undefined
-        ? {
-            details: { filesystem_type: `0x${type.toString(16)}` },
-            id: "storage.local_filesystem",
-            message:
-              "Storage is not on a recognized network filesystem or sync path.",
-            path: storageRoot,
-            status: "pass",
-          }
-        : {
-            details: { filesystem: networkName },
-            id: "storage.local_filesystem",
-            message: `${networkName} storage is outside the M1 durability guarantee.`,
-            path: storageRoot,
-            remedy:
-              "Move REPO_KNOWLEDGE_HOME to a local filesystem before writing canonical state.",
-            status: "fail",
-          },
-    );
+    return networkName === undefined
+      ? {
+          details: { filesystem_type: `0x${type.toString(16)}` },
+          id: "storage.local_filesystem",
+          message:
+            "Storage is not on a recognized network filesystem or sync path.",
+          path: storageRoot,
+          status: "pass",
+        }
+      : {
+          details: { filesystem: networkName },
+          id: "storage.local_filesystem",
+          message: `${networkName} storage is outside the M1 durability guarantee.`,
+          path: storageRoot,
+          remedy:
+            "Move REPO_KNOWLEDGE_HOME to a local filesystem before writing canonical state.",
+          status: "fail",
+        };
   } catch (error) {
-    report.add({
+    return {
       details: { error: errorCode(error) },
       id: "storage.local_filesystem",
       message: "Filesystem type could not be determined.",
@@ -449,72 +482,81 @@ export async function inspectStorage(
       remedy:
         "Confirm manually that storage is local and not NFS, SMB, Dropbox, iCloud, or another sync area.",
       status: "warn",
-    });
+    };
   }
-  return true;
 }
 
 export async function inspectConfig(
-  report: DoctorReportBuilder,
   storageRoot: string,
-): Promise<RepoKnowledgeConfig | null> {
+): Promise<DoctorInspection<RepoKnowledgeConfig | null>> {
   const configPath = join(storageRoot, DEFAULT_CONFIG_FILE_NAME);
   let config: RepoKnowledgeConfig;
   try {
     config = await loadRepoKnowledgeConfig(configPath);
-    report.add({
-      id: "config.syntax",
-      message: "Configuration is valid and uses the supported schema.",
-      path: configPath,
-      status: "pass",
-    });
   } catch (error) {
-    report.add({
-      details: { error: errorMessage(error) },
-      id: "config.syntax",
-      message: "Configuration could not be parsed safely.",
-      path: configPath,
-      remedy: `Fix ${configPath}; doctor does not rewrite invalid configuration.`,
-      status: "fail",
-    });
-    report.add({
-      id: "config.permissions",
-      message: "Config permissions were not trusted because parsing failed.",
-      path: configPath,
-      status: "warn",
-    });
-    return null;
+    return {
+      checks: [
+        {
+          details: { error: errorMessage(error) },
+          id: "config.syntax",
+          message: "Configuration could not be parsed safely.",
+          path: configPath,
+          remedy: `Fix ${configPath}; doctor does not rewrite invalid configuration.`,
+          status: "fail",
+        },
+        {
+          id: "config.permissions",
+          message:
+            "Config permissions were not trusted because parsing failed.",
+          path: configPath,
+          status: "warn",
+        },
+      ],
+      value: null,
+    };
   }
+  return {
+    checks: [
+      {
+        id: "config.syntax",
+        message: "Configuration is valid and uses the supported schema.",
+        path: configPath,
+        status: "pass",
+      },
+      await configPermissionCheck(configPath),
+    ],
+    value: config,
+  };
+}
+
+async function configPermissionCheck(configPath: string): Promise<DoctorCheck> {
   try {
     const metadata = await lstat(configPath);
     const permission = metadata.mode & 0o777;
     const valid =
       metadata.isFile() && !metadata.isSymbolicLink() && permission === 0o600;
-    report.add(
-      valid
-        ? {
-            id: "config.permissions",
-            message: "Config is a regular file with mode 600.",
-            path: configPath,
-            status: "pass",
-          }
-        : {
-            details: { mode: octal(permission) },
-            id: "config.permissions",
-            message: "Config must be a non-symlink regular file with mode 600.",
-            path: configPath,
-            remedy: `Replace any symlink and run chmod 600 ${configPath}.`,
-            status: "fail",
-          },
-    );
+    return valid
+      ? {
+          id: "config.permissions",
+          message: "Config is a regular file with mode 600.",
+          path: configPath,
+          status: "pass",
+        }
+      : {
+          details: { mode: octal(permission) },
+          id: "config.permissions",
+          message: "Config must be a non-symlink regular file with mode 600.",
+          path: configPath,
+          remedy: `Replace any symlink and run chmod 600 ${configPath}.`,
+          status: "fail",
+        };
   } catch (error) {
-    report.add({
+    return {
       details: { error: errorCode(error) },
       id: "config.permissions",
       message: "Config permissions could not be inspected.",
       path: configPath,
       status: "fail",
-    });
+    };
   }
-  return config;
 }

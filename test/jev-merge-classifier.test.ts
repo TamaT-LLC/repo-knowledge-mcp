@@ -183,16 +183,17 @@ describe("JevMergeRelationClassifier", () => {
       }
       const state = resolveRepositoryTransmissionState(config, REPOSITORY);
       const report = new DoctorReportBuilder();
-      await checkTransmissionConfiguration(
-        report,
-        config,
-        {
-          inspect: async () => {
-            throw new Error("provider inspector must not run");
+      report.add(
+        ...(await checkTransmissionConfiguration(
+          config,
+          {
+            inspect: async () => {
+              throw new Error("provider inspector must not run");
+            },
           },
-        },
-        { apiKey: "fixture-only", source: "environment" },
-        REPOSITORY,
+          { apiKey: "fixture-only", source: "environment" },
+          REPOSITORY,
+        )),
       );
       expect(client.requests).toHaveLength(globalConsent ? 0 : 1);
       expect(state.merge_classifier).toBe(!globalConsent);

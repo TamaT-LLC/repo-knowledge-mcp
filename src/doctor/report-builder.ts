@@ -19,11 +19,17 @@ export interface DoctorReport {
   };
 }
 
+/** What an inspection reports, and the value that later ones build on. */
+export interface DoctorInspection<Value> {
+  readonly checks: readonly DoctorCheck[];
+  readonly value: Value;
+}
+
 export class DoctorReportBuilder {
   private readonly checks: DoctorCheck[] = [];
 
-  add(check: DoctorCheck): void {
-    this.checks.push(check);
+  add(...checks: readonly DoctorCheck[]): void {
+    this.checks.push(...checks);
   }
 
   build(): DoctorReport {
