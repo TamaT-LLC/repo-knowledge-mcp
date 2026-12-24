@@ -35,15 +35,16 @@ import {
   type NormalizedUtterance,
 } from "./conversation-normalizer.js";
 import {
+  deduplicateUtterances,
+  type DedupeCandidate,
+} from "./conversation-dedupe.js";
+import {
   ConversationProjectResolver,
   createConversationGitReader,
   type ConversationGitReader,
   type ResolvedConversationProject,
 } from "./conversation-project-resolver.js";
-import type {
-  ConversationDataRecord,
-  ConversationSource,
-} from "./conversation-records.js";
+import type { ConversationSource } from "./conversation-records.js";
 import type { ConversationRedactionOptions } from "./conversation-redaction.js";
 import { claudeCodeSourceAdapter } from "./conversation-source-claude-code.js";
 import { codexSourceAdapter } from "./conversation-source-codex.js";
@@ -68,6 +69,7 @@ import {
   type SupersededPair,
   type UtteranceDraft,
 } from "./conversation-store.js";
+import { pushToGroup } from "./group-map.js";
 import { computeByteSha256 } from "./knowledge-document.js";
 import { FileLockTimeoutError } from "./posix-file-lock.js";
 import type { ResolvedRepository } from "./repository-registry.js";
@@ -80,8 +82,6 @@ const MCP_INGEST_DEADLINE_MS = 60_000;
 const MCP_INGEST_LOCK_TIMEOUT_MS = 5_000;
 /** A gap this long starts a new pseudo session (design: 擬似セッション). */
 const PSEUDO_SESSION_GAP_MS = 2 * 60 * 60_000;
-/** Dedupe window for re-sends and history/transcript copies. */
-const DUPLICATE_WINDOW_MS = 10 * 60_000;
 /** How a store skip reason is counted, next to the rule IDs. */
 const SKIP_REASONS = {
   duplicate: "X-DUP",
@@ -355,16 +355,22 @@ export class ConversationIngestService {
     // One instant for dedupe and the store, so a copy cannot expire
     // between the two and cost a kept copy its place.
     const now = this.#clock();
-    const selected = reader.deduplicate(
-      await session.readRecords(),
-      retentionCutoff(config, now),
-    );
+    const deduplicated = deduplicateUtterances({
+      candidates: reader.candidates,
+      cutoff: retentionCutoff(config, now),
+      messageKeys: reader.messageKeys,
+      records: await session.readRecords(),
+    });
+    for (const duplicate of deduplicated.duplicates) {
+      reader.countSkipped(duplicate, SKIP_REASONS.duplicate);
+    }
+    const selected = deduplicated.kept;
     const detectorVersion = computeConversationDetectorVersion(
       key.bytes,
       config,
     );
     const drafts: UtteranceDraft[] = [];
-    for (const candidate of selected) {
+    for (const { candidate } of selected) {
       drafts.push(
         toDraft(
           candidate,
@@ -380,15 +386,15 @@ export class ConversationIngestService {
     // out of the cache by a stopped run could never be re-resolved.
     await session.writeState("routeCache", resolver.cache);
     const saved = await session.saveUtterances(drafts, config, now);
-    const pairs: SupersededPair[] = [...reader.repairs];
-    selected.forEach((candidate, index) => {
+    const pairs: SupersededPair[] = [...deduplicated.repairs];
+    selected.forEach(({ candidate, supersedes }, index) => {
       const outcome = saved.outcomes[index]!;
       if ("skipped" in outcome) {
         reader.countSkipped(candidate, SKIP_REASONS[outcome.skipped]);
         return;
       }
       reader.countStored(candidate);
-      for (const replaced of candidate.supersedes) {
+      for (const replaced of supersedes) {
         pairs.push({ superseded_by: outcome.saved, utterance_id: replaced });
       }
     });
@@ -442,7 +448,7 @@ export class ConversationIngestService {
         : await resolver.reresolve(cwd);
       const projectKey = projectKeyOf(cwd, key);
       if (projectKey !== null) {
-        pushTo(groups, projectKey, { cwd, previous, resolved });
+        pushToGroup(groups, projectKey, { cwd, previous, resolved });
       }
     }
     const updates = new Map<string, ProjectUpdate>();
@@ -500,29 +506,17 @@ interface RunOptions {
 }
 
 /** One utterance that passed the rules and carries a signal. */
-interface Candidate {
+interface Candidate extends DedupeCandidate {
   readonly accepted: Extract<NormalizedUtterance, { kind: "accepted" }>;
   readonly cwd: string | null;
-  readonly digest: string;
-  readonly message_key: string | null;
-  readonly origin: SourceFile["origin"];
-  readonly session_id: string;
   readonly session_kind: "pseudo" | "real";
-  /** Whether `session_id` came from the source (not a file-name fallback). */
-  readonly source_session: boolean;
-  readonly source: ConversationSource;
   readonly source_message_id: string | null;
-  /** History copies this transcript copy replaces (dedupe rule 2). */
-  readonly supersedes: string[];
-  readonly time: number;
   readonly timestamp: string;
 }
 
 /** The per-file walk: carries session state, counts, and candidates. */
 class IngestReader {
   truncated = false;
-  /** Stored copies an earlier, interrupted run left unlinked (rule 2). */
-  readonly repairs: SupersededPair[] = [];
   readonly #candidates: Candidate[] = [];
   /** Paths listed this run, and sources whose listing ran to the end. */
   readonly #listed = new Set<string>();
@@ -787,12 +781,12 @@ class IngestReader {
           ? null
           : this.#key.sessionKey(`message:${file.source}`, event.message_id),
       origin: file.origin,
+      project: this.#projectKey(cwd),
       session_id: session.id,
       session_kind: session.kind,
       source: file.source,
       source_message_id: event.message_id,
       source_session: session.fromSource,
-      supersedes: [],
       time,
       timestamp: event.timestamp,
     });
@@ -850,121 +844,12 @@ class IngestReader {
     return { fromSource: false, id, kind: "pseudo" };
   }
 
-  /**
-   * Dedupe (design: 重複除去): (1) a transcript message UUID seen before,
-   * (3) the same text re-sent in one session within 10 minutes, (2) a
-   * history copy of a transcript utterance, in either order and across
-   * runs: the transcript copy wins, and a stored history copy is linked to
-   * it with `superseded`. A copy past the retention `cutoff` will not be
-   * stored, so it takes part in no rule: it is passed on for the store to
-   * count as expired, and never costs a kept copy its place.
-   */
-  deduplicate(
-    records: readonly ConversationDataRecord[],
-    cutoff: number | null,
-  ): Candidate[] {
-    const stored = storedIndex(records, cutoff);
-    const kept: Candidate[] = [];
-    const expired: Candidate[] = [];
-    // Built for this call: extended in place with what is kept.
-    const resend = stored.bySession;
-    const ordered = [...this.#candidates].sort(
-      (left, right) =>
-        left.time - right.time ||
-        (left.origin === right.origin
-          ? 0
-          : left.origin === "transcript"
-            ? -1
-            : 1),
-    );
-    const messages = new Set(this.#messageKeys);
-    for (const candidate of ordered) {
-      if (cutoff !== null && candidate.time < cutoff) {
-        expired.push(candidate);
-        continue;
-      }
-      if (candidate.message_key !== null) {
-        if (messages.has(candidate.message_key)) {
-          this.countSkipped(candidate, "X-DUP");
-          continue;
-        }
-        messages.add(candidate.message_key);
-      }
-      const sessionKey = resendKey(
-        candidate.source,
-        candidate.origin,
-        candidate.session_id,
-        candidate.digest,
-      );
-      if (
-        resend
-          .get(sessionKey)
-          ?.some(
-            (time) => Math.abs(time - candidate.time) <= DUPLICATE_WINDOW_MS,
-          )
-      ) {
-        this.countSkipped(candidate, "X-DUP");
-        continue;
-      }
-      pushTo(resend, sessionKey, candidate.time);
-      kept.push(candidate);
-    }
-    // Rule 2 compares copies of one text only: index them by digest.
-    const transcripts = new Map<string, UtteranceCopy[]>();
-    const historyCopies = new Map<string, UtteranceCopy[]>();
-    for (const copy of stored.copies) {
-      if (copy.id !== null && stored.superseded.has(copy.id)) continue;
-      pushTo(
-        copy.origin === "transcript" ? transcripts : historyCopies,
-        copyKey(copy),
-        copy,
-      );
-    }
-    // A crash between saving utterances and their links leaves a stored
-    // history copy beside its stored transcript copy: link them now.
-    const repaired = new Set<string>();
-    for (const transcript of stored.copies) {
-      if (transcript.origin !== "transcript") continue;
-      for (const history of historyCopies.get(copyKey(transcript)) ?? []) {
-        if (!repaired.has(history.id!) && sameUtterance(history, transcript)) {
-          repaired.add(history.id!);
-          this.repairs.push({
-            superseded_by: transcript.id!,
-            utterance_id: history.id!,
-          });
-        }
-      }
-    }
-    const copies = new Map(
-      kept.map((candidate) => [candidate, this.#copy(candidate)]),
-    );
-    for (const [candidate, copy] of copies) {
-      if (candidate.origin === "transcript") {
-        pushTo(transcripts, copyKey(copy), copy);
-      }
-    }
-    const result: Candidate[] = [...expired];
-    for (const candidate of kept) {
-      const mine = copies.get(candidate)!;
-      if (candidate.origin === "history") {
-        if (
-          transcripts
-            .get(copyKey(mine))
-            ?.some((copy) => sameUtterance(copy, mine))
-        ) {
-          this.countSkipped(candidate, "X-DUP");
-          continue;
-        }
-      } else {
-        for (const copy of historyCopies.get(copyKey(mine)) ?? []) {
-          if (!repaired.has(copy.id!) && sameUtterance(copy, mine)) {
-            candidate.supersedes.push(copy.id!);
-          }
-        }
-      }
-      result.push(candidate);
-    }
-    return result;
+  get candidates(): readonly Candidate[] {
+    return this.#candidates;
+  }
+
+  get messageKeys(): ReadonlySet<string> {
+    return this.#messageKeys;
   }
 
   /** Path HMACs are costly and a run sees few cwds: one per cwd. */
@@ -976,19 +861,6 @@ class IngestReader {
       this.#projectKeys.set(cwd, projectKey);
     }
     return projectKey;
-  }
-
-  #copy(candidate: Candidate): UtteranceCopy {
-    return {
-      digest: candidate.digest,
-      id: null,
-      origin: candidate.origin,
-      project: this.#projectKey(candidate.cwd),
-      // Only a real session's ID comes from the source.
-      session: candidate.source_session ? candidate.session_id : null,
-      source: candidate.source,
-      time: candidate.time,
-    };
   }
 
   countSkipped(candidate: Candidate, reason: string): void {
@@ -1060,101 +932,6 @@ class IngestReader {
     next.last_run_at = now;
     return next;
   }
-}
-
-interface UtteranceCopy {
-  readonly digest: string;
-  readonly id: string | null;
-  readonly origin: SourceFile["origin"];
-  /** Joined prefix HMACs of the project path, or null without one. */
-  readonly project: string | null;
-  /** The source session ID, when it is a real one. */
-  readonly session: string | null;
-  readonly source: ConversationSource;
-  readonly time: number;
-}
-
-/** Same source and text, within 10 minutes, and the same project or session. */
-function sameUtterance(left: UtteranceCopy, right: UtteranceCopy): boolean {
-  return (
-    left.source === right.source &&
-    left.digest === right.digest &&
-    Math.abs(left.time - right.time) <= DUPLICATE_WINDOW_MS &&
-    ((left.project !== null && left.project === right.project) ||
-      (left.session !== null && left.session === right.session))
-  );
-}
-
-/**
- * Rule 3 compares copies of one origin only: a history copy of a
- * transcript turn is rule 2's, which keeps the transcript copy.
- */
-function resendKey(
-  source: ConversationSource,
-  origin: "history" | "transcript",
-  session: string,
-  digest: string,
-): string {
-  return `${source}\0${origin}\0${session}\0${digest}`;
-}
-
-/** Stored copies dedupe can match; one past `cutoff` is about to go. */
-function storedIndex(
-  records: readonly ConversationDataRecord[],
-  cutoff: number | null,
-): {
-  readonly bySession: Map<string, number[]>;
-  readonly copies: UtteranceCopy[];
-  readonly superseded: Set<string>;
-} {
-  const bySession = new Map<string, number[]>();
-  const copies: UtteranceCopy[] = [];
-  const superseded = new Set<string>();
-  for (const record of records) {
-    if (record.type === "superseded") {
-      superseded.add(record.utterance_id);
-      continue;
-    }
-    if (record.type !== "utterance") continue;
-    const time = Date.parse(record.timestamp);
-    // The store drops it in this run's compaction: matching it would let a
-    // copy that is kept be skipped in favour of one that is not.
-    if (cutoff !== null && time < cutoff) continue;
-    const sessionKey = resendKey(
-      record.source,
-      record.source_origin,
-      record.session_id,
-      record.text_digest,
-    );
-    pushTo(bySession, sessionKey, time);
-    copies.push({
-      digest: record.text_digest,
-      id: record.utterance_id,
-      origin: record.source_origin,
-      project:
-        record.project.path_prefix_hmacs.length === 0
-          ? null
-          : projectHmacKey(record.project.path_prefix_hmacs),
-      session: record.session_kind === "real" ? record.session_id : null,
-      source: record.source,
-      time,
-    });
-  }
-  return { bySession, copies, superseded };
-}
-
-function copyKey(copy: UtteranceCopy): string {
-  return `${copy.source}\0${copy.digest}`;
-}
-
-function pushTo<Value>(
-  map: Map<string, Value[]>,
-  key: string,
-  value: Value,
-): void {
-  const values = map.get(key);
-  if (values === undefined) map.set(key, [value]);
-  else values.push(value);
 }
 
 function projectKeyOf(cwd: string, key: ConversationKey): string | null {
