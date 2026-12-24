@@ -52,24 +52,24 @@ const NON_TEXT_BLOCKS = ["image", "document"] as const;
  */
 export const claudeCodeSourceAdapter: ConversationSourceAdapter = {
   source: "claude-code",
-  async *listFiles(home, userHome, status) {
+  async *listFiles(home, userHome, onGap) {
     const roots = await listingRoots(home, userHome);
     const history = join(home, "history.jsonl");
-    const historyReal = await safeEntry(history, "file", roots, status);
+    const historyReal = await safeEntry(history, "file", roots, onGap);
     if (historyReal !== null) {
       yield file(history, historyReal, "history", roots);
     }
     const projects = join(home, "projects");
-    if ((await safeEntry(projects, "directory", roots, status)) === null) {
+    if ((await safeEntry(projects, "directory", roots, onGap)) === null) {
       return;
     }
-    for (const name of await sortedEntries(projects, roots, status)) {
+    for (const name of await sortedEntries(projects, roots, onGap)) {
       if (name === SUBAGENT_DIRECTORY) continue;
       const directory = join(projects, name);
-      if ((await safeEntry(directory, "directory", roots, status)) === null) {
+      if ((await safeEntry(directory, "directory", roots, onGap)) === null) {
         continue;
       }
-      for await (const entry of jsonlFilesIn(directory, roots, status)) {
+      for await (const entry of jsonlFilesIn(directory, roots, onGap)) {
         yield file(entry.path, entry.realPath, "transcript", roots);
       }
     }

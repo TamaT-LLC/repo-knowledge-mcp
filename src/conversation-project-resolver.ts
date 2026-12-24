@@ -135,6 +135,11 @@ export class ConversationProjectResolver {
     return this.#cache;
   }
 
+  /** Puts entries back as they were, in place of this run's resolutions. */
+  restoreEntries(entries: Readonly<RouteCacheFile["entries"]>): void {
+    Object.assign(this.#cache.entries, entries);
+  }
+
   /** Cached cwds whose kind a later ingest may still change. */
   pendingCwds(): string[] {
     return Object.entries(this.#cache.entries)

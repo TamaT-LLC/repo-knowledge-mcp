@@ -18,7 +18,11 @@ import {
   captureCanonicalStateReadOnly,
   type ReadOnlyCanonicalStateCapture,
 } from "../sqlite-projection.js";
-import type { DoctorCheck, DoctorInspection } from "./report-builder.js";
+import {
+  DoctorReportBuilder,
+  type DoctorCheck,
+  type DoctorInspection,
+} from "./report-builder.js";
 import { asOptionalObject, errorCode, errorMessage, octal } from "./util.js";
 
 export interface CanonicalInspection {
@@ -27,49 +31,56 @@ export interface CanonicalInspection {
 }
 
 export async function inspectTransactions(
+  report: DoctorReportBuilder,
   repositoryRoot: string,
   repository: string,
-): Promise<DoctorCheck> {
+): Promise<void> {
   const path = join(repositoryRoot, "transactions");
   let entries: Dirent[];
   try {
     entries = await readdir(path, { withFileTypes: true });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return noUnresolvedTransactions(path);
+      report.add({
+        id: "canonical.transactions",
+        message: "No unresolved canonical transactions exist.",
+        path,
+        status: "pass",
+      });
+      return;
     }
-    return {
+    report.add({
       details: { error: errorCode(error) },
       id: "canonical.transactions",
       message: "Transaction journal could not be inspected.",
       path,
       status: "fail",
-    };
+    });
+    return;
   }
-  if (entries.length === 0) return noUnresolvedTransactions(path);
+  if (entries.length === 0) {
+    report.add({
+      id: "canonical.transactions",
+      message: "No unresolved canonical transactions exist.",
+      path,
+      status: "pass",
+    });
+    return;
+  }
   const unresolved = entries
     .sort((a, b) => compareCodeUnits(a.name, b.name))
     .map((entry) => ({
       kind: entry.isDirectory() ? "transaction" : "unexpected-entry",
       name: entry.name,
     }));
-  return {
+  report.add({
     details: { unresolved },
     id: "canonical.transactions",
     message: "Unresolved or malformed canonical transaction entries remain.",
     path,
     remedy: `Run repo-knowledge reindex ${repository} to invoke canonical recovery. If it reports RECOVERY_CONFLICT or UNRECOVERABLE_TRANSACTION, restore the affected target or staged payload before retrying.`,
     status: "fail",
-  };
-}
-
-function noUnresolvedTransactions(path: string): DoctorCheck {
-  return {
-    id: "canonical.transactions",
-    message: "No unresolved canonical transactions exist.",
-    path,
-    status: "pass",
-  };
+  });
 }
 
 /** Captures the canonical files, then checks what they say about the domain. */

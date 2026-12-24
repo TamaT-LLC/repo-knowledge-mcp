@@ -72,7 +72,15 @@ import {
   deduplicateUtterances,
   type DedupeCandidate,
 } from "./conversation-dedupe.js";
-import { pushToGroup } from "./group-map.js";
+import {
+  carryAfterEvent,
+  carryAfterTurn,
+  carryIntoTurn,
+  pseudoSessionWith,
+  turnOutcome,
+  type TurnOutcome,
+  type UserTurnEvent,
+} from "./conversation-turn.js";
 
 /** MCP may start an ingest at most this often, `dry_run` included (Q-014). */
 const MCP_INGEST_INTERVAL_MS = 15 * 60_000;
@@ -80,8 +88,6 @@ const MCP_INGEST_INTERVAL_MS = 15 * 60_000;
 const MCP_INGEST_DEADLINE_MS = 60_000;
 /** An MCP ingest gives up waiting for `.lock` after this long. */
 const MCP_INGEST_LOCK_TIMEOUT_MS = 5_000;
-/** A gap this long starts a new pseudo session (design: 擬似セッション). */
-const PSEUDO_SESSION_GAP_MS = 2 * 60 * 60_000;
 /** How a store skip reason is counted, next to the rule IDs. */
 const SKIP_REASONS = {
   duplicate: "X-DUP",
@@ -327,6 +333,70 @@ export class ConversationIngestService {
       now: this.#now,
       options,
     });
+    await this.#readSources(reader, config, options);
+    // One instant for dedupe and the store, so a copy cannot expire
+    // between the two and cost a kept copy its place.
+    const now = this.#clock();
+    const deduplicated = deduplicateUtterances({
+      candidates: reader.candidates,
+      cutoff: retentionCutoff(config, now),
+      messageKeys: reader.messageKeys,
+      records: await session.readRecords(),
+    });
+    for (const duplicate of deduplicated.duplicates) {
+      reader.countSkipped(duplicate, SKIP_REASONS.duplicate);
+    }
+    const detectorVersion = computeConversationDetectorVersion(
+      key.bytes,
+      config,
+    );
+    const drafts: UtteranceDraft[] = [];
+    for (const { candidate } of deduplicated.kept) {
+      drafts.push(
+        toDraft(
+          candidate,
+          await resolver.resolve(candidate.cwd),
+          detectorVersion,
+        ),
+      );
+    }
+    // Held cwds stay pending even when a new turn resolved them just now:
+    // their stored utterances are still to be relabelled.
+    resolver.restoreEntries(held);
+    // Before the save: stored records hold only path HMACs, so a cwd left
+    // out of the cache by a stopped run could never be re-resolved.
+    await session.writeState("routeCache", resolver.cache);
+    const { outcomes } = await session.saveUtterances(drafts, config, now);
+    deduplicated.kept.forEach(({ candidate }, index) => {
+      const outcome = outcomes[index]!;
+      if ("skipped" in outcome) {
+        reader.countSkipped(candidate, SKIP_REASONS[outcome.skipped]);
+      } else {
+        reader.countStored(candidate);
+      }
+    });
+    await session.saveSuperseded([
+      ...deduplicated.repairs,
+      ...supersededPairs(deduplicated.kept, outcomes),
+    ]);
+    await session.writeState(
+      "checkpoints",
+      reader.finish(this.#clock().toISOString(), config),
+    );
+    return {
+      counts: reader.counts(),
+      dry_run: options.dryRun,
+      state: "completed",
+      truncated: reader.truncated,
+    };
+  }
+
+  /** Reads every enabled and requested source until the reader stops. */
+  async #readSources(
+    reader: IngestReader,
+    config: ConversationDistillationConfig,
+    options: RunOptions,
+  ): Promise<void> {
     const userHome = this.#options.userHome ?? homedir();
     for (const adapter of this.#adapters) {
       const settings =
@@ -343,72 +413,16 @@ export class ConversationIngestService {
       // A home that is missing or unreadable lists nothing, and a directory
       // under it that cannot be read lists nothing of its own: neither is a
       // complete listing, so the checkpoints are kept for when it is back.
-      const listable = await isDirectory(home);
-      const listing = { complete: true };
-      for await (const file of adapter.listFiles(home, userHome, listing)) {
+      let complete = await isDirectory(home);
+      const files = adapter.listFiles(home, userHome, () => {
+        complete = false;
+      });
+      for await (const file of files) {
         await reader.readFile(adapter, file);
-        if (reader.truncated) break;
+        if (reader.truncated) return;
       }
-      if (reader.truncated) break;
-      if (listable && listing.complete) reader.listedAll(adapter.source);
+      if (complete) reader.listedAll(adapter.source);
     }
-    // One instant for dedupe and the store, so a copy cannot expire
-    // between the two and cost a kept copy its place.
-    const now = this.#clock();
-    const deduplicated = deduplicateUtterances({
-      candidates: reader.candidates,
-      cutoff: retentionCutoff(config, now),
-      messageKeys: reader.messageKeys,
-      records: await session.readRecords(),
-    });
-    for (const duplicate of deduplicated.duplicates) {
-      reader.countSkipped(duplicate, SKIP_REASONS.duplicate);
-    }
-    const selected = deduplicated.kept;
-    const detectorVersion = computeConversationDetectorVersion(
-      key.bytes,
-      config,
-    );
-    const drafts: UtteranceDraft[] = [];
-    for (const { candidate } of selected) {
-      drafts.push(
-        toDraft(
-          candidate,
-          await resolver.resolve(candidate.cwd),
-          detectorVersion,
-        ),
-      );
-    }
-    // Held cwds stay pending even when a new turn resolved them just now:
-    // their stored utterances are still to be relabelled.
-    Object.assign(resolver.cache.entries, held);
-    // Before the save: stored records hold only path HMACs, so a cwd left
-    // out of the cache by a stopped run could never be re-resolved.
-    await session.writeState("routeCache", resolver.cache);
-    const saved = await session.saveUtterances(drafts, config, now);
-    const pairs: SupersededPair[] = [...deduplicated.repairs];
-    selected.forEach(({ candidate, supersedes }, index) => {
-      const outcome = saved.outcomes[index]!;
-      if ("skipped" in outcome) {
-        reader.countSkipped(candidate, SKIP_REASONS[outcome.skipped]);
-        return;
-      }
-      reader.countStored(candidate);
-      for (const replaced of supersedes) {
-        pairs.push({ superseded_by: outcome.saved, utterance_id: replaced });
-      }
-    });
-    await session.saveSuperseded(pairs);
-    await session.writeState(
-      "checkpoints",
-      reader.finish(this.#clock().toISOString(), config),
-    );
-    return {
-      counts: reader.counts(),
-      dry_run: options.dryRun,
-      state: "completed",
-      truncated: reader.truncated,
-    };
   }
 
   /**
@@ -429,59 +443,90 @@ export class ConversationIngestService {
     config: ConversationDistillationConfig,
     options: RunOptions,
   ): Promise<RouteCacheFile["entries"]> {
-    const entries = resolver.cache.entries;
-    const held: RouteCacheFile["entries"] = {};
-    const groups = new Map<
-      string,
-      {
-        readonly cwd: string;
-        readonly previous: (typeof entries)[string];
-        /** Null when the deadline came first. */
-        readonly resolved: ResolvedConversationProject | null;
-      }[]
-    >();
+    const attempts: PendingCwd[] = [];
     for (const cwd of resolver.pendingCwds()) {
       // `reresolve` replaces the entry, so this one stays as it was.
-      const previous = entries[cwd]!;
+      const previous = resolver.cache.entries[cwd]!;
       const resolved = pastDeadline(options, this.#now)
         ? null
         : await resolver.reresolve(cwd);
       const projectKey = projectKeyOf(cwd, key);
       if (projectKey !== null) {
-        pushToGroup(groups, projectKey, { cwd, previous, resolved });
+        attempts.push({ cwd, previous, projectKey, resolved });
       }
     }
-    const updates = new Map<string, ProjectUpdate>();
-    for (const [projectKey, group] of groups) {
-      const [first] = group as [(typeof group)[number]];
-      const resolved = first.resolved;
-      const agree =
-        resolved !== null &&
-        group.every(
-          (member) =>
-            member.resolved !== null &&
-            sameProject(member.previous, first.previous) &&
-            sameProject(member.resolved, resolved),
-        );
-      if (!agree) {
-        for (const member of group) {
-          entries[member.cwd] = member.previous;
-          held[member.cwd] = member.previous;
-        }
-        continue;
-      }
-      if (sameProject(resolved, first.previous)) continue;
-      updates.set(projectKey, {
-        ...resolved,
-        from: {
-          kind: first.previous.kind,
-          name_with_owner: first.previous.name_with_owner,
-        },
-      });
-    }
+    const { held, updates } = planProjectUpdates(attempts);
+    resolver.restoreEntries(held);
     await session.updateProjects(updates, config.excludeProjects);
     return held;
   }
+}
+
+/** A cwd that was pending, and what it resolves to now. */
+export interface PendingCwd {
+  readonly cwd: string;
+  readonly previous: RouteCacheFile["entries"][string];
+  /** The key that stored records know the cwd by. */
+  readonly projectKey: string;
+  /** Null when the deadline came first. */
+  readonly resolved: ResolvedConversationProject | null;
+}
+
+/**
+ * Which projects take a new kind, and which cwds stay pending because the
+ * cwds that share a key do not all resolve alike.
+ */
+export function planProjectUpdates(attempts: readonly PendingCwd[]): {
+  readonly held: RouteCacheFile["entries"];
+  readonly updates: ReadonlyMap<string, ProjectUpdate>;
+} {
+  const held: RouteCacheFile["entries"] = {};
+  const updates = new Map<string, ProjectUpdate>();
+  const groups = Map.groupBy(attempts, (attempt) => attempt.projectKey);
+  for (const [projectKey, group] of groups) {
+    const { previous, resolved } = group[0]!;
+    if (
+      resolved === null ||
+      !group.every(
+        (member) =>
+          member.resolved !== null &&
+          sameProject(member.previous, previous) &&
+          sameProject(member.resolved, resolved),
+      )
+    ) {
+      for (const member of group) held[member.cwd] = member.previous;
+      continue;
+    }
+    if (sameProject(resolved, previous)) continue;
+    updates.set(projectKey, {
+      ...resolved,
+      from: {
+        kind: previous.kind,
+        name_with_owner: previous.name_with_owner,
+      },
+    });
+  }
+  return { held, updates };
+}
+
+type SavedOutcomes = Awaited<
+  ReturnType<ConversationIngestSession["saveUtterances"]>
+>["outcomes"];
+
+/** Links each stored utterance to the stored copies it replaces. */
+export function supersededPairs(
+  kept: readonly { readonly supersedes: readonly string[] }[],
+  outcomes: SavedOutcomes,
+): readonly SupersededPair[] {
+  return kept.flatMap(({ supersedes }, index) => {
+    const outcome = outcomes[index]!;
+    return "skipped" in outcome
+      ? []
+      : supersedes.map((replaced) => ({
+          superseded_by: outcome.saved,
+          utterance_id: replaced,
+        }));
+  });
 }
 
 function pastDeadline(options: RunOptions, now: () => number): boolean {
@@ -514,6 +559,73 @@ interface Candidate extends DedupeCandidate {
   readonly timestamp: string;
 }
 
+/** Counts of one run, by source. */
+export class IngestTally {
+  readonly #run: Record<ConversationSource, SourceTotals> = {
+    "claude-code": emptySourceTotals(),
+    codex: emptySourceTotals(),
+  };
+
+  countFile(source: ConversationSource, lines: number): void {
+    this.#run[source].files_read += 1;
+    this.#run[source].lines_read += lines;
+  }
+
+  countExcluded(source: ConversationSource, reason: string): void {
+    this.#increment(source, "excluded_by_reason", reason);
+  }
+
+  countTurn(source: ConversationSource, outcome: TurnOutcome): void {
+    this.#run[source].utterances += 1;
+    if (outcome.kind === "excluded") {
+      this.countExcluded(source, outcome.reason);
+      return;
+    }
+    this.#increment(source, "by_confidence", outcome.accepted.human_confidence);
+    if (outcome.kind === "no_signal") this.#run[source].no_signal += 1;
+    if (outcome.kind === "before_since") {
+      this.countExcluded(source, "before_since");
+    }
+  }
+
+  countStored(
+    source: ConversationSource,
+    signals: readonly CorrectionSignal[],
+  ): void {
+    this.#run[source].stored += 1;
+    for (const signal of signals) this.#increment(source, "by_signal", signal);
+  }
+
+  counts(): ConversationIngestCounts {
+    const { "claude-code": claudeCode, codex } = this.#run;
+    const both = sumTotals(claudeCode, codex);
+    return {
+      by_source: { "claude-code": claudeCode.stored, codex: codex.stored },
+      excluded_by_reason: both.excluded_by_reason,
+      files_read: both.files_read,
+      lines_read: both.lines_read,
+      stored: both.stored,
+    };
+  }
+
+  /** The cumulative totals with this run's counts added. */
+  addedTo(totals: CheckpointsFile["totals"]): CheckpointsFile["totals"] {
+    return {
+      "claude-code": sumTotals(totals["claude-code"], this.#run["claude-code"]),
+      codex: sumTotals(totals.codex, this.#run.codex),
+    };
+  }
+
+  #increment(
+    source: ConversationSource,
+    field: "by_confidence" | "by_signal" | "excluded_by_reason",
+    name: string,
+  ): void {
+    const counts = this.#run[source][field];
+    counts[name] = (counts[name] ?? 0) + 1;
+  }
+}
+
 /** The per-file walk: carries session state, counts, and candidates. */
 class IngestReader {
   truncated = false;
@@ -532,10 +644,7 @@ class IngestReader {
   readonly #now: () => number;
   readonly #options: RunOptions;
   readonly #since: number | null;
-  readonly #run: Record<ConversationSource, SourceTotals> = {
-    "claude-code": emptySourceTotals(),
-    codex: emptySourceTotals(),
-  };
+  readonly #tally = new IngestTally();
 
   constructor(input: {
     readonly checkpoints: CheckpointsFile;
@@ -573,90 +682,22 @@ class IngestReader {
       return;
     }
     const previous = this.#checkpoints.files[file.path];
-    let start = await resumeOffset(previous, file, status);
-    if (start === "unchanged") return;
+    const resumeAt = await resumeOffset(previous, file, status);
+    if (resumeAt === "unchanged") return;
     // The head as it was before reading, to check the head digest against.
     const headBefore = await readHead(file, HEAD_BYTES).catch(() => null);
-    // Rewritten in place since the resume check: start over.
-    if (
-      start > 0 &&
-      previous !== undefined &&
-      previous.head_length > 0 &&
-      (headBefore === null ||
-        headBefore.length < previous.head_length ||
-        computeByteSha256(headBefore.subarray(0, previous.head_length)) !==
-          previous.head_digest)
-    ) {
-      start = 0;
-    }
-    const checkpoint: FileCheckpoint =
-      start === 0 || previous === undefined
-        ? {
-            carry: emptyCarry(),
-            dev: status.dev,
-            head_digest: "",
-            head_length: 0,
-            ino: status.ino,
-            lines: 0,
-            mtime_ms: status.mtimeMs,
-            offset: 0,
-            origin: file.origin,
-            oversized_lines: 0,
-            size: status.size,
-            source: file.source,
-            unknown_lines: 0,
-          }
-        : { ...previous, carry: { ...previous.carry } };
-    const totals = this.#run[file.source];
-    const source = adapter
-      .read(file, checkpoint.offset)
-      [Symbol.asyncIterator]();
-    let lines = 0;
-    /** Stopped before the end: the deadline, or a read that failed. */
-    let stopped = false;
-    try {
-      for (;;) {
-        let next: IteratorResult<SourceLine>;
-        try {
-          next = await source.next();
-        } catch {
-          // Gone, unreadable, or swapped for a link since it was listed:
-          // skip it and keep what was read, so one file cannot stop every
-          // run. Only reading is guarded: a rule failing is a defect.
-          bump(totals.excluded_by_reason, "unreadable_file");
-          if (lines === 0) return;
-          stopped = true;
-          break;
-        }
-        if (next.done === true) break;
-        const line = next.value;
-        lines += 1;
-        checkpoint.lines += 1;
-        if (line.status === "unknown") checkpoint.unknown_lines += 1;
-        if (line.status === "oversized") checkpoint.oversized_lines += 1;
-        for (const event of line.events) {
-          // Only a user turn awaits (its cwd's realpath): no promise per
-          // tool result or assistant line.
-          if (event.type === "user") {
-            await this.#user(event, file, checkpoint.carry, totals);
-          } else {
-            this.#event(event, checkpoint.carry, totals);
-          }
-        }
-        checkpoint.offset = line.end;
-        if (lines % DEADLINE_CHECK_LINES === 0 && this.#pastDeadline()) {
-          this.truncated = true;
-          stopped = true;
-          break;
-        }
-      }
-    } finally {
-      await source.return?.();
-    }
-    if (lines > 0) {
-      totals.files_read += 1;
-      totals.lines_read += lines;
-    }
+    const read = await this.#readLines(
+      adapter,
+      file,
+      previous === undefined ||
+        resumeAt === 0 ||
+        isHeadRewritten(previous, headBefore)
+        ? newCheckpoint(file, status)
+        : previous,
+    );
+    if (read.lines === 0 && read.end === "unreadable") return;
+    if (read.lines > 0) this.#tally.countFile(file.source, read.lines);
+    const { checkpoint } = read;
     const headLength = Math.min(HEAD_BYTES, checkpoint.offset);
     this.#checkpoints.files[file.path] = {
       ...checkpoint,
@@ -666,9 +707,55 @@ class IngestReader {
       mtime_ms: status.mtimeMs,
       // A file read part way is never "unchanged": its size is recorded as
       // the offset reached, so the next run resumes there.
-      size: stopped ? checkpoint.offset : status.size,
+      size: read.end === "complete" ? status.size : checkpoint.offset,
     };
     if (this.#pastDeadline()) this.truncated = true;
+  }
+
+  /** Reads lines from a checkpoint on and returns the one it reached. */
+  async #readLines(
+    adapter: ConversationSourceAdapter,
+    file: SourceFile,
+    from: FileCheckpoint,
+  ): Promise<LinesRead> {
+    const checkpoint = { ...from };
+    const source = adapter.read(file, from.offset)[Symbol.asyncIterator]();
+    let lines = 0;
+    try {
+      for (;;) {
+        let next: IteratorResult<SourceLine>;
+        try {
+          next = await source.next();
+        } catch {
+          // Gone, unreadable, or swapped for a link since it was listed:
+          // skip it and keep what was read, so one file cannot stop every
+          // run. Only reading is guarded: a rule failing is a defect.
+          this.#tally.countExcluded(file.source, "unreadable_file");
+          return { checkpoint, end: "unreadable", lines };
+        }
+        if (next.done === true) return { checkpoint, end: "complete", lines };
+        const line = next.value;
+        lines += 1;
+        checkpoint.lines += 1;
+        if (line.status === "unknown") checkpoint.unknown_lines += 1;
+        if (line.status === "oversized") checkpoint.oversized_lines += 1;
+        for (const event of line.events) {
+          // Only a user turn awaits (its cwd's realpath): no promise per
+          // tool result or assistant line.
+          checkpoint.carry =
+            event.type === "user"
+              ? await this.#user(event, file, checkpoint.carry)
+              : this.#event(event, file, checkpoint.carry);
+        }
+        checkpoint.offset = line.end;
+        if (lines % DEADLINE_CHECK_LINES === 0 && this.#pastDeadline()) {
+          this.truncated = true;
+          return { checkpoint, end: "deadline", lines };
+        }
+      }
+    } finally {
+      await source.return?.();
+    }
   }
 
   #pastDeadline(): boolean {
@@ -676,40 +763,23 @@ class IngestReader {
   }
 
   #event(
-    event: Exclude<RawConversationEvent, { readonly type: "user" }>,
-    carry: FileCarry,
-    totals: SourceTotals,
-  ): void {
-    switch (event.type) {
-      case "meta":
-        if (event.session_id !== undefined) carry.session_id = event.session_id;
-        if (event.cwd !== undefined) carry.cwd = event.cwd;
-        if (event.entrypoint !== undefined) carry.entrypoint = event.entrypoint;
-        return;
-      case "assistant":
-        if (event.timestamp !== null) carry.last_assistant_at = event.timestamp;
-        if (event.text !== null && this.#config.assistantContext.enabled) {
-          carry.context = event.text;
-        }
-        return;
-      case "interrupt":
-        addPending(carry, "after_interrupt");
-        return;
-      case "tool_result":
-        // Rejection was read before the result is dropped (X-TOOL-RESULT).
-        if (event.rejected) addPending(carry, "after_reject");
-        bump(totals.excluded_by_reason, "X-TOOL-RESULT");
-        return;
-    }
-  }
-
-  async #user(
-    event: Extract<RawConversationEvent, { type: "user" }>,
+    event: Exclude<RawConversationEvent, UserTurnEvent>,
     file: SourceFile,
     carry: FileCarry,
-    totals: SourceTotals,
-  ): Promise<void> {
-    totals.utterances += 1;
+  ): FileCarry {
+    // Rejection is kept in the carry before the result is dropped.
+    if (event.type === "tool_result") {
+      this.#tally.countExcluded(file.source, "X-TOOL-RESULT");
+    }
+    return carryAfterEvent(carry, event, this.#config.assistantContext.enabled);
+  }
+
+  /** Counts one user turn and keeps it when it is a candidate. */
+  async #user(
+    event: UserTurnEvent,
+    file: SourceFile,
+    before: FileCarry,
+  ): Promise<FileCarry> {
     // Codex history carries no cwd. A session may use several cwds, so a
     // missing or unread transcript cannot establish that the turn is safe.
     if (
@@ -718,78 +788,73 @@ class IngestReader {
       event.cwd === null &&
       this.#config.excludeProjects.length > 0
     ) {
-      bump(totals.excluded_by_reason, "project_unknown");
-      return;
+      this.#tally.countTurn(file.source, {
+        kind: "excluded",
+        reason: "project_unknown",
+      });
+      return before;
     }
+    const carry = carryIntoTurn(before, event, file.origin);
     // History mixes projects line by line: a line names its own cwd or
     // none. A transcript is one session, whose cwd a line may omit.
-    const cwd =
-      file.origin === "history" ? event.cwd : (event.cwd ?? carry.cwd);
-    if (event.cwd !== null) carry.cwd = event.cwd;
-    if (event.session_id !== null && file.origin === "transcript") {
-      carry.session_id = event.session_id;
-    }
+    const cwd = file.origin === "history" ? event.cwd : carry.cwd;
     const time = Date.parse(event.timestamp);
-    const session = this.#session(event, file, carry, cwd, time);
-    const entrypoint = event.fields.entrypoint ?? carry.entrypoint ?? undefined;
-    const lastAssistant =
-      carry.last_assistant_at === null
-        ? null
-        : Date.parse(carry.last_assistant_at);
-    const normalized = this.#detector.normalize(
+    const session = this.#session(event, file, carry, cwd);
+    const normalized = await this.#normalize(event, file, carry, cwd);
+    const outcome = turnOutcome(normalized, time, this.#since);
+    this.#tally.countTurn(file.source, outcome);
+    if (outcome.kind === "candidate") {
+      this.#candidates.push({
+        accepted: outcome.accepted,
+        cwd,
+        digest: storedTextDigest(outcome.accepted.text, this.#masking),
+        message_key:
+          event.message_id === null
+            ? null
+            : this.#key.sessionKey(`message:${file.source}`, event.message_id),
+        origin: file.origin,
+        project: this.#projectKey(cwd),
+        session_id: session.id,
+        session_kind: session.kind,
+        source: file.source,
+        source_message_id: event.message_id,
+        source_session: session.fromSource,
+        time,
+        timestamp: event.timestamp,
+      });
+    }
+    return carryAfterTurn(carry, normalized);
+  }
+
+  /** Applies the detector to a turn as its file and carry present it. */
+  async #normalize(
+    event: UserTurnEvent,
+    file: SourceFile,
+    carry: FileCarry,
+    cwd: string | null,
+  ): Promise<NormalizedUtterance> {
+    const entrypoint = event.fields.entrypoint ?? carry.entrypoint;
+    return this.#detector.normalize(
       {
         agentStart: file.origin === "transcript" ? carry.agent_start : null,
         context: carry.context,
         fields: {
           ...event.fields,
-          ...(entrypoint === undefined ? {} : { entrypoint }),
+          ...(entrypoint === null ? {} : { entrypoint }),
         },
         origin: file.origin,
         pending: carry.pending as CorrectionSignal[],
         secondsSinceAssistant:
-          lastAssistant === null ? null : (time - lastAssistant) / 1_000,
+          carry.last_assistant_at === null
+            ? null
+            : (Date.parse(event.timestamp) -
+                Date.parse(carry.last_assistant_at)) /
+              1_000,
         source: file.source,
         text: event.text,
       },
       await this.#environment.describe(cwd),
     );
-    carry.utterances += 1;
-    if (normalized.kind === "excluded") {
-      // Not a person's turn: a reject or interrupt before it, and the
-      // assistant output, still belong to the next one that is.
-      bump(totals.excluded_by_reason, normalized.rule);
-      return;
-    }
-    carry.pending = [];
-    carry.context = null;
-    if (carry.agent_start === null) carry.agent_start = normalized.agentFormat;
-    bump(totals.by_confidence, normalized.human_confidence);
-    if (normalized.signals.length === 0) {
-      totals.no_signal += 1;
-      return;
-    }
-    if (this.#since !== null && time < this.#since) {
-      bump(totals.excluded_by_reason, "before_since");
-      return;
-    }
-    this.#candidates.push({
-      accepted: normalized,
-      cwd,
-      digest: storedTextDigest(normalized.text, this.#masking),
-      message_key:
-        event.message_id === null
-          ? null
-          : this.#key.sessionKey(`message:${file.source}`, event.message_id),
-      origin: file.origin,
-      project: this.#projectKey(cwd),
-      session_id: session.id,
-      session_kind: session.kind,
-      source: file.source,
-      source_message_id: event.message_id,
-      source_session: session.fromSource,
-      time,
-      timestamp: event.timestamp,
-    });
   }
 
   /**
@@ -798,11 +863,10 @@ class IngestReader {
    * per project is checkpointed, so split runs split the same way.
    */
   #session(
-    event: Extract<RawConversationEvent, { type: "user" }>,
+    event: UserTurnEvent,
     file: SourceFile,
     carry: FileCarry,
     cwd: string | null,
-    time: number,
   ): {
     readonly fromSource: boolean;
     readonly id: string;
@@ -827,21 +891,13 @@ class IngestReader {
       }
     }
     const bucket = `${file.source}:${project}`;
-    const last = this.#checkpoints.pseudo_sessions[bucket];
-    const continues =
-      last !== undefined &&
-      Math.abs(time - Date.parse(last.last_timestamp)) < PSEUDO_SESSION_GAP_MS;
-    const id = continues
-      ? last.session_id
-      : `pseudo:${project}:${event.timestamp}`;
-    this.#checkpoints.pseudo_sessions[bucket] = {
-      last_timestamp:
-        continues && Date.parse(last.last_timestamp) > time
-          ? last.last_timestamp
-          : event.timestamp,
-      session_id: id,
-    };
-    return { fromSource: false, id, kind: "pseudo" };
+    const session = pseudoSessionWith(
+      this.#checkpoints.pseudo_sessions[bucket],
+      project,
+      event.timestamp,
+    );
+    this.#checkpoints.pseudo_sessions[bucket] = session;
+    return { fromSource: false, id: session.session_id, kind: "pseudo" };
   }
 
   get candidates(): readonly Candidate[] {
@@ -864,7 +920,7 @@ class IngestReader {
   }
 
   countSkipped(candidate: Candidate, reason: string): void {
-    bump(this.#run[candidate.source].excluded_by_reason, reason);
+    this.#tally.countExcluded(candidate.source, reason);
   }
 
   /** A stored transcript message is never stored again (rule 1). */
@@ -872,31 +928,11 @@ class IngestReader {
     if (candidate.message_key !== null) {
       this.#messageKeys.add(candidate.message_key);
     }
-    const totals = this.#run[candidate.source];
-    totals.stored += 1;
-    for (const signal of candidate.accepted.signals)
-      bump(totals.by_signal, signal);
+    this.#tally.countStored(candidate.source, candidate.accepted.signals);
   }
 
   counts(): ConversationIngestCounts {
-    const excluded: Record<string, number> = {};
-    for (const totals of Object.values(this.#run)) {
-      for (const [reason, count] of Object.entries(totals.excluded_by_reason)) {
-        bump(excluded, reason, count);
-      }
-    }
-    return {
-      by_source: {
-        "claude-code": this.#run["claude-code"].stored,
-        codex: this.#run.codex.stored,
-      },
-      excluded_by_reason: sortedRecord(excluded),
-      files_read:
-        this.#run["claude-code"].files_read + this.#run.codex.files_read,
-      lines_read:
-        this.#run["claude-code"].lines_read + this.#run.codex.lines_read,
-      stored: this.#run["claude-code"].stored + this.#run.codex.stored,
-    };
+    return this.#tally.counts();
   }
 
   listedAll(source: ConversationSource): void {
@@ -908,30 +944,80 @@ class IngestReader {
    * no entry for a log that a complete listing no longer finds.
    */
   finish(now: string, config: ConversationDistillationConfig): CheckpointsFile {
-    const next = this.#checkpoints;
-    for (const [path, checkpoint] of Object.entries(next.files)) {
-      if (this.#complete.has(checkpoint.source) && !this.#listed.has(path)) {
-        delete next.files[path];
-      }
-    }
-    for (const checkpoint of Object.values(next.files)) {
-      const { context } = checkpoint.carry;
-      checkpoint.carry.context =
-        context === null || !config.assistantContext.enabled
-          ? null
-          : maskToFixpoint(
-              context,
-              config.assistantContext.maxCharacters,
-              this.#masking,
-            ).text;
-    }
-    next.message_keys = [...this.#messageKeys].sort();
-    for (const source of ["claude-code", "codex"] as const) {
-      next.totals[source] = addTotals(next.totals[source], this.#run[source]);
-    }
-    next.last_run_at = now;
-    return next;
+    const files = Object.entries(this.#checkpoints.files)
+      .filter(
+        ([path, { source }]) =>
+          !this.#complete.has(source) || this.#listed.has(path),
+      )
+      .map(([path, checkpoint]) => {
+        const context = this.#storedContext(checkpoint.carry.context, config);
+        const carry = { ...checkpoint.carry, context };
+        return [path, { ...checkpoint, carry }] as const;
+      });
+    return {
+      ...this.#checkpoints,
+      files: Object.fromEntries(files),
+      last_run_at: now,
+      message_keys: [...this.#messageKeys].sort(),
+      totals: this.#tally.addedTo(this.#checkpoints.totals),
+    };
   }
+
+  #storedContext(
+    context: string | null,
+    { assistantContext }: ConversationDistillationConfig,
+  ): string | null {
+    return context === null || !assistantContext.enabled
+      ? null
+      : maskToFixpoint(context, assistantContext.maxCharacters, this.#masking)
+          .text;
+  }
+}
+
+/** Why reading a file ended, how far it got, and the lines it took. */
+interface LinesRead {
+  readonly checkpoint: FileCheckpoint;
+  readonly end: "complete" | "deadline" | "unreadable";
+  readonly lines: number;
+}
+
+function newCheckpoint(file: SourceFile, status: FileStatus): FileCheckpoint {
+  return {
+    carry: emptyCarry(),
+    dev: status.dev,
+    head_digest: "",
+    head_length: 0,
+    ino: status.ino,
+    lines: 0,
+    mtime_ms: status.mtimeMs,
+    offset: 0,
+    origin: file.origin,
+    oversized_lines: 0,
+    size: status.size,
+    source: file.source,
+    unknown_lines: 0,
+  };
+}
+
+/** Whether a file was rewritten in place since its resume check. */
+function isHeadRewritten(
+  previous: FileCheckpoint,
+  head: Buffer | null,
+): boolean {
+  if (previous.head_length === 0) return false;
+  return (
+    head === null ||
+    head.length < previous.head_length ||
+    computeByteSha256(head.subarray(0, previous.head_length)) !==
+      previous.head_digest
+  );
+}
+
+interface FileStatus {
+  readonly dev: number;
+  readonly ino: number;
+  readonly mtimeMs: number;
+  readonly size: number;
 }
 
 function projectKeyOf(cwd: string, key: ConversationKey): string | null {
@@ -978,12 +1064,7 @@ function toDraft(
 async function resumeOffset(
   previous: FileCheckpoint | undefined,
   file: SourceFile,
-  status: {
-    readonly dev: number;
-    readonly ino: number;
-    readonly mtimeMs: number;
-    readonly size: number;
-  },
+  status: FileStatus,
 ): Promise<number | "unchanged"> {
   if (previous === undefined) return 0;
   if (previous.dev !== status.dev || previous.ino !== status.ino) return 0;
@@ -1061,32 +1142,23 @@ function expandHome(path: string, userHome: string): string {
   return path.startsWith("~/") ? join(userHome, path.slice(2)) : path;
 }
 
-function addPending(carry: FileCarry, signal: CorrectionSignal): void {
-  if (!carry.pending.includes(signal)) carry.pending.push(signal);
-}
-
-function bump(record: Record<string, number>, key: string, by = 1): void {
-  record[key] = (record[key] ?? 0) + by;
-}
-
-function sortedRecord(record: Record<string, number>): Record<string, number> {
+function sumCounts(
+  left: Readonly<Record<string, number>>,
+  right: Readonly<Record<string, number>>,
+): Record<string, number> {
+  const names = [...new Set([...Object.keys(left), ...Object.keys(right)])];
   return Object.fromEntries(
-    Object.entries(record).sort(([left], [right]) =>
-      compareCodeUnits(left, right),
-    ),
+    names
+      .sort(compareCodeUnits)
+      .map((name) => [name, (left[name] ?? 0) + (right[name] ?? 0)]),
   );
 }
 
-function addTotals(left: SourceTotals, right: SourceTotals): SourceTotals {
-  const merge = (a: Record<string, number>, b: Record<string, number>) => {
-    const sum = { ...a };
-    for (const [name, count] of Object.entries(b)) bump(sum, name, count);
-    return sortedRecord(sum);
-  };
+function sumTotals(left: SourceTotals, right: SourceTotals): SourceTotals {
   return {
-    by_confidence: merge(left.by_confidence, right.by_confidence),
-    by_signal: merge(left.by_signal, right.by_signal),
-    excluded_by_reason: merge(
+    by_confidence: sumCounts(left.by_confidence, right.by_confidence),
+    by_signal: sumCounts(left.by_signal, right.by_signal),
+    excluded_by_reason: sumCounts(
       left.excluded_by_reason,
       right.excluded_by_reason,
     ),

@@ -4,7 +4,6 @@ import type {
 } from "./conversation-records.js";
 import type { SourceFile } from "./conversation-source.js";
 import { projectHmacKey, type SupersededPair } from "./conversation-store.js";
-import { pushToGroup } from "./group-map.js";
 
 /** Dedupe window for re-sends and history/transcript copies. */
 const DUPLICATE_WINDOW_MS = 10 * 60_000;
@@ -141,7 +140,7 @@ function dropResends<T extends DedupeCandidate>(
   storedTimes: ReadonlyMap<string, readonly number[]>,
 ): { readonly duplicates: readonly T[]; readonly kept: readonly T[] } {
   const seenMessages = new Set(messageKeys);
-  const keptTimes = new Map<string, number[]>();
+  const keptTimes = new Map<string, readonly number[]>();
   const duplicates: T[] = [];
   const kept: T[] = [];
   for (const candidate of ordered) {
@@ -169,7 +168,7 @@ function dropResends<T extends DedupeCandidate>(
       duplicates.push(candidate);
       continue;
     }
-    pushToGroup(keptTimes, key, candidate.time);
+    keptTimes.set(key, [...(keptTimes.get(key) ?? []), candidate.time]);
     kept.push(candidate);
   }
   return { duplicates, kept };
@@ -258,27 +257,28 @@ function storedIndex(
   readonly copies: readonly StoredCopy[];
   readonly superseded: ReadonlySet<string>;
 } {
-  const bySession = new Map<string, number[]>();
-  const copies: StoredCopy[] = [];
-  const superseded = new Set<string>();
-  for (const record of records) {
-    if (record.type === "superseded") {
-      superseded.add(record.utterance_id);
-      continue;
-    }
-    if (record.type !== "utterance") continue;
-    const time = Date.parse(record.timestamp);
-    // The store drops it in this run's compaction: matching it would let a
-    // copy that is kept be skipped in favour of one that is not.
-    if (cutoff !== null && time < cutoff) continue;
-    const sessionKey = resendKey(
+  const live = records
+    .filter((record) => record.type === "utterance")
+    .map((record) => ({ ...record, time: Date.parse(record.timestamp) }))
+    // The store drops the others in this run's compaction: matching one
+    // would let a copy that is kept be skipped in favour of one that is not.
+    .filter(({ time }) => cutoff === null || time >= cutoff);
+  const recordsBySession = Map.groupBy(live, (record) =>
+    resendKey(
       record.source,
       record.source_origin,
       record.session_id,
       record.text_digest,
-    );
-    pushToGroup(bySession, sessionKey, time);
-    copies.push({
+    ),
+  );
+  return {
+    bySession: new Map(
+      [...recordsBySession].map(([key, sent]) => [
+        key,
+        sent.map(({ time }) => time),
+      ]),
+    ),
+    copies: live.map((record) => ({
       digest: record.text_digest,
       id: record.utterance_id,
       origin: record.source_origin,
@@ -288,10 +288,14 @@ function storedIndex(
           : projectHmacKey(record.project.path_prefix_hmacs),
       session: record.session_kind === "real" ? record.session_id : null,
       source: record.source,
-      time,
-    });
-  }
-  return { bySession, copies, superseded };
+      time: record.time,
+    })),
+    superseded: new Set(
+      records
+        .filter((record) => record.type === "superseded")
+        .map((record) => record.utterance_id),
+    ),
+  };
 }
 
 function copyKey(copy: UtteranceCopy): string {

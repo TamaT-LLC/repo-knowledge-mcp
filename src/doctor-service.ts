@@ -154,10 +154,9 @@ export class RepoKnowledgeDoctor implements RepoKnowledgeDoctorLike {
         this.typesafeCredential,
         identity?.currentName ?? local?.currentName ?? target,
       )),
-      ...(local === null
-        ? skippedRepositoryChecks()
-        : await inspectLocalRepository(local)),
     );
+    if (local === null) report.add(...skippedRepositoryChecks());
+    else await inspectLocalRepository(report, local);
     return report.build();
   }
 }
@@ -187,21 +186,18 @@ async function inspectGlobalStore(storageRoot: string): Promise<DoctorCheck> {
   }
 }
 
-async function inspectLocalRepository({
-  absolutePath,
-  currentName,
-  repoId,
-}: LocalRepository): Promise<readonly DoctorCheck[]> {
-  const permissions = await inspectRepositoryPermissions(absolutePath);
-  const transactions = await inspectTransactions(absolutePath, currentName);
+async function inspectLocalRepository(
+  report: DoctorReportBuilder,
+  { absolutePath, currentName, repoId }: LocalRepository,
+): Promise<void> {
+  report.add(await inspectRepositoryPermissions(absolutePath));
+  await inspectTransactions(report, absolutePath, currentName);
   const canonical = await inspectCanonicalState(
     absolutePath,
     repoId,
     currentName,
   );
-  return [
-    permissions,
-    transactions,
+  report.add(
     ...canonical.checks,
     ...(await inspectSqliteProjection(
       absolutePath,
@@ -209,5 +205,5 @@ async function inspectLocalRepository({
       repoId,
       currentName,
     )),
-  ];
+  );
 }

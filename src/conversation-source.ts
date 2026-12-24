@@ -101,31 +101,30 @@ export async function* parseSourceLines(
 }
 
 /**
- * Whether a listing saw everything it looked for. A directory or entry that
- * exists but cannot be read clears `complete`; a missing one does not, since
- * its logs are gone.
+ * Called when a listing could not see everything it looked for: a directory
+ * or entry exists but cannot be read. A missing one is no gap, since its
+ * logs are gone.
  */
-export interface ListingStatus {
-  complete: boolean;
-}
+export type ListingGapHandler = () => void;
 
-/** Clears `complete` unless the error says the path does not exist. */
-function noteListingError(status: ListingStatus | undefined, error: unknown) {
-  if (status !== undefined && !hasErrorCode(error, "ENOENT", "ENOTDIR")) {
-    status.complete = false;
-  }
+/** Reports a gap unless the error says the path does not exist. */
+function reportListingError(
+  onGap: ListingGapHandler | undefined,
+  error: unknown,
+): void {
+  if (!hasErrorCode(error, "ENOENT", "ENOTDIR")) onGap?.();
 }
 
 export interface ConversationSourceAdapter {
   readonly source: ConversationSource;
   /**
    * Files under `home`; subagent files are dropped by path, never opened.
-   * A directory that cannot be read clears `status.complete`.
+   * A directory that cannot be read calls `onGap`.
    */
   listFiles(
     home: string,
     userHome: string,
-    status?: ListingStatus,
+    onGap?: ListingGapHandler,
   ): AsyncIterable<SourceFile>;
   /** Complete lines from `from` on; a torn last line is left for later. */
   read(file: SourceFile, from: number): AsyncIterable<SourceLine>;
@@ -313,13 +312,13 @@ export async function safeEntry(
   path: string,
   kind: "directory" | "file",
   roots: readonly string[],
-  listing?: ListingStatus,
+  onGap?: ListingGapHandler,
 ): Promise<string | null> {
   let status: Awaited<ReturnType<typeof lstat>>;
   try {
     status = await lstat(path);
   } catch (error) {
-    noteListingError(listing, error);
+    reportListingError(onGap, error);
     return null;
   }
   let target = path;
@@ -328,7 +327,7 @@ export async function safeEntry(
       target = await realpath(path);
       status = await lstat(target);
     } catch (error) {
-      noteListingError(listing, error);
+      reportListingError(onGap, error);
       return null;
     }
     if (!roots.some((root) => isInside(root, target))) return null;
@@ -373,12 +372,12 @@ export async function listingRoots(
  * the home can leak too. The design accepts this residual risk.
  *
  * A directory that exists but cannot be read, or that was swapped out of the
- * roots, clears `listing.complete`; one that is gone does not.
+ * roots, calls `onGap`; one that is gone does not.
  */
 export async function sortedEntries(
   directory: string,
   roots: readonly string[],
-  listing?: ListingStatus,
+  onGap?: ListingGapHandler,
 ): Promise<string[]> {
   const inside = (path: string | null) =>
     path !== null && roots.some((root) => isInside(root, path));
@@ -390,7 +389,7 @@ export async function sortedEntries(
     try {
       const held = await handlePath(handle);
       const outside = () => {
-        if (listing !== undefined) listing.complete = false;
+        onGap?.();
         return [];
       };
       if (held !== NO_PROC) {
@@ -408,7 +407,7 @@ export async function sortedEntries(
       await handle.close();
     }
   } catch (error) {
-    noteListingError(listing, error);
+    reportListingError(onGap, error);
     return [];
   }
 }
@@ -421,15 +420,15 @@ export async function sortedEntries(
 export async function* jsonlFilesIn(
   directory: string,
   roots: readonly string[],
-  listing?: ListingStatus,
+  onGap?: ListingGapHandler,
 ): AsyncGenerator<{ readonly path: string; readonly realPath: string }> {
-  for (const name of await sortedEntries(directory, roots, listing)) {
+  for (const name of await sortedEntries(directory, roots, onGap)) {
     if (!name.endsWith(".jsonl")) continue;
     const path = join(directory, name);
-    const realPath = await safeEntry(path, "file", roots, listing);
+    const realPath = await safeEntry(path, "file", roots, onGap);
     if (realPath === null) continue;
     const real = await realpath(realPath).catch((error: unknown) => {
-      noteListingError(listing, error);
+      reportListingError(onGap, error);
       return null;
     });
     if (real === null || basename(dirname(real)) === SUBAGENT_DIRECTORY) {
