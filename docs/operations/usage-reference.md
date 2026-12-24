@@ -740,12 +740,14 @@ repo-knowledge export --format agents-md --store global
 | `--origin conversation\|all` | `conversation` は会話から蒸留した rule（frontmatter の `origin.source: conversation`）だけを出す。既定は `all` |
 
 出力は `<!-- repo-knowledge:begin format=... store=... -->` と `<!-- repo-knowledge:end -->` で囲まれます。
-scope を持つ rule には「（適用範囲: `glob`）」を添えます。
-rule 本文や scope に含まれる `<!--`、`-->`、`repo-knowledge:begin`、`repo-knowledge:end` は `&lt;!--` などに置き換え、改行や制御文字は空白にして一行にします。
+scope を持つ rule は、本文の前に「（適用範囲: `glob`）」を置きます。
+rule 本文や scope は、改行と制御文字を空白にし、双方向制御文字と前後の空白を消して一行にします。
+そのうえで、`<!--`、`-->`、`--!>`、`repo-knowledge:begin`、`repo-knowledge:end` を、大文字小文字を区別せずに `&lt;!--` などへ置き換えます。
+scope のない rule の本文が見出し、引用、箇条書き、水平線、コードフェンス、参照リンクの定義などの記法で始まる場合は、先頭に `\` を付けて文字のまま表示させます。この `\` は表示を変えないため、stderr の件数には含めません。
 置き換えた rule の件数と、一致する rule がないことは stderr に出ます。stdout にはブロックだけが出ます。
 
 export は読み取りだけを行い、lock、registry、`index.sqlite` を作りません。
-ほかの repo-knowledge のコマンドが書き込み中の場合は最大で約 2 秒待ち、終わらなければ `RULE_EXPORT_STORE_BUSY` で終了します。
+ほかの repo-knowledge のコマンドが書き込み中の場合は約 2 秒まで待つか読み直し、終わらなければ `RULE_EXPORT_STORE_BUSY` で終了します。
 成功時は exit 0、下表のエラーは exit 1、引数の誤り（`CLI_ARGUMENT_INVALID`）は exit 2 です。
 
 | エラー | 意味と対処 |
@@ -754,7 +756,7 @@ export は読み取りだけを行い、lock、registry、`index.sqlite` を作�
 | `RULE_EXPORT_REPOSITORY_UNRESOLVED` | リポジトリを選べない。`--repo` を渡すか、`workspaceMappings` か `defaultRepo` を設定する |
 | `RULE_EXPORT_STORE_BUSY` | 書き込みが続いている。少し待って再実行する |
 | `RULE_EXPORT_RECOVERY_REQUIRED` | 中断された書き込みが残っている。表示された `reindex` を実行する。`reindex` が適用できない項目を示した場合は、その項目を戻すか取り除く |
-| `RULE_EXPORT_STORE_UNSAFE` | ストレージルート、ストアやその配下がシンボリックリンク。実ディレクトリに直す |
+| `RULE_EXPORT_STORE_UNSAFE` | ストレージルート、ストアやその配下がシンボリックリンクか、ディレクトリとファイルが入れ替わっている。実ディレクトリに直す |
 | `CONFIG_PATH_UNSAFE` | `REPO_KNOWLEDGE_HOME` が空。storage root を明示する |
 
 ## storage と直接編集
