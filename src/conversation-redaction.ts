@@ -681,10 +681,7 @@ function replaceRanges(
   segment: string,
   ranges: readonly (readonly [number, number])[],
 ): { readonly count: number; readonly text: string } {
-  if (ranges.length === 0) return { count: 0, text: segment };
-  const ordered = ranges.toSorted(
-    (left, right) => left[0] - right[0] || right[1] - left[1],
-  );
+  const ordered = ranges.toSorted((left, right) => left[0] - right[0]);
   const merged: [number, number][] = [];
   for (const range of ordered) {
     const previous = merged.at(-1);

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -263,6 +264,91 @@ describe("acceptance tests 44-46", () => {
 
     expect(await readCanonicalLines(repository)).toHaveLength(1);
     expect(await transactionEntries(repository)).toEqual([]);
+  });
+
+  it("hands the fault hook the append, durable once it reports the write", async () => {
+    const repository = await createRepository();
+    await seedOldState(repository);
+    const target = join(repository, "events", "evidence.jsonl");
+    const seen: unknown[] = [];
+    const store = new CanonicalTransactionStore(repository, {
+      faultInjector(point, context) {
+        if (point === "before_append_write") seen.push(context);
+        if (point === "after_append_write") {
+          seen.push(context, readFileSync(target, "utf8"));
+        }
+      },
+    });
+
+    await store.commit(transactionRequest());
+
+    const line = serializeCanonicalJsonlRecord(evidenceRecord());
+    const transactionId = "txn_acceptance_25";
+    expect(seen).toEqual([
+      expect.objectContaining({
+        lineBytes: Buffer.from(line),
+        targetPath: "events/evidence.jsonl",
+        transactionId,
+      }),
+      {
+        repositoryRoot: repository,
+        targetPath: "events/evidence.jsonl",
+        transactionId,
+      },
+      line.toString(),
+    ]);
+  });
+
+  it("appends without the fault hook while recovering", async () => {
+    const repository = await createRepository();
+    await crashAfterPrepared(repository);
+    const points: CanonicalCommitPoint[] = [];
+
+    await new CanonicalTransactionStore(repository, {
+      faultInjector(point) {
+        points.push(point);
+      },
+    }).recover();
+
+    expect(points).not.toContain("before_append_write");
+    expect(points).not.toContain("after_append_write");
+    expect(await readCanonicalLines(repository)).toHaveLength(1);
+  });
+
+  it("refuses to recover a staged record the manifest names differently", async () => {
+    const repository = await createRepository();
+    await crashAfterPrepared(repository);
+    const manifestPath = join(
+      repository,
+      "transactions",
+      "txn_acceptance_25",
+      "manifest.json",
+    );
+    const manifest = await readFile(manifestPath, "utf8");
+    await writeFile(
+      manifestPath,
+      manifest.replace("evt_acceptance_25", "evt_acceptance_26"),
+    );
+
+    await expect(
+      new CanonicalTransactionStore(repository).recover(),
+    ).rejects.toMatchObject({
+      code: "UNRECOVERABLE_TRANSACTION",
+      message: expect.stringContaining("Staged append identity is invalid"),
+    });
+  });
+
+  it("repairs only the log the transaction appends to", async () => {
+    const repository = await createRepository();
+    await crashAfterPrepared(repository);
+    await mkdir(join(repository, "raw"), { recursive: true });
+    const other = join(repository, "raw", "comments.jsonl");
+    await writeFile(other, '{"partial"');
+
+    await expect(
+      new CanonicalTransactionStore(repository).recover(),
+    ).rejects.toThrow();
+    expect(await readFile(other, "utf8")).toBe('{"partial"');
   });
 
   it("rejects a record ID already present in a different canonical log", async () => {
@@ -612,6 +698,19 @@ async function expectKilledCommit(
     code: null,
     signal: "SIGKILL",
   });
+}
+
+/** Leaves a transaction that is ready to be replayed but not yet applied. */
+async function crashAfterPrepared(repository: string): Promise<void> {
+  await seedOldState(repository);
+  const store = new CanonicalTransactionStore(repository, {
+    faultInjector(point) {
+      if (point === "after_prepared") throw new Error("simulated crash");
+    },
+  });
+  await expect(store.commit(transactionRequest())).rejects.toThrow(
+    "simulated crash",
+  );
 }
 
 async function transactionEntries(repository: string): Promise<string[]> {

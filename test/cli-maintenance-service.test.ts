@@ -16,6 +16,7 @@ import {
   computePromptDigest,
   parseKnowledgeBodyCodeExample,
   renderKnowledgeBodyWithCodeExample,
+  type CanonicalProjectionSnapshot,
   type CompleteGitHubPullRequestSnapshot,
   type CompleteSnapshotFetcher,
   type GitHubReviewActor,
@@ -374,6 +375,97 @@ describe("CanonicalCliRepositoryService", () => {
     expect(jobs.map((job) => job.state)).toEqual(["pending", "pending"]);
   });
 
+  it("does not reset a finished job of the current context with --outdated", async () => {
+    const { config, root, store } = await createIngestedThread();
+    const coordinator = new DistillJobCoordinator(store);
+    const lease = await coordinator.acquireLease({ repo_id: REPOSITORY_ID });
+    await coordinator.fail({
+      ...lease!,
+      failure_kind: "system",
+      last_error: "provider unavailable",
+    });
+
+    await expect(
+      maintenance(new CanonicalTransactionStore(root), config).redistill({
+        selector: "outdated",
+      }),
+    ).resolves.toMatchObject({ created_jobs: 0, reset_jobs: 0, unchanged: 1 });
+  });
+
+  it("queues nothing for a thread of only excluded comments", async () => {
+    const { config, store } = await createIngestedThread(botSnapshot("👍"));
+
+    await expect(
+      maintenance(store, config).redistill({ selector: "all" }),
+    ).resolves.toEqual({
+      created_jobs: 0,
+      reclassified_comments: 0,
+      reset_jobs: 0,
+      selected_threads: 1,
+      unchanged: 1,
+    });
+  });
+
+  it("leaves excluded comments out of the thread's context", async () => {
+    const snapshot = botSnapshot();
+    const [thread] = snapshot.threads;
+    const [comment] = thread!.comments;
+    const { config, store } = await createIngestedThread({
+      ...snapshot,
+      threads: [
+        {
+          ...thread!,
+          comments: [comment!, { ...comment!, body: "👍", id: "comment-2" }],
+        },
+      ],
+    });
+
+    await expect(
+      maintenance(store, config).redistill({ selector: "outdated" }),
+    ).resolves.toMatchObject({ created_jobs: 0, unchanged: 1 });
+  });
+
+  it.each([
+    ["repository", { repo_id: "R_other" }],
+    ["thread", { thread_id: "thread-2" }],
+  ])(
+    "does not take the job of another %s for the thread's own",
+    async (_, owner) => {
+      const { config, store } = await createIngestedThread();
+      readsChanged(store, (snapshot) => ({
+        ...snapshot.domain,
+        distillJobs: snapshot.domain.distillJobs.map((job) => ({
+          ...job,
+          ...owner,
+        })),
+      }));
+
+      await expect(
+        maintenance(store, config).redistill({ selector: "all" }),
+      ).resolves.toMatchObject({ created_jobs: 1, unchanged: 0 });
+    },
+  );
+
+  it("refuses a thread whose comments no longer match its fingerprint", async () => {
+    const { config, store } = await createIngestedThread();
+    readsChanged(store, (snapshot) => ({
+      ...snapshot.domain,
+      comments: snapshot.domain.comments.map((comment) => ({
+        ...comment,
+        body: "Rewritten outside the store.",
+      })),
+    }));
+
+    await expect(
+      maintenance(store, config).redistill({ selector: "all" }),
+    ).rejects.toMatchObject({
+      code: "CLI_REDISTILL_SOURCE_INVALID",
+      message: expect.stringContaining(
+        "thread thread-1 content fingerprint is inconsistent",
+      ),
+    });
+  });
+
   it("leaves jobs pending and never invokes a provider when transmission is disabled", async () => {
     const root = await createRoot();
     const config = RepoKnowledgeConfigSchema.parse({
@@ -428,6 +520,36 @@ async function createKnowledgeFixture() {
     service: maintenance(store),
     store,
   };
+}
+
+/** A store holding one bot review thread and its pending job. */
+async function createIngestedThread(snapshot = botSnapshot()) {
+  const root = await createRoot();
+  const config = RepoKnowledgeConfigSchema.parse({
+    trust: { aiReviewers: { "greptile-apps[bot]": "greptile" } },
+  });
+  await new GitHubIngestService({
+    outputSchemaDigest: OUTPUT_DIGEST,
+    promptDigest: PROMPT_DIGEST,
+    repositoryContext: {},
+    repositoryResolver: new FixedResolver(root),
+    snapshotClient: new OneSnapshotFetcher(snapshot),
+    trust: config.trust,
+  }).ingest({ pr_number: 7, repo: REPOSITORY });
+  return { config, root, store: new CanonicalTransactionStore(root) };
+}
+
+/** Has the store plan mutations on a domain it could not have written. */
+function readsChanged(
+  store: CanonicalTransactionStore,
+  change: (
+    snapshot: CanonicalProjectionSnapshot,
+  ) => CanonicalProjectionSnapshot["domain"],
+): void {
+  vi.spyOn(store, "runLockedMutation").mockImplementation(async (plan) => {
+    const snapshot = await store.readSnapshot();
+    return (await plan({ ...snapshot, domain: change(snapshot) })).value;
+  });
 }
 
 function maintenance(

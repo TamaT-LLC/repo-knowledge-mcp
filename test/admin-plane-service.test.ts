@@ -27,6 +27,9 @@ const PROPOSED_ID = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const STALE_ID = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAW";
 const ACTIVE_ID = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAX";
 const ADDED_ID = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAY";
+const REJECTED_ID = "kn_01ARZ3NDEKTSV4RRFFQ69G5FB0";
+const DEPRECATED_ID = "kn_01ARZ3NDEKTSV4RRFFQ69G5FB1";
+const FOREIGN_ID = "kn_01ARZ3NDEKTSV4RRFFQ69G5FB2";
 const DETAIL_MATCH_ID = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAZ";
 const EVIDENCE_ID = "ev_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const PROPOSAL_ID = "proposal-admin-1";
@@ -385,6 +388,70 @@ describe("AdminPlaneService knowledge mutations", () => {
     expect(terminal.output.join("")).toContain(DETAIL_MATCH_ID);
   });
 
+  it.each([
+    ["is unknown", ADDED_ID],
+    ["was rejected", REJECTED_ID],
+    ["was deprecated", DEPRECATED_ID],
+    ["belongs to another repository", FOREIGN_ID],
+  ])("refuses to relate active knowledge to one that %s", async (_, id) => {
+    const fixture = await createFixture();
+    await writeKnowledge(fixture.root, {
+      id: REJECTED_ID,
+      rule: "Rejected rule",
+      status: "rejected",
+    });
+    await writeKnowledge(fixture.root, {
+      id: DEPRECATED_ID,
+      rule: "Deprecated rule",
+      status: "deprecated",
+    });
+    await writeKnowledge(fixture.root, {
+      id: FOREIGN_ID,
+      repoId: "R_other",
+      rule: "Foreign rule",
+      status: "active",
+    });
+    const admin = service(
+      fixture.store,
+      new FakeTerminal({ answers: ["add --active"] }),
+    );
+
+    await expect(
+      admin.addActive({
+        category: "security",
+        detail: "A manually curated rule",
+        related_ids: [ACTIVE_ID, id],
+        rule: "Approve secure updates",
+        scope: ["src/admin/**"],
+        severity: "must",
+      }),
+    ).rejects.toMatchObject({
+      code: "KNOWLEDGE_NOT_FOUND",
+      message: expect.stringContaining(id),
+    });
+  });
+
+  it("never overwrites knowledge that already has the generated ID", async () => {
+    const fixture = await createFixture();
+    const before = await knowledgeBytes(fixture.root, ACTIVE_ID);
+    const admin = service(
+      fixture.store,
+      new FakeTerminal({ answers: ["add --active"] }),
+      { nextKnowledgeId: () => ACTIVE_ID },
+    );
+
+    await expect(
+      admin.addActive({
+        category: "security",
+        detail: "A manually curated rule",
+        rule: "Approve secure updates",
+        scope: ["src/admin/**"],
+        severity: "must",
+      }),
+    ).rejects.toMatchObject({ code: "ADMIN_PROJECTION_INVALID" });
+    expect(await knowledgeBytes(fixture.root, ACTIVE_ID)).toEqual(before);
+  });
+
   it("rejects add --active when possible-match input cannot be normalized", async () => {
     const fixture = await createFixture();
     const terminal = new FakeTerminal({ answers: ["add --active"] });
@@ -641,6 +708,7 @@ interface KnowledgeInput {
   readonly id: string;
   readonly origin?: Readonly<Record<string, unknown>>;
   readonly relatedIds?: readonly string[];
+  readonly repoId?: string;
   readonly rule: string;
   readonly scope?: readonly string[];
   readonly severity?: "must" | "should";
@@ -714,7 +782,7 @@ async function writeKnowledge(
         id: input.id,
         origin: input.origin ?? { type: "distilled" },
         related_ids: input.relatedIds ?? [],
-        repo_id: REPO_ID,
+        repo_id: input.repoId ?? REPO_ID,
         revision: 1,
         rule: input.rule,
         schema_version: 1,

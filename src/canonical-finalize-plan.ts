@@ -16,8 +16,10 @@ import {
   type ExtractCandidate,
   type KnowledgeEvidence,
   type KnowledgeRevisionPatch,
+  type SkipReason,
   type ThreadObservation,
 } from "./domain-schemas.js";
+import { isDefinitiveNonKnowledge } from "./evidence-policy.js";
 import { renderKnowledgeBodyWithCodeExample } from "./knowledge-code-example.js";
 import {
   applyKnowledgeDocumentPatch,
@@ -30,6 +32,7 @@ import type { CanonicalProjectionSnapshot } from "./sqlite-projection.js";
 import {
   CanonicalFinalizeError,
   type CanonicalFinalizeSourceBinding,
+  type CanonicalSkipFinalizeResult,
   type OperationTime,
   type NewAssignedCandidate,
   type AssignedCandidate,
@@ -127,7 +130,7 @@ function compareEvidenceActors(
   return compareCodeUnits(left.comment_id, right.comment_id);
 }
 
-export function compareComments(
+function compareComments(
   left: CommentObservation,
   right: CommentObservation,
 ): number {
@@ -185,6 +188,108 @@ export function validateEvidenceCommentIds(
       `evidence comments are outside the current snapshot: ${invalid.join(", ")}`,
     );
   }
+}
+
+/** The thread as last observed, still holding what the job distilled. */
+export function currentThread(
+  snapshot: CanonicalProjectionSnapshot,
+  repoId: string,
+  source: CanonicalFinalizeSourceBinding,
+): ThreadObservation {
+  const thread = snapshot.domain.threads.find(
+    (candidate) =>
+      candidate.repo_id === repoId && candidate.thread_id === source.thread_id,
+  );
+  if (thread === undefined) {
+    throw new CanonicalFinalizeError(
+      "CURRENT_SNAPSHOT_INCOMPLETE",
+      `thread ${source.thread_id} has no current observation`,
+    );
+  }
+  if (thread.content_fingerprint !== source.content_fingerprint) {
+    throw new CanonicalFinalizeError(
+      "DISTILLATION_SOURCE_CHANGED",
+      "the review thread content changed before finalize",
+    );
+  }
+  const completeSnapshot = snapshot.domain.pullRequestSnapshots.some(
+    (candidate) =>
+      candidate.snapshot_id === thread.snapshot_id &&
+      candidate.repo_id === repoId &&
+      candidate.pr_number === thread.pr_number,
+  );
+  if (!completeSnapshot) {
+    throw new CanonicalFinalizeError(
+      "CURRENT_SNAPSHOT_INCOMPLETE",
+      `thread ${thread.thread_id} is not bound to a complete snapshot`,
+    );
+  }
+  return thread;
+}
+
+export function currentComments(
+  snapshot: CanonicalProjectionSnapshot,
+  thread: ThreadObservation,
+): readonly CommentObservation[] {
+  const comments = snapshot.domain.comments
+    .filter(
+      (comment) =>
+        comment.thread_id === thread.thread_id &&
+        comment.snapshot_id === thread.snapshot_id &&
+        thread.comment_ids.includes(comment.comment_id),
+    )
+    .sort(compareComments);
+  if (comments.length !== thread.comment_ids.length) {
+    throw new CanonicalFinalizeError(
+      "CURRENT_SNAPSHOT_INCOMPLETE",
+      `thread ${thread.thread_id} is missing current comment observations`,
+    );
+  }
+  return comments;
+}
+
+/** Evidence stays active when context was missing, so a person must look. */
+export function manualReviewFor(
+  skipReason: SkipReason,
+  activeForThread: readonly KnowledgeEvidence[],
+): CanonicalSkipFinalizeResult["manual_review"] {
+  return skipReason === "insufficient_context"
+    ? {
+        evidenceIds: activeForThread.map((evidence) => evidence.evidence_id),
+        reason: "insufficient_context",
+        required: true,
+      }
+    : null;
+}
+
+/** What a skip does to the evidence the thread already supports. */
+type SkipEvidenceChange =
+  | { readonly kind: "preserve" }
+  | { readonly group: EvidenceGroup; readonly kind: "reassociate" }
+  | { readonly kind: "withdraw" };
+
+export function skipEvidenceChange(
+  skipReason: SkipReason,
+  duplicateKnowledgeId: string | undefined,
+  activeForThread: readonly KnowledgeEvidence[],
+): SkipEvidenceChange {
+  if (isDefinitiveNonKnowledge(skipReason)) return { kind: "withdraw" };
+  if (
+    skipReason === "duplicate_noise" &&
+    duplicateKnowledgeId !== undefined &&
+    activeForThread.length > 0
+  ) {
+    return {
+      group: {
+        commentIds: sortAndDedupeStrings(
+          activeForThread.flatMap((evidence) => evidence.comment_ids),
+        ),
+        knowledgeId: duplicateKnowledgeId,
+      },
+      kind: "reassociate",
+    };
+  }
+  return { kind: "preserve" };
 }
 
 export function newKnowledgeFileWrite(

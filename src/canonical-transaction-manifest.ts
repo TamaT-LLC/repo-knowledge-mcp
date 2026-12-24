@@ -60,8 +60,8 @@ export interface ExistingRecord {
 
 export function validateRequest(request: CanonicalTransactionRequest): void {
   validateRequestEnvelope(request);
-  const fileTargets = validateFileWrites(request);
-  validateAppendRecords(request, fileTargets);
+  validateFileWrites(request);
+  validateAppendRecords(request);
 }
 
 function validateRequestEnvelope(request: CanonicalTransactionRequest): void {
@@ -86,10 +86,7 @@ function validateRequestEnvelope(request: CanonicalTransactionRequest): void {
   }
 }
 
-/** Validates the file writes and returns the paths they replace. */
-function validateFileWrites(
-  request: CanonicalTransactionRequest,
-): ReadonlySet<string> {
+function validateFileWrites(request: CanonicalTransactionRequest): void {
   const fileTargets = new Set<string>();
   for (const { expectedSha256, targetPath } of request.fileWrites) {
     validateCanonicalTargetPath(targetPath);
@@ -108,13 +105,10 @@ function validateFileWrites(
     }
     fileTargets.add(targetPath);
   }
-  return fileTargets;
 }
 
-function validateAppendRecords(
-  request: CanonicalTransactionRequest,
-  fileTargets: ReadonlySet<string>,
-): void {
+/** A path is never both: file writes refuse `.jsonl`, appends require it. */
+function validateAppendRecords(request: CanonicalTransactionRequest): void {
   const recordIds = new Set<string>();
   for (const { record, targetPath } of request.appendRecords) {
     validateCanonicalTargetPath(targetPath);
@@ -128,12 +122,6 @@ function validateAppendRecords(
       throw invalidTransaction(
         request,
         `Append target must end in .jsonl: ${targetPath}`,
-      );
-    }
-    if (fileTargets.has(targetPath)) {
-      throw invalidTransaction(
-        request,
-        `A path cannot be both a file write and append target: ${targetPath}`,
       );
     }
     if (recordIds.has(record.record_id)) {
@@ -175,8 +163,10 @@ export function parseManifest(
   const fileWrites = envelope.fileWrites.map((item, index) =>
     parseFileWrite(directoryTransactionId, item, index + 1, preconditionPaths),
   );
-  const fileTargets = new Set(fileWrites.map((item) => item.target_path));
-  if (fileTargets.size !== fileWrites.length) {
+  if (
+    new Set(fileWrites.map((item) => item.target_path)).size !==
+    fileWrites.length
+  ) {
     throw invalidManifest(
       directoryTransactionId,
       "duplicate file write target",
@@ -197,13 +187,6 @@ export function parseManifest(
   ) {
     throw invalidManifest(directoryTransactionId, "duplicate append record ID");
   }
-  if (appendRecords.some((item) => fileTargets.has(item.target_path))) {
-    throw invalidManifest(
-      directoryTransactionId,
-      "a path cannot be both a file write and append target",
-    );
-  }
-
   const manifest: CanonicalTransactionManifest = {
     append_records: appendRecords,
     created_at: envelope.createdAt,

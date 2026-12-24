@@ -158,9 +158,7 @@ function toolResultEvents(
   );
   // Tool output is most of the bytes: re-serialize it only when the raw
   // line holds a marker at all.
-  const mayReject =
-    results.length > 0 &&
-    REJECTION_MARKERS.some((marker) => line.includes(marker));
+  const mayReject = REJECTION_MARKERS.some((marker) => line.includes(marker));
   return results.map((block) => ({
     rejected:
       mayReject &&

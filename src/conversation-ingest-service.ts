@@ -456,7 +456,6 @@ export class ConversationIngestService {
       }
     }
     const { held, updates } = planProjectUpdates(attempts);
-    resolver.restoreEntries(held);
     await session.updateProjects(updates, config.excludeProjects);
     return held;
   }
@@ -709,7 +708,7 @@ class IngestReader {
       // the offset reached, so the next run resumes there.
       size: read.end === "complete" ? status.size : checkpoint.offset,
     };
-    if (this.#pastDeadline()) this.truncated = true;
+    this.truncated = read.end === "deadline" || this.#pastDeadline();
   }
 
   /** Reads lines from a checkpoint on and returns the one it reached. */
@@ -749,7 +748,6 @@ class IngestReader {
         }
         checkpoint.offset = line.end;
         if (lines % DEADLINE_CHECK_LINES === 0 && this.#pastDeadline()) {
-          this.truncated = true;
           return { checkpoint, end: "deadline", lines };
         }
       }
