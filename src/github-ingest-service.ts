@@ -2,6 +2,7 @@ import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import {
   CanonicalTransactionStore,
   type CanonicalAppendRecordRequest,
+  type CanonicalLockedMutation,
 } from "./canonical-transaction-store.js";
 import {
   ObservationIdSchema,
@@ -24,6 +25,8 @@ import {
 import {
   planIngest,
   type IngestJobChange,
+  type IngestPlan,
+  type IngestThreadChanges,
   type RemovedThread,
 } from "./github-ingest-plan.js";
 import {
@@ -174,73 +177,68 @@ export class GitHubIngestService {
     );
     const store = this.storeFactory(repository.absolutePath);
 
-    return store.runLockedMutation((snapshot) => {
-      const plan = planIngest(snapshot, normalized);
-      if (plan.kind === "stale") {
+    return store.runLockedMutation((snapshot) =>
+      this.ingestMutation(
+        planIngest(snapshot, normalized),
+        normalized,
+        transactionId,
+        observationIds.next,
+      ),
+    );
+  }
+
+  /** Turns the plan into the records to commit and the result to report. */
+  private ingestMutation(
+    plan: IngestPlan,
+    normalized: NormalizedGitHubPullRequestSnapshot,
+    transactionId: string,
+    nextObservationId: () => string,
+  ): CanonicalLockedMutation<IngestPullRequestResult> {
+    const { snapshot } = normalized;
+    switch (plan.kind) {
+      case "stale":
         throw new GitHubIngestError(
           "STALE_SNAPSHOT",
-          `snapshot ${normalized.snapshot.snapshot_id} predates ${plan.previousSnapshotId}`,
+          `snapshot ${snapshot.snapshot_id} predates ${plan.previousSnapshotId}`,
         );
-      }
-      const jobsCreated = plan.kind === "unchanged" ? 0 : plan.jobsCreated;
-      const summary: IngestPullRequestSummary = {
-        changed_threads: plan.threadChanges.changed,
-        distilled: 0,
-        jobs_created: jobsCreated,
-        new_threads: plan.threadChanges.new,
-        pending: jobsCreated,
-        unchanged: plan.threadChanges.unchanged,
-      };
-      if (plan.kind === "unchanged") {
+      case "unchanged":
         return {
           transaction: null,
-          value: {
-            ...summary,
-            repo_id: repository.repoId,
-            snapshot_id: plan.snapshotId,
-            warnings: normalized.warnings,
+          value: ingestResult(normalized, plan.snapshotId, plan, 0),
+        };
+      case "changed": {
+        const jobEvents = plan.jobChanges.map((change) =>
+          this.jobEventRecord(change, snapshot.observed_at, transactionId),
+        );
+        const removedRecords = plan.removedThreads.map((removed) =>
+          threadRemovedRecord(
+            snapshot,
+            removed,
+            nextObservationId(),
+            transactionId,
+          ),
+        );
+        return {
+          transaction: {
+            appendRecords: ingestAppendRecords(
+              normalized,
+              removedRecords,
+              jobEvents,
+              transactionId,
+            ),
+            createdAt: latestRecordedAt(snapshot.observed_at, jobEvents),
+            fileWrites: [],
+            transactionId,
           },
+          value: ingestResult(
+            normalized,
+            snapshot.snapshot_id,
+            plan,
+            plan.jobsCreated,
+          ),
         };
       }
-      const jobEvents = plan.jobChanges.map((change) =>
-        this.jobEventRecord(
-          change,
-          normalized.snapshot.observed_at,
-          transactionId,
-        ),
-      );
-      const removedRecords = plan.removedThreads.map((removed) =>
-        threadRemovedRecord(
-          normalized.snapshot,
-          removed,
-          observationIds.next(),
-          transactionId,
-        ),
-      );
-      const appendRecords = ingestAppendRecords(
-        normalized,
-        removedRecords,
-        jobEvents,
-        transactionId,
-      );
-      return {
-        transaction: {
-          appendRecords,
-          createdAt: latestRecordedAt(
-            normalized.snapshot.observed_at,
-            jobEvents,
-          ),
-          fileWrites: [],
-          transactionId,
-        },
-        value: {
-          ...summary,
-          repo_id: repository.repoId,
-          snapshot_id: normalized.snapshot.snapshot_id,
-          warnings: normalized.warnings,
-        },
-      };
-    });
+    }
   }
 
   /** Issues IDs in event order; a created job takes its job ID first. */
@@ -267,6 +265,25 @@ export class GitHubIngestService {
       type: DISTILLATION_JOB_OBSOLETED,
     });
   }
+}
+
+function ingestResult(
+  normalized: NormalizedGitHubPullRequestSnapshot,
+  snapshotId: string,
+  { threadChanges }: { readonly threadChanges: IngestThreadChanges },
+  jobsCreated: number,
+): IngestPullRequestResult {
+  return {
+    changed_threads: threadChanges.changed,
+    distilled: 0,
+    jobs_created: jobsCreated,
+    new_threads: threadChanges.new,
+    pending: jobsCreated,
+    repo_id: normalized.snapshot.repo_id,
+    snapshot_id: snapshotId,
+    unchanged: threadChanges.unchanged,
+    warnings: normalized.warnings,
+  };
 }
 
 function latestIso(first: string, second: string): string {

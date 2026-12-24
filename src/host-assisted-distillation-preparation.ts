@@ -8,10 +8,12 @@ import {
   ExtractCandidateSchema,
   RepositoryIdSchema,
   Sha256DigestSchema,
+  type CommentObservation,
   type DistillJob,
   type ExtractCandidate,
   type RepoKnowledgeConfig,
   type ReviewerIdentity,
+  type ThreadObservation,
 } from "./domain-schemas.js";
 import { type DistillJobLease } from "./distill-job-coordinator.js";
 import {
@@ -65,9 +67,61 @@ export function resolveHostAssistedDistillationSource(
   const promptDigest = Sha256DigestSchema.parse(input.promptDigest);
   const outputSchemaDigest = Sha256DigestSchema.parse(input.outputSchemaDigest);
   const trustPolicyDigest = Sha256DigestSchema.parse(input.trustPolicyDigest);
+  const thread = currentReviewThread(snapshot, repoId, job.thread_id);
+  const { normalizedActors, normalizedComments } = distillableComments(
+    snapshot,
+    thread,
+  );
+  const path = thread.path ?? null;
+  const contentFingerprint = computeThreadContentFingerprint(
+    thread.thread_id,
+    path,
+    normalizedComments,
+  );
+  if (contentFingerprint !== thread.content_fingerprint) {
+    throw hostError(
+      "DISTILLATION_SOURCE_UNAVAILABLE",
+      "the canonical review fingerprint is inconsistent",
+    );
+  }
+  const distillationKey = computeThreadDistillationKey({
+    distillationInputDigest: computeDistillationInputDigest({
+      normalizedActors,
+      normalizedComments,
+      path,
+      repositoryContext: input.repositoryContext,
+      threadId: thread.thread_id,
+    }),
+    outputSchemaDigest,
+    promptDigest,
+    trustPolicyDigest,
+  });
+  if (distillationKey !== job.distillation_key) {
+    throw hostError(
+      "DISTILLATION_CONTEXT_CHANGED",
+      "the review source, prompt, schema, or trust policy changed",
+    );
+  }
+
+  return {
+    contentFingerprint,
+    distillationKey,
+    normalizedActors,
+    normalizedComments,
+    path,
+    snapshotId: thread.snapshot_id,
+  };
+}
+
+/** The thread, provided its complete source snapshot is still the current one. */
+function currentReviewThread(
+  snapshot: CanonicalProjectionSnapshot,
+  repoId: string,
+  threadId: string,
+): ThreadObservation {
   const thread = snapshot.domain.threads.find(
     (candidate) =>
-      candidate.repo_id === repoId && candidate.thread_id === job.thread_id,
+      candidate.repo_id === repoId && candidate.thread_id === threadId,
   );
   if (thread === undefined) {
     throw hostError(
@@ -75,7 +129,6 @@ export function resolveHostAssistedDistillationSource(
       "the canonical review thread is unavailable",
     );
   }
-
   const sourceSnapshot = snapshot.domain.pullRequestSnapshots.find(
     (candidate) => candidate.snapshot_id === thread.snapshot_id,
   );
@@ -104,31 +157,33 @@ export function resolveHostAssistedDistillationSource(
       "the review thread is no longer part of the current snapshot",
     );
   }
+  return thread;
+}
 
+/** The thread's comments in canonical order, without the excluded ones. */
+function distillableComments(
+  snapshot: CanonicalProjectionSnapshot,
+  thread: ThreadObservation,
+): Pick<
+  CurrentHostAssistedDistillationSource,
+  "normalizedActors" | "normalizedComments"
+> {
   const commentsById = new Map(
     snapshot.domain.comments.map((comment) => [comment.comment_id, comment]),
   );
-  const working = thread.comment_ids.map((commentId) => {
+  const comments = thread.comment_ids.map((commentId) => {
     const comment = commentsById.get(commentId);
     if (
       comment === undefined ||
       comment.thread_id !== thread.thread_id ||
-      comment.snapshot_id !== sourceSnapshot.snapshot_id
+      comment.snapshot_id !== thread.snapshot_id
     ) {
       throw hostError(
         "DISTILLATION_SOURCE_UNAVAILABLE",
         "the complete canonical comment set is unavailable",
       );
     }
-    const normalized: NormalizedDistillationComment = {
-      body: comment.body,
-      createdAt: comment.created_at,
-      ...(comment.diff_hunk === undefined
-        ? {}
-        : { diffHunk: comment.diff_hunk }),
-      id: comment.comment_id,
-      updatedAt: comment.updated_at,
-    };
+    const normalized = normalizeComment(comment);
     return {
       actor: normalizeActor(comment.actor),
       createdAt: normalized.createdAt,
@@ -137,7 +192,7 @@ export function resolveHostAssistedDistillationSource(
       normalized,
     };
   });
-  const included = normalizeComments(working).filter(
+  const included = normalizeComments(comments).filter(
     (comment) => !comment.excluded,
   );
   if (included.length === 0) {
@@ -146,47 +201,21 @@ export function resolveHostAssistedDistillationSource(
       "the review thread has no distillable comments",
     );
   }
-  const normalizedComments = included.map((comment) => comment.normalized);
-  const normalizedActors = included.map((comment) => comment.actor);
-  const path = thread.path ?? null;
-  const contentFingerprint = computeThreadContentFingerprint(
-    thread.thread_id,
-    path,
-    normalizedComments,
-  );
-  if (contentFingerprint !== thread.content_fingerprint) {
-    throw hostError(
-      "DISTILLATION_SOURCE_UNAVAILABLE",
-      "the canonical review fingerprint is inconsistent",
-    );
-  }
-  const distillationInputDigest = computeDistillationInputDigest({
-    normalizedActors,
-    normalizedComments,
-    path,
-    repositoryContext: input.repositoryContext,
-    threadId: thread.thread_id,
-  });
-  const distillationKey = computeThreadDistillationKey({
-    distillationInputDigest,
-    outputSchemaDigest,
-    promptDigest,
-    trustPolicyDigest,
-  });
-  if (distillationKey !== job.distillation_key) {
-    throw hostError(
-      "DISTILLATION_CONTEXT_CHANGED",
-      "the review source, prompt, schema, or trust policy changed",
-    );
-  }
-
   return {
-    contentFingerprint,
-    distillationKey,
-    normalizedActors,
-    normalizedComments,
-    path,
-    snapshotId: sourceSnapshot.snapshot_id,
+    normalizedActors: included.map((comment) => comment.actor),
+    normalizedComments: included.map((comment) => comment.normalized),
+  };
+}
+
+function normalizeComment(
+  comment: CommentObservation,
+): NormalizedDistillationComment {
+  return {
+    body: comment.body,
+    createdAt: comment.created_at,
+    ...(comment.diff_hunk === undefined ? {} : { diffHunk: comment.diff_hunk }),
+    id: comment.comment_id,
+    updatedAt: comment.updated_at,
   };
 }
 

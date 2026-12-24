@@ -28,6 +28,7 @@ import {
   DEFAULT_DISTILL_JOB_LEASE_DURATION_MS,
   DistillJobCoordinator,
   type DistillJobCoordinatorOptions,
+  type DistillJobLease,
   type DistillJobLeaseCredentials,
 } from "./distill-job-coordinator.js";
 import {
@@ -240,16 +241,12 @@ export class ProviderDistillationService {
     }
     const thread = validateThread(request.thread);
     assertThreadInputBinding(thread, request.repositoryContext);
-    const baseInput = buildDistillationUserInput({
-      repositoryContext: request.repositoryContext,
+    // Content that may not be sent has to fail before a lease is taken.
+    const firstInput = distillationAttemptInput(
+      request.repositoryContext,
       thread,
-    });
-    const expectedKey = computeThreadDistillationKey({
-      distillationInputDigest: thread.distillationInputDigest,
-      outputSchemaDigest: this.outputSchemaDigest,
-      promptDigest: this.prompt.promptDigest,
-      trustPolicyDigest: this.trustPolicyDigest,
-    });
+      null,
+    );
     const lease = await this.coordinator.acquireLease({
       extraction_only: true,
       job_id: jobId,
@@ -259,26 +256,20 @@ export class ProviderDistillationService {
       return { reason: "job_unavailable", state: "pending" };
     }
     const attempt = lease.job.validation_failures + 1;
-    if (
-      lease.job.thread_id !== thread.threadId ||
-      lease.job.distillation_key !== thread.distillationKey ||
-      thread.distillationKey !== expectedKey
-    ) {
+    if (!this.isCurrentContext(lease.job, thread)) {
       return this.failLease(lease, access.model, attempt, {
         failureKind: "system",
         lastError: "distillation context no longer matches the leased job",
       });
     }
-
     const input =
       lease.job.validation_failures === 0
-        ? baseInput
-        : buildDistillationUserInput({
-            repositoryContext: request.repositoryContext,
-            retryValidationError:
-              lease.job.last_error ?? "previous output failed validation",
+        ? firstInput
+        : distillationAttemptInput(
+            request.repositoryContext,
             thread,
-          });
+            lease.job.last_error ?? "previous output failed validation",
+          );
     this.diagnosticSink({
       attempt,
       event: "provider_call_started",
@@ -292,11 +283,36 @@ export class ProviderDistillationService {
       access.model,
       request.signal,
     );
-    if (call.kind === "failed") {
-      return this.failLease(lease, access.model, attempt, call);
-    }
+    return call.kind === "failed"
+      ? this.failLease(lease, access.model, attempt, call)
+      : this.recordResponse(lease, thread, attempt, call.response);
+  }
 
-    const { response } = call;
+  /** Whether the thread, the job, and this service's prompt still agree. */
+  private isCurrentContext(
+    job: DistillJob,
+    thread: ProviderDistillationThread,
+  ): boolean {
+    return (
+      job.thread_id === thread.threadId &&
+      job.distillation_key === thread.distillationKey &&
+      thread.distillationKey ===
+        computeThreadDistillationKey({
+          distillationInputDigest: thread.distillationInputDigest,
+          outputSchemaDigest: this.outputSchemaDigest,
+          promptDigest: this.prompt.promptDigest,
+          trustPolicyDigest: this.trustPolicyDigest,
+        })
+    );
+  }
+
+  /** Accepts a response that passes validation; otherwise rejects its output. */
+  private async recordResponse(
+    lease: DistillJobLease,
+    thread: ProviderDistillationThread,
+    attempt: number,
+    response: StructuredCompletionResponse,
+  ): Promise<ProviderDistillationRunResult> {
     let output: DistillationOutput;
     try {
       output = parseDistillationOutput(
@@ -307,13 +323,12 @@ export class ProviderDistillationService {
       if (!(error instanceof DistillationOutputValidationError)) throw error;
       return this.rejectOutput(lease, response, attempt, error);
     }
-
     const job = await this.coordinator.markAwaitingFinalize(lease);
     this.diagnosticSink({
       attempt,
       candidate_count: output.candidates.length,
       event: "provider_call_completed",
-      job_id: jobId,
+      job_id: lease.job_id,
       model: response.model,
       provider: response.provider,
     });
@@ -438,6 +453,18 @@ export class ProviderDistillationService {
     });
     return { failure_kind: failure.failureKind, job, state: "failed" };
   }
+}
+
+function distillationAttemptInput(
+  repositoryContext: unknown,
+  thread: ProviderDistillationThread,
+  retryValidationError: string | null,
+): string {
+  return buildDistillationUserInput({
+    repositoryContext,
+    ...(retryValidationError === null ? {} : { retryValidationError }),
+    thread,
+  });
 }
 
 interface ProviderCallFailure {

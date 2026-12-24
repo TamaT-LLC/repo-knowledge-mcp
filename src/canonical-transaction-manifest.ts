@@ -59,11 +59,16 @@ export interface ExistingRecord {
 }
 
 export function validateRequest(request: CanonicalTransactionRequest): void {
+  validateRequestEnvelope(request);
+  const fileTargets = validateFileWrites(request);
+  validateAppendRecords(request, fileTargets);
+}
+
+function validateRequestEnvelope(request: CanonicalTransactionRequest): void {
   if (!/^txn_[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(request.transactionId)) {
-    throw new CanonicalStoreError(
-      "INVALID_TRANSACTION",
+    throw invalidTransaction(
+      request,
       `Invalid transaction ID: ${request.transactionId}`,
-      request.transactionId,
     );
   }
   if (
@@ -71,79 +76,165 @@ export function validateRequest(request: CanonicalTransactionRequest): void {
     request.createdAt.length === 0 ||
     Number.isNaN(Date.parse(request.createdAt))
   ) {
-    throw new CanonicalStoreError(
-      "INVALID_TRANSACTION",
-      "createdAt must be a valid timestamp",
-      request.transactionId,
-    );
+    throw invalidTransaction(request, "createdAt must be a valid timestamp");
   }
   if (request.fileWrites.length === 0 && request.appendRecords.length === 0) {
-    throw new CanonicalStoreError(
-      "INVALID_TRANSACTION",
+    throw invalidTransaction(
+      request,
       "A canonical transaction must contain at least one operation",
-      request.transactionId,
     );
   }
-  const fileTargets = new Set<string>();
-  for (const item of request.fileWrites) {
-    validateCanonicalTargetPath(item.targetPath);
-    if (item.targetPath.endsWith(".jsonl")) {
-      throw new CanonicalStoreError(
-        "INVALID_TRANSACTION",
-        `Canonical JSONL must use appendRecords: ${item.targetPath}`,
-        request.transactionId,
-      );
-    }
-    validateSha256OrNull(item.expectedSha256, request.transactionId);
-    if (fileTargets.has(item.targetPath)) {
-      throw new CanonicalStoreError(
-        "INVALID_TRANSACTION",
-        `Duplicate file write target: ${item.targetPath}`,
-        request.transactionId,
-      );
-    }
-    fileTargets.add(item.targetPath);
-  }
+}
 
-  const recordIds = new Set<string>();
-  for (const item of request.appendRecords) {
-    validateCanonicalTargetPath(item.targetPath);
-    if (item.record.transaction_id !== request.transactionId) {
-      throw new CanonicalStoreError(
-        "INVALID_TRANSACTION",
-        `Record ${item.record.record_id} is bound to a different transaction`,
-        request.transactionId,
+/** Validates the file writes and returns the paths they replace. */
+function validateFileWrites(
+  request: CanonicalTransactionRequest,
+): ReadonlySet<string> {
+  const fileTargets = new Set<string>();
+  for (const { expectedSha256, targetPath } of request.fileWrites) {
+    validateCanonicalTargetPath(targetPath);
+    if (targetPath.endsWith(".jsonl")) {
+      throw invalidTransaction(
+        request,
+        `Canonical JSONL must use appendRecords: ${targetPath}`,
       );
     }
-    if (!item.targetPath.endsWith(".jsonl")) {
-      throw new CanonicalStoreError(
-        "INVALID_TRANSACTION",
-        `Append target must end in .jsonl: ${item.targetPath}`,
-        request.transactionId,
+    validateSha256OrNull(expectedSha256, request.transactionId);
+    if (fileTargets.has(targetPath)) {
+      throw invalidTransaction(
+        request,
+        `Duplicate file write target: ${targetPath}`,
       );
     }
-    if (fileTargets.has(item.targetPath)) {
-      throw new CanonicalStoreError(
-        "INVALID_TRANSACTION",
-        `A path cannot be both a file write and append target: ${item.targetPath}`,
-        request.transactionId,
-      );
-    }
-    if (recordIds.has(item.record.record_id)) {
-      throw new CanonicalStoreError(
-        "INVALID_TRANSACTION",
-        `Duplicate record ID: ${item.record.record_id}`,
-        request.transactionId,
-      );
-    }
-    recordIds.add(item.record.record_id);
+    fileTargets.add(targetPath);
   }
+  return fileTargets;
+}
+
+function validateAppendRecords(
+  request: CanonicalTransactionRequest,
+  fileTargets: ReadonlySet<string>,
+): void {
+  const recordIds = new Set<string>();
+  for (const { record, targetPath } of request.appendRecords) {
+    validateCanonicalTargetPath(targetPath);
+    if (record.transaction_id !== request.transactionId) {
+      throw invalidTransaction(
+        request,
+        `Record ${record.record_id} is bound to a different transaction`,
+      );
+    }
+    if (!targetPath.endsWith(".jsonl")) {
+      throw invalidTransaction(
+        request,
+        `Append target must end in .jsonl: ${targetPath}`,
+      );
+    }
+    if (fileTargets.has(targetPath)) {
+      throw invalidTransaction(
+        request,
+        `A path cannot be both a file write and append target: ${targetPath}`,
+      );
+    }
+    if (recordIds.has(record.record_id)) {
+      throw invalidTransaction(
+        request,
+        `Duplicate record ID: ${record.record_id}`,
+      );
+    }
+    recordIds.add(record.record_id);
+  }
+}
+
+function invalidTransaction(
+  request: CanonicalTransactionRequest,
+  message: string,
+): CanonicalStoreError {
+  return new CanonicalStoreError(
+    "INVALID_TRANSACTION",
+    message,
+    request.transactionId,
+  );
 }
 
 export function parseManifest(
   directoryTransactionId: string,
   bytes: Buffer,
 ): CanonicalTransactionManifest {
+  const envelope = parseManifestEnvelope(directoryTransactionId, bytes);
+  const preconditions = envelope.preconditions.map((item, index) =>
+    parsePrecondition(directoryTransactionId, item, index + 1),
+  );
+  const preconditionPaths = new Set(preconditions.map((item) => item.path));
+  if (preconditionPaths.size !== preconditions.length) {
+    throw invalidManifest(
+      directoryTransactionId,
+      "duplicate precondition path",
+    );
+  }
+  const fileWrites = envelope.fileWrites.map((item, index) =>
+    parseFileWrite(directoryTransactionId, item, index + 1, preconditionPaths),
+  );
+  const fileTargets = new Set(fileWrites.map((item) => item.target_path));
+  if (fileTargets.size !== fileWrites.length) {
+    throw invalidManifest(
+      directoryTransactionId,
+      "duplicate file write target",
+    );
+  }
+  if (fileWrites.length !== preconditions.length) {
+    throw invalidManifest(
+      directoryTransactionId,
+      "file writes and preconditions must be one-to-one",
+    );
+  }
+  const appendRecords = envelope.appendRecords.map((item, index) =>
+    parseAppendRecord(directoryTransactionId, item, index + 1),
+  );
+  if (
+    new Set(appendRecords.map((item) => item.record_id)).size !==
+    appendRecords.length
+  ) {
+    throw invalidManifest(directoryTransactionId, "duplicate append record ID");
+  }
+  if (appendRecords.some((item) => fileTargets.has(item.target_path))) {
+    throw invalidManifest(
+      directoryTransactionId,
+      "a path cannot be both a file write and append target",
+    );
+  }
+
+  const manifest: CanonicalTransactionManifest = {
+    append_records: appendRecords,
+    created_at: envelope.createdAt,
+    file_writes: fileWrites,
+    preconditions,
+    schema_version: 1,
+    state: "prepared",
+    transaction_id: directoryTransactionId,
+  };
+  const canonicalBytes = Buffer.from(`${canonicalizeJson(manifest)}\n`, "utf8");
+  if (!bytes.equals(canonicalBytes)) {
+    throw invalidManifest(
+      directoryTransactionId,
+      "manifest bytes are not canonical",
+    );
+  }
+  return manifest;
+}
+
+/** A manifest whose own fields are valid but whose items are not yet read. */
+interface ManifestEnvelope {
+  readonly appendRecords: readonly unknown[];
+  readonly createdAt: string;
+  readonly fileWrites: readonly unknown[];
+  readonly preconditions: readonly unknown[];
+}
+
+function parseManifestEnvelope(
+  directoryTransactionId: string,
+  bytes: Buffer,
+): ManifestEnvelope {
   let value: unknown;
   try {
     value = JSON.parse(decodeUtf8("manifest.json", bytes)) as unknown;
@@ -169,165 +260,124 @@ export function parseManifest(
   ) {
     throw invalidManifest(directoryTransactionId, "invalid manifest envelope");
   }
-
-  const preconditions = value.preconditions.map((item, index) => {
-    if (
-      !isRecord(item) ||
-      typeof item.path !== "string" ||
-      !(
-        item.expected_sha256 === null ||
-        typeof item.expected_sha256 === "string"
-      )
-    ) {
-      throw invalidManifest(
-        directoryTransactionId,
-        `invalid precondition ${index + 1}`,
-      );
-    }
-    validateCanonicalTargetPath(item.path);
-    validateSha256OrNull(item.expected_sha256, directoryTransactionId);
-    return {
-      expected_sha256: item.expected_sha256,
-      path: item.path,
-    };
-  });
-  const expectedByTarget = new Map(
-    preconditions.map((item) => [item.path, item.expected_sha256]),
-  );
-  if (expectedByTarget.size !== preconditions.length) {
-    throw invalidManifest(
-      directoryTransactionId,
-      "duplicate precondition path",
-    );
-  }
-
-  const fileWrites = value.file_writes.map((item, index) => {
-    const ordinal = index + 1;
-    if (
-      !isRecord(item) ||
-      typeof item.target_path !== "string" ||
-      typeof item.staged_path !== "string" ||
-      typeof item.new_sha256 !== "string" ||
-      item.ordinal !== ordinal
-    ) {
-      throw invalidManifest(
-        directoryTransactionId,
-        `invalid file write ${ordinal}`,
-      );
-    }
-    validateCanonicalTargetPath(item.target_path);
-    validateCanonicalPath(item.staged_path);
-    if (
-      item.staged_path !==
-        transactionStagedPath(
-          directoryTransactionId,
-          "files",
-          `${formatOrdinal(ordinal)}.new`,
-        ) ||
-      !isSha256(item.new_sha256) ||
-      item.target_path.endsWith(".jsonl") ||
-      !expectedByTarget.has(item.target_path)
-    ) {
-      throw invalidManifest(
-        directoryTransactionId,
-        `invalid file write binding ${ordinal}`,
-      );
-    }
-    return {
-      new_sha256: item.new_sha256,
-      ordinal,
-      staged_path: item.staged_path,
-      target_path: item.target_path,
-    };
-  });
-  if (
-    new Set(fileWrites.map((item) => item.target_path)).size !==
-    fileWrites.length
-  ) {
-    throw invalidManifest(
-      directoryTransactionId,
-      "duplicate file write target",
-    );
-  }
-  if (fileWrites.length !== preconditions.length) {
-    throw invalidManifest(
-      directoryTransactionId,
-      "file writes and preconditions must be one-to-one",
-    );
-  }
-
-  const appendRecords = value.append_records.map((item, index) => {
-    const ordinal = index + 1;
-    if (
-      !isRecord(item) ||
-      typeof item.target_path !== "string" ||
-      typeof item.staged_path !== "string" ||
-      typeof item.record_id !== "string" ||
-      typeof item.line_sha256 !== "string" ||
-      item.ordinal !== ordinal
-    ) {
-      throw invalidManifest(
-        directoryTransactionId,
-        `invalid append record ${ordinal}`,
-      );
-    }
-    validateCanonicalTargetPath(item.target_path);
-    validateCanonicalPath(item.staged_path);
-    if (
-      item.staged_path !==
-        transactionStagedPath(
-          directoryTransactionId,
-          "appends",
-          `${formatOrdinal(ordinal)}.jsonl`,
-        ) ||
-      !item.target_path.endsWith(".jsonl") ||
-      !isSha256(item.line_sha256) ||
-      item.record_id.length === 0
-    ) {
-      throw invalidManifest(
-        directoryTransactionId,
-        `invalid append binding ${ordinal}`,
-      );
-    }
-    return {
-      line_sha256: item.line_sha256,
-      ordinal,
-      record_id: item.record_id,
-      staged_path: item.staged_path,
-      target_path: item.target_path,
-    };
-  });
-  if (
-    new Set(appendRecords.map((item) => item.record_id)).size !==
-    appendRecords.length
-  ) {
-    throw invalidManifest(directoryTransactionId, "duplicate append record ID");
-  }
-  const fileTargetSet = new Set(fileWrites.map((item) => item.target_path));
-  if (appendRecords.some((item) => fileTargetSet.has(item.target_path))) {
-    throw invalidManifest(
-      directoryTransactionId,
-      "a path cannot be both a file write and append target",
-    );
-  }
-
-  const manifest: CanonicalTransactionManifest = {
-    append_records: appendRecords,
-    created_at: value.created_at,
-    file_writes: fileWrites,
-    preconditions,
-    schema_version: 1,
-    state: "prepared",
-    transaction_id: directoryTransactionId,
+  return {
+    appendRecords: value.append_records,
+    createdAt: value.created_at,
+    fileWrites: value.file_writes,
+    preconditions: value.preconditions,
   };
-  const canonicalBytes = Buffer.from(`${canonicalizeJson(manifest)}\n`, "utf8");
-  if (!bytes.equals(canonicalBytes)) {
+}
+
+function parsePrecondition(
+  directoryTransactionId: string,
+  item: unknown,
+  ordinal: number,
+): ManifestPrecondition {
+  if (
+    !isRecord(item) ||
+    typeof item.path !== "string" ||
+    !(item.expected_sha256 === null || typeof item.expected_sha256 === "string")
+  ) {
     throw invalidManifest(
       directoryTransactionId,
-      "manifest bytes are not canonical",
+      `invalid precondition ${ordinal}`,
     );
   }
-  return manifest;
+  validateCanonicalTargetPath(item.path);
+  validateSha256OrNull(item.expected_sha256, directoryTransactionId);
+  return {
+    expected_sha256: item.expected_sha256,
+    path: item.path,
+  };
+}
+
+function parseFileWrite(
+  directoryTransactionId: string,
+  item: unknown,
+  ordinal: number,
+  preconditionPaths: ReadonlySet<string>,
+): ManifestFileWrite {
+  if (
+    !isRecord(item) ||
+    typeof item.target_path !== "string" ||
+    typeof item.staged_path !== "string" ||
+    typeof item.new_sha256 !== "string" ||
+    item.ordinal !== ordinal
+  ) {
+    throw invalidManifest(
+      directoryTransactionId,
+      `invalid file write ${ordinal}`,
+    );
+  }
+  validateCanonicalTargetPath(item.target_path);
+  validateCanonicalPath(item.staged_path);
+  if (
+    item.staged_path !==
+      transactionStagedPath(
+        directoryTransactionId,
+        "files",
+        `${formatOrdinal(ordinal)}.new`,
+      ) ||
+    !isSha256(item.new_sha256) ||
+    item.target_path.endsWith(".jsonl") ||
+    !preconditionPaths.has(item.target_path)
+  ) {
+    throw invalidManifest(
+      directoryTransactionId,
+      `invalid file write binding ${ordinal}`,
+    );
+  }
+  return {
+    new_sha256: item.new_sha256,
+    ordinal,
+    staged_path: item.staged_path,
+    target_path: item.target_path,
+  };
+}
+
+function parseAppendRecord(
+  directoryTransactionId: string,
+  item: unknown,
+  ordinal: number,
+): ManifestAppendRecord {
+  if (
+    !isRecord(item) ||
+    typeof item.target_path !== "string" ||
+    typeof item.staged_path !== "string" ||
+    typeof item.record_id !== "string" ||
+    typeof item.line_sha256 !== "string" ||
+    item.ordinal !== ordinal
+  ) {
+    throw invalidManifest(
+      directoryTransactionId,
+      `invalid append record ${ordinal}`,
+    );
+  }
+  validateCanonicalTargetPath(item.target_path);
+  validateCanonicalPath(item.staged_path);
+  if (
+    item.staged_path !==
+      transactionStagedPath(
+        directoryTransactionId,
+        "appends",
+        `${formatOrdinal(ordinal)}.jsonl`,
+      ) ||
+    !item.target_path.endsWith(".jsonl") ||
+    !isSha256(item.line_sha256) ||
+    item.record_id.length === 0
+  ) {
+    throw invalidManifest(
+      directoryTransactionId,
+      `invalid append binding ${ordinal}`,
+    );
+  }
+  return {
+    line_sha256: item.line_sha256,
+    ordinal,
+    record_id: item.record_id,
+    staged_path: item.staged_path,
+    target_path: item.target_path,
+  };
 }
 
 export function parseCommittedMarker(

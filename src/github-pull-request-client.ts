@@ -430,6 +430,20 @@ export interface GitHubPullRequestClientOptions {
 
 type ReviewThreadNode = z.infer<typeof ReviewThreadNodeSchema>;
 type ReviewSummaryNode = z.infer<typeof ReviewSummarySchema>;
+type SnapshotValidationResponse = z.infer<
+  typeof SnapshotValidationResponseDataSchema
+>;
+type InitialPullRequest = NonNullable<
+  NonNullable<
+    z.infer<typeof InitialResponseDataSchema>["repository"]
+  >["pullRequest"]
+>;
+
+interface InitialSnapshotPage {
+  readonly firstReviews: ConnectionPage<ReviewSummaryNode>;
+  readonly pullRequest: InitialPullRequest;
+  readonly repository: GitHubRepositoryMetadata;
+}
 
 interface PullRequestIdentity {
   readonly baseRefOid: string;
@@ -478,42 +492,9 @@ export class GitHubPullRequestSnapshotClient {
       throw new TypeError("prNumber must be a positive safe integer");
     }
     const { name, owner } = splitRepositoryName(repo);
-    const initial = await this.execute(
-      "initial snapshot",
-      FETCH_PULL_REQUEST_SNAPSHOT_QUERY,
-      {
-        name,
-        owner,
-      },
-      {
-        commentPageSize: this.commentPageSize,
-        number: request.prNumber,
-        reviewPageSize: this.reviewPageSize,
-        threadPageSize: this.threadPageSize,
-      },
-      InitialResponseDataSchema,
-    );
-    const repository = requireRepository(
-      initial.repository,
-      "initial snapshot",
-    );
-    const pullRequest = requirePullRequest(
-      repository.pullRequest,
-      "initial snapshot",
-    );
-    if (pullRequest.reviews === null) {
-      throw responseInvalid("initial snapshot", "reviews connection was null");
-    }
-    const identity: PullRequestIdentity = {
-      baseRefOid: pullRequest.baseRefOid,
-      headRefOid: pullRequest.headRefOid,
-      mergedAt: pullRequest.mergedAt,
-      prId: pullRequest.id,
-      prNumber: pullRequest.number,
-      repoId: repository.id,
-      title: pullRequest.title,
-      updatedAt: pullRequest.updatedAt,
-    };
+    const { firstReviews, pullRequest, repository } =
+      await this.fetchInitialPage(owner, name, request.prNumber);
+    const identity = pullRequestIdentity(repository.id, pullRequest);
     if (identity.prNumber !== request.prNumber) {
       throw changedError("initial snapshot");
     }
@@ -528,38 +509,16 @@ export class GitHubPullRequestSnapshotClient {
       owner,
       name,
       identity,
-      pullRequest.reviews,
+      firstReviews,
     );
 
     const observedAt = this.now().toISOString();
-    await this.validateSnapshotStability(
-      owner,
-      name,
+    assertSnapshotStable(
+      await this.fetchSnapshotValidation(owner, name, identity, threads),
       identity,
       threads,
       reviews.length,
     );
-
-    const snapshotId = this.nextSnapshotId();
-    const parsedSnapshot = PullRequestSnapshotSchema.safeParse({
-      complete: true,
-      observed_at: observedAt,
-      pr_number: identity.prNumber,
-      repo_id: identity.repoId,
-      review_summary_ids: sortAndDedupeStrings(
-        reviews.map((review) => review.id),
-      ),
-      snapshot_id: snapshotId,
-      thread_ids: sortAndDedupeStrings(threads.map((thread) => thread.id)),
-    });
-    if (!parsedSnapshot.success) {
-      throw new GitHubSnapshotError(
-        "SNAPSHOT_INVALID",
-        "snapshot finalization",
-        parsedSnapshot.error.message,
-        { cause: parsedSnapshot.error },
-      );
-    }
 
     return {
       pullRequest: {
@@ -570,16 +529,52 @@ export class GitHubPullRequestSnapshotClient {
         number: pullRequest.number,
         title: pullRequest.title,
       },
-      repository: {
-        id: repository.id,
-        nameWithOwner: repository.nameWithOwner,
-      },
+      repository,
       reviewSummaries: reviews.map((review) => ({
         ...review,
         syntheticThreadId: reviewSummaryThreadId(review.id),
       })),
-      snapshot: parsedSnapshot.data,
+      snapshot: completeSnapshotRecord({
+        identity,
+        observedAt,
+        reviews,
+        snapshotId: this.nextSnapshotId(),
+        threads,
+      }),
       threads,
+    };
+  }
+
+  private async fetchInitialPage(
+    owner: string,
+    name: string,
+    prNumber: number,
+  ): Promise<InitialSnapshotPage> {
+    const operation = "initial snapshot";
+    const page = await this.execute(
+      operation,
+      FETCH_PULL_REQUEST_SNAPSHOT_QUERY,
+      { name, owner },
+      {
+        commentPageSize: this.commentPageSize,
+        number: prNumber,
+        reviewPageSize: this.reviewPageSize,
+        threadPageSize: this.threadPageSize,
+      },
+      InitialResponseDataSchema,
+    );
+    const repository = requireRepository(page.repository, operation);
+    const pullRequest = requirePullRequest(repository.pullRequest, operation);
+    if (pullRequest.reviews === null) {
+      throw responseInvalid(operation, "reviews connection was null");
+    }
+    return {
+      firstReviews: pullRequest.reviews,
+      pullRequest,
+      repository: {
+        id: repository.id,
+        nameWithOwner: repository.nameWithOwner,
+      },
     };
   }
 
@@ -702,71 +697,20 @@ export class GitHubPullRequestSnapshotClient {
     return pullRequest.reviews;
   }
 
-  private async validateSnapshotStability(
+  private async fetchSnapshotValidation(
     owner: string,
     name: string,
     identity: PullRequestIdentity,
     threads: readonly GitHubReviewThread[],
-    reviewCount: number,
-  ): Promise<void> {
-    const threadIds = threads.map((thread) => thread.id);
-    const validation = await this.execute(
+  ): Promise<SnapshotValidationResponse> {
+    return this.execute(
       "snapshot validation",
       VALIDATE_PULL_REQUEST_SNAPSHOT_QUERY,
       { name, owner },
       { number: identity.prNumber },
       SnapshotValidationResponseDataSchema,
-      { threadIds },
+      { threadIds: threads.map((thread) => thread.id) },
     );
-    const repository = requireRepository(
-      validation.repository,
-      "snapshot validation",
-    );
-    const pullRequest = requirePullRequest(
-      repository.pullRequest,
-      "snapshot validation",
-    );
-    assertIdentity(repository.id, pullRequest, identity, "snapshot validation");
-    if (pullRequest.reviews === null) {
-      throw responseInvalid(
-        "snapshot validation",
-        "reviews connection was null",
-      );
-    }
-    if (
-      pullRequest.baseRefOid !== identity.baseRefOid ||
-      pullRequest.headRefOid !== identity.headRefOid ||
-      pullRequest.mergedAt !== identity.mergedAt ||
-      pullRequest.title !== identity.title ||
-      pullRequest.updatedAt !== identity.updatedAt ||
-      pullRequest.reviewThreads.totalCount !== threads.length ||
-      pullRequest.reviews.totalCount !== reviewCount ||
-      validation.nodes.length !== threadIds.length
-    ) {
-      throw changedError("snapshot validation");
-    }
-
-    const validatedThreads = new Map(
-      validation.nodes.map((node) => {
-        if (node === null) throw changedError("snapshot validation");
-        return [node.id, node] as const;
-      }),
-    );
-    if (validatedThreads.size !== validation.nodes.length) {
-      throw changedError("snapshot validation");
-    }
-    for (const thread of threads) {
-      const validated = validatedThreads.get(thread.id);
-      if (
-        validated === undefined ||
-        validated.path !== thread.path ||
-        validated.isResolved !== thread.isResolved ||
-        validated.isOutdated !== thread.isOutdated ||
-        validated.comments.totalCount !== thread.comments.length
-      ) {
-        throw changedError("snapshot validation");
-      }
-    }
   }
 
   private async execute<T>(
@@ -791,6 +735,107 @@ export class GitHubPullRequestSnapshotClient {
 
 export function reviewSummaryThreadId(reviewId: string): string {
   return `review-summary:${GitHubNodeIdSchema.parse(reviewId)}`;
+}
+
+function pullRequestIdentity(
+  repoId: string,
+  pullRequest: InitialPullRequest,
+): PullRequestIdentity {
+  return {
+    baseRefOid: pullRequest.baseRefOid,
+    headRefOid: pullRequest.headRefOid,
+    mergedAt: pullRequest.mergedAt,
+    prId: pullRequest.id,
+    prNumber: pullRequest.number,
+    repoId,
+    title: pullRequest.title,
+    updatedAt: pullRequest.updatedAt,
+  };
+}
+
+function completeSnapshotRecord(input: {
+  readonly identity: PullRequestIdentity;
+  readonly observedAt: string;
+  readonly reviews: readonly ReviewSummaryNode[];
+  readonly snapshotId: string;
+  readonly threads: readonly GitHubReviewThread[];
+}): PullRequestSnapshot {
+  const parsed = PullRequestSnapshotSchema.safeParse({
+    complete: true,
+    observed_at: input.observedAt,
+    pr_number: input.identity.prNumber,
+    repo_id: input.identity.repoId,
+    review_summary_ids: sortAndDedupeStrings(
+      input.reviews.map((review) => review.id),
+    ),
+    snapshot_id: input.snapshotId,
+    thread_ids: sortAndDedupeStrings(input.threads.map((thread) => thread.id)),
+  });
+  if (!parsed.success) {
+    throw new GitHubSnapshotError(
+      "SNAPSHOT_INVALID",
+      "snapshot finalization",
+      parsed.error.message,
+      { cause: parsed.error },
+    );
+  }
+  return parsed.data;
+}
+
+/** Fails unless a second read still matches everything that was captured. */
+function assertSnapshotStable(
+  validation: SnapshotValidationResponse,
+  identity: PullRequestIdentity,
+  threads: readonly GitHubReviewThread[],
+  reviewCount: number,
+): void {
+  const operation = "snapshot validation";
+  const repository = requireRepository(validation.repository, operation);
+  const pullRequest = requirePullRequest(repository.pullRequest, operation);
+  assertIdentity(repository.id, pullRequest, identity, operation);
+  if (pullRequest.reviews === null) {
+    throw responseInvalid(operation, "reviews connection was null");
+  }
+  if (
+    pullRequest.baseRefOid !== identity.baseRefOid ||
+    pullRequest.headRefOid !== identity.headRefOid ||
+    pullRequest.mergedAt !== identity.mergedAt ||
+    pullRequest.title !== identity.title ||
+    pullRequest.updatedAt !== identity.updatedAt ||
+    pullRequest.reviewThreads.totalCount !== threads.length ||
+    pullRequest.reviews.totalCount !== reviewCount ||
+    validation.nodes.length !== threads.length
+  ) {
+    throw changedError(operation);
+  }
+  const validatedThreads = new Map(
+    validation.nodes.map((node) => {
+      if (node === null) throw changedError(operation);
+      return [node.id, node] as const;
+    }),
+  );
+  if (
+    validatedThreads.size !== validation.nodes.length ||
+    !threads.every((thread) =>
+      isUnchangedThread(validatedThreads.get(thread.id), thread),
+    )
+  ) {
+    throw changedError(operation);
+  }
+}
+
+function isUnchangedThread(
+  validated: SnapshotValidationResponse["nodes"][number] | undefined,
+  thread: GitHubReviewThread,
+): boolean {
+  return (
+    validated !== undefined &&
+    validated !== null &&
+    validated.path === thread.path &&
+    validated.isResolved === thread.isResolved &&
+    validated.isOutdated === thread.isOutdated &&
+    validated.comments.totalCount === thread.comments.length
+  );
 }
 
 function assertIdentity(
