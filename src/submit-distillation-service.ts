@@ -1,5 +1,6 @@
 import {
   currentActiveEvidence,
+  hasActiveEvidenceAfter,
   isAutomaticStaleCandidate,
   staleKnowledgeFileWrites,
 } from "./canonical-finalize-plan.js";
@@ -962,12 +963,12 @@ export class SubmitDistillationService {
     );
     const staledKnowledgeIds = affectedKnowledgeIds.filter(
       (knowledgeId) =>
-        !snapshot.domain.evidence.some(
-          (evidence) =>
-            evidence.repo_id === this.repoId &&
-            evidence.knowledge_id === knowledgeId &&
-            evidence.thread_id !== context.thread.thread_id &&
-            evidence.status === "active",
+        !hasActiveEvidenceAfter(
+          knowledgeId,
+          snapshot,
+          this.repoId,
+          context.thread.thread_id,
+          new Set(),
         ) && isAutomaticStaleCandidate(knowledgeId, snapshot),
     );
     return {

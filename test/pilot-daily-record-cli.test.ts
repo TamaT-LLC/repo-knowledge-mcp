@@ -1,6 +1,13 @@
 import { createCommandTestRunner } from "./support/command-runner.js";
 import { runPilotDailyRecordCli } from "../src/pilot-daily-record-command.js";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
@@ -480,6 +487,38 @@ describe.each(["in-process", "subprocess"] as const)(
 
       expect(result.exitCode).toBe(2);
       expect(result.stderr).toMatch(/^--start is required/u);
+    });
+
+    it("follows a link whose target goes back out of another link", async () => {
+      const workspace = join(workingDirectory, "links");
+      await mkdir(join(workspace, "real", "current"), { recursive: true });
+      await mkdir(join(workspace, "real", "logs"));
+      await mkdir(join(workspace, "alias", "logs"), { recursive: true });
+      const log = join(workspace, "real", "logs", "pilot.jsonl");
+      await writeFile(log, "");
+      await symlink(
+        join(workspace, "real", "current"),
+        join(workspace, "alias", "current"),
+      );
+      const alias = join(workspace, "alias", "pilot.jsonl");
+      await symlink("current/../logs/pilot.jsonl", alias);
+
+      const { exitCode } = await runCli([
+        "record",
+        "--log",
+        alias,
+        "--pilot",
+        PILOT_ID,
+        "--date",
+        "2026-08-08",
+        ...RECORD_WINDOW_ARGS,
+        "--missing",
+        "--reason",
+        "links",
+      ]);
+
+      expect(exitCode).toBe(0);
+      expect(await readFile(log, "utf8")).not.toBe("");
     });
 
     it("fails closed on a symlink cycle instead of looping", async () => {

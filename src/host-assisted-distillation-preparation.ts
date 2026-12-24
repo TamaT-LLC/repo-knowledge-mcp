@@ -147,10 +147,7 @@ function currentReviewThread(
     repoId,
     thread.pr_number,
   );
-  if (
-    latestSnapshotId !== null &&
-    latestSnapshotId !== sourceSnapshot.snapshot_id
-  ) {
+  if (latestSnapshotId !== sourceSnapshot.snapshot_id) {
     throw hostError(
       "DISTILLATION_SOURCE_UNAVAILABLE",
       "the review thread is no longer part of the current snapshot",

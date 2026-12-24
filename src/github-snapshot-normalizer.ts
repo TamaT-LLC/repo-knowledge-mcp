@@ -199,7 +199,6 @@ interface ThreadNormalizationContext {
   readonly trustPolicyDigest: string;
 }
 
-/** The snapshot facts every observation record repeats. */
 /** Converts a complete GitHub snapshot into raw records and distillation inputs. */
 export function normalizeGitHubPullRequestSnapshot(
   request: NormalizeGitHubPullRequestSnapshotRequest,

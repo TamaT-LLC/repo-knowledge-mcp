@@ -200,6 +200,13 @@ async function canonicalizeMaybeMissingPath(
   resolved: string,
   depth: number,
 ): Promise<string> {
+  // Only the system follows a link's `..` through other links, and returns
+  // the spelling on disk where names ignore case.
+  try {
+    return await realpath(resolved);
+  } catch (error) {
+    if (!hasErrorCode(error, "ENOENT")) throw error;
+  }
   if (depth >= MAX_SYMLINK_RESOLUTION_DEPTH) {
     throw new Error(
       `PILOT_LOG_PATH_UNRESOLVABLE: too many levels of symbolic links while canonicalizing ${resolved}`,
