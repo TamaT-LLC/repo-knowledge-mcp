@@ -165,9 +165,13 @@ export class HostAssistedDistillationService {
       if (lease === null) continue;
 
       try {
-        const job = await this.prepareLeasedJob(lease);
-        assertNoSensitiveContent(job, "host_assisted_payload");
-        jobs.push(job);
+        const prepared = await this.prepareLeasedJob(lease);
+        if ("reason" in prepared) {
+          blockedJobs.push(prepared);
+          continue;
+        }
+        assertNoSensitiveContent(prepared, "host_assisted_payload");
+        jobs.push(prepared);
       } catch (error) {
         if (!isSafePerJobError(error)) throw error;
         const failed = await this.failOwnedLease(lease);
@@ -215,10 +219,13 @@ export class HostAssistedDistillationService {
       : null;
   }
 
-  /** The preview's size check still holds: the job's key covers its content. */
+  /**
+   * Checks the content again: a job that awaited its finalize in the preview
+   * may have gone back to extraction before it was leased.
+   */
   private async prepareLeasedJob(
     lease: DistillJobLease,
-  ): Promise<HostAssistedPreparedJob> {
+  ): Promise<HostAssistedBlockedJob | HostAssistedPreparedJob> {
     const snapshot = await this.store.readSnapshot();
     const job = findLeasedJob(snapshot, lease);
     const source = this.currentSource(snapshot, job);
@@ -230,6 +237,11 @@ export class HostAssistedDistillationService {
       source,
       this.config.hostAssistedDistillation.includeDiffHunk,
     );
+    const maximum = this.config.hostAssistedDistillation.maxCharactersPerJob;
+    if (content.characters > maximum) {
+      const failed = await this.failOwnedLease(lease);
+      return oversizedJob(failed ?? job, content.characters, maximum);
+    }
     return {
       comments: content.comments,
       expires_at: lease.expires_at,

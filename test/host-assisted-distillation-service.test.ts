@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   CanonicalTransactionStore,
@@ -32,6 +32,7 @@ import {
   type HostAssistedMergeCandidateSearch,
   type RepoKnowledgeConfig,
 } from "../src/experimental.js";
+import { changeJob } from "./support/altered-store.js";
 
 const REPO_ID = "repo-host-assisted";
 const REPOSITORY = "owner/repo";
@@ -43,6 +44,7 @@ const KNOWLEDGE_ID = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const temporaryRepositories: string[] = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(
     temporaryRepositories
       .splice(0)
@@ -267,6 +269,53 @@ describe("HostAssistedDistillationService", () => {
     const snapshot = await new CanonicalTransactionStore(root).readSnapshot();
     expect(snapshot.domain.distillJobs[0]!.state).toBe("pending");
   });
+
+  it.each([
+    ["is over the cap", "max_characters_exceeded", 32, "LONG ".repeat(20)],
+    [
+      "is sensitive",
+      "sensitive_content_detected",
+      30_000,
+      "Set the key to ghp_0123456789abcdefghij0123456789abcdef",
+    ],
+  ])(
+    "blocks a job that left awaiting-finalize before its lease and whose review %s",
+    async (_, reason, maxCharactersPerJob, body) => {
+      const root = await createRepository();
+      const config = enabledConfig({ maxCharactersPerJob });
+      const fixture = await seedPendingJob(root, config, { body });
+      await appendExtractReceipt(
+        root,
+        fixture.jobId,
+        [extractCandidate(fixture.commentId)],
+        START + 100,
+      );
+      const stored = await new CanonicalTransactionStore(root).readSnapshot();
+      const awaiting = changeJob({ state: "awaiting_finalize" });
+      vi.spyOn(
+        CanonicalTransactionStore.prototype,
+        "readSnapshot",
+      ).mockResolvedValueOnce({
+        ...stored,
+        domain: { ...stored.domain, ...awaiting(stored.domain) },
+      });
+
+      const result = await service(root, config, {
+        leaseTokens: ["lease-token"],
+        now: () => new Date(START + 1_000),
+      }).prepare();
+
+      expect(result).toMatchObject({
+        blocked_jobs: [{ job: { job_id: fixture.jobId }, reason }],
+        jobs: [],
+      });
+      expect(JSON.stringify(result)).not.toContain(body);
+      const { domain } = await new CanonicalTransactionStore(
+        root,
+      ).readSnapshot();
+      expect(domain.distillJobs[0]!.state).not.toBe("processing");
+    },
+  );
 
   it("does not expose source data when the prompt context no longer matches the job", async () => {
     const root = await createRepository();
