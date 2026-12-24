@@ -21,6 +21,8 @@ const guardedWriters = new WeakMap<
  * CLIs (`repo-knowledge list | head`): output stops, the command finishes, and
  * its own exit code is kept, so a successful command still exits 0 with no
  * stack trace. Any other stream error is rethrown so it stays a fatal failure.
+ * The listener is attached on the first write: `serve` never writes through
+ * this guard, and the MCP transport must keep handling its own stdout errors.
  * Repeated calls for the same stream share one listener and one state.
  */
 export function guardBrokenPipe(
@@ -28,20 +30,22 @@ export function guardBrokenPipe(
 ): BrokenPipeGuardedWriter {
   const existing = guardedWriters.get(stream);
   if (existing !== undefined) return existing;
+  let listening = false;
   let readerClosed = false;
-  stream.on("error", (error) => {
-    if (isBrokenPipeError(error)) {
-      readerClosed = true;
-      return;
-    }
-    throw error;
-  });
+  const onError = (error: Error): void => {
+    if (!isBrokenPipeError(error)) throw error;
+    readerClosed = true;
+  };
   const writer: BrokenPipeGuardedWriter = {
     get readerClosed() {
       return readerClosed;
     },
     write(value) {
       if (readerClosed) return;
+      if (!listening) {
+        listening = true;
+        stream.on("error", onError);
+      }
       stream.write(value);
     },
   };
