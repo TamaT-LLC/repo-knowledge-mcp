@@ -382,6 +382,106 @@ describe.each(["in-process", "subprocess"] as const)(
       expect(persisted).toHaveLength(1);
     });
 
+    it("keeps the notes and the given time of both kinds of record", async () => {
+      const notesLog = join(workingDirectory, "notes-log.jsonl");
+      const common = [
+        "record",
+        "--log",
+        notesLog,
+        "--pilot",
+        PILOT_ID,
+        ...RECORD_WINDOW_ARGS,
+        "--recorded-at",
+        "2026-08-03T01:02:03.000Z",
+        "--notes",
+        "Runner was moved.",
+      ];
+
+      for (const observation of [
+        ["--date", "2026-08-01", "--missing", "--reason", "outage"],
+        [
+          "--date",
+          "2026-08-02",
+          "--sync-log",
+          syncLogPath,
+          "--stats",
+          statsPath,
+        ],
+      ]) {
+        const result = await runCli([...common, ...observation]);
+        expect(result).toMatchObject({ exitCode: 0, stderr: "" });
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          notes: "Runner was moved.",
+          recorded_at: "2026-08-03T01:02:03.000Z",
+        });
+      }
+    });
+
+    it("does not take an unreadable log for an empty one", async () => {
+      const result = await runCli([
+        "summarize",
+        "--log",
+        workingDirectory,
+        "--start",
+        "2026-08-01",
+      ]);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("EISDIR");
+    });
+
+    it("does not record into a path below a regular file", async () => {
+      const result = await runCli([
+        "record",
+        "--log",
+        join(statsPath, "log.jsonl"),
+        "--pilot",
+        PILOT_ID,
+        "--date",
+        "2026-08-01",
+        ...RECORD_WINDOW_ARGS,
+        "--missing",
+        "--reason",
+        "outage",
+      ]);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("ENOTDIR");
+    });
+
+    it.each([
+      ["--log", []],
+      ["--pilot", ["--log", "x"]],
+      ["--date", ["--log", "x", "--pilot", "p"]],
+      ["--start", ["--log", "x", "--pilot", "p", "--date", "2026-08-01"]],
+      [
+        "--sync-log",
+        [
+          ...["--log", "x", "--pilot", "p", "--date", "2026-08-01"],
+          ...["--start", "2026-08-01"],
+        ],
+      ],
+      [
+        "--stats",
+        [
+          ...["--log", "x", "--pilot", "p", "--date", "2026-08-01"],
+          ...["--start", "2026-08-01", "--sync-log", "x"],
+        ],
+      ],
+    ])("asks for %s when it is the first one missing", async (name, argv) => {
+      const result = await runCli(["record", ...argv]);
+
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toMatch(new RegExp(`^${name} is required`, "u"));
+    });
+
+    it("asks where to start a summary", async () => {
+      const result = await runCli(["summarize", "--log", "x"]);
+
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toMatch(/^--start is required/u);
+    });
+
     it("fails closed on a symlink cycle instead of looping", async () => {
       const cycleA = join(workingDirectory, "cycle-a.jsonl");
       const cycleB = join(workingDirectory, "cycle-b.jsonl");

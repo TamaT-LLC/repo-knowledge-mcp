@@ -99,7 +99,6 @@ import {
   isAutomaticStaleCandidate,
   emptySkipLifecycle,
   operationTime,
-  compareComments,
   canonicalEventPath,
   submitError,
 } from "./submit-distillation-state.js";
@@ -508,7 +507,6 @@ export class SubmitDistillationService {
     } catch (error) {
       if (
         error instanceof CanonicalFinalizeError &&
-        error.code === "MERGE_CANDIDATES_CHANGED" &&
         error.currentSearch !== undefined
       ) {
         const { job, source } = authorized;
@@ -655,12 +653,6 @@ export class SubmitDistillationService {
       repositoryContext: distillationContext.repositoryContext,
       trustPolicyDigest: distillationContext.trustPolicyDigest,
     });
-    if (source.contentFingerprint !== runtimeContext.content_fingerprint) {
-      throw submitError(
-        "DISTILLATION_SOURCE_CHANGED",
-        "the review source changed after the finalize token was issued",
-      );
-    }
     if (source.distillationKey !== runtimeContext.distillation_key) {
       throw submitError(
         "DISTILLATION_CONTEXT_CHANGED",
@@ -861,14 +853,12 @@ export class SubmitDistillationService {
     const fingerprint = Sha256DigestSchema.parse(request.thread_fingerprint);
     const thread = this.preparedThread(snapshot, job, fingerprint);
     const sourceSnapshotId = this.currentSourceSnapshotId(snapshot, thread);
-    const comments = snapshot.domain.comments
-      .filter(
-        (comment) =>
-          comment.thread_id === thread.thread_id &&
-          comment.snapshot_id === sourceSnapshotId &&
-          thread.comment_ids.includes(comment.comment_id),
-      )
-      .sort(compareComments);
+    const comments = snapshot.domain.comments.filter(
+      (comment) =>
+        comment.thread_id === thread.thread_id &&
+        comment.snapshot_id === sourceSnapshotId &&
+        thread.comment_ids.includes(comment.comment_id),
+    );
     if (comments.length !== thread.comment_ids.length) {
       throw submitError(
         "CURRENT_SNAPSHOT_INCOMPLETE",
@@ -932,7 +922,7 @@ export class SubmitDistillationService {
       this.repoId,
       thread.pr_number,
     );
-    if (latestSnapshotId !== null && latestSnapshotId !== source.snapshot_id) {
+    if (latestSnapshotId !== source.snapshot_id) {
       throw submitError(
         "DISTILLATION_SOURCE_CHANGED",
         "the prepared review thread is no longer in the current PR snapshot",

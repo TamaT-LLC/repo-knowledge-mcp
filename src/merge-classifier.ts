@@ -347,7 +347,7 @@ function parseMergeDecision(value: unknown, index: number): MergeDecision {
   const wire = MergeDecisionInputSchema.safeParse(value);
   if (!wire.success) {
     throw invalidDecisions(
-      `decision ${String(index)} is invalid: ${wire.error.issues[0]?.message ?? "invalid value"}`,
+      `decision ${String(index)} is invalid: ${wire.error.issues[0]!.message}`,
     );
   }
   const { candidate_id, relation, target_id } = wire.data;

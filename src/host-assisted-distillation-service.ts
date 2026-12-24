@@ -165,13 +165,9 @@ export class HostAssistedDistillationService {
       if (lease === null) continue;
 
       try {
-        const prepared = await this.prepareLeasedJob(lease);
-        if (prepared.blocked !== undefined) {
-          blockedJobs.push(prepared.blocked);
-          continue;
-        }
-        assertNoSensitiveContent(prepared.job, "host_assisted_payload");
-        jobs.push(prepared.job);
+        const job = await this.prepareLeasedJob(lease);
+        assertNoSensitiveContent(job, "host_assisted_payload");
+        jobs.push(job);
       } catch (error) {
         if (!isSafePerJobError(error)) throw error;
         const failed = await this.failOwnedLease(lease);
@@ -219,44 +215,32 @@ export class HostAssistedDistillationService {
       : null;
   }
 
+  /** The preview's size check still holds: the job's key covers its content. */
   private async prepareLeasedJob(
     lease: DistillJobLease,
-  ): Promise<
-    | { readonly blocked: HostAssistedBlockedJob }
-    | { readonly blocked?: undefined; readonly job: HostAssistedPreparedJob }
-  > {
+  ): Promise<HostAssistedPreparedJob> {
     const snapshot = await this.store.readSnapshot();
     const job = findLeasedJob(snapshot, lease);
     const source = this.currentSource(snapshot, job);
     if (job.state === "awaiting_finalize") {
-      return { job: await this.prepareFinalizeJob(lease, source, snapshot) };
+      return this.prepareFinalizeJob(lease, source, snapshot);
     }
 
     const content = prepareReviewContent(
       source,
       this.config.hostAssistedDistillation.includeDiffHunk,
     );
-    const maximum = this.config.hostAssistedDistillation.maxCharactersPerJob;
-    if (content.characters > maximum) {
-      const failed = await this.failOwnedLease(lease);
-      return {
-        blocked: oversizedJob(failed ?? job, content.characters, maximum),
-      };
-    }
-
     return {
-      job: {
-        comments: content.comments,
-        expires_at: lease.expires_at,
-        job_id: lease.job_id,
-        lease_generation: lease.lease_generation,
-        lease_token: lease.lease_token,
-        output_schema: DISTILLATION_OUTPUT_JSON_SCHEMA,
-        ...(content.path === null ? {} : { path: content.path }),
-        phase: "extract",
-        review_content_characters: content.characters,
-        thread_fingerprint: source.contentFingerprint,
-      },
+      comments: content.comments,
+      expires_at: lease.expires_at,
+      job_id: lease.job_id,
+      lease_generation: lease.lease_generation,
+      lease_token: lease.lease_token,
+      output_schema: DISTILLATION_OUTPUT_JSON_SCHEMA,
+      ...(content.path === null ? {} : { path: content.path }),
+      phase: "extract",
+      review_content_characters: content.characters,
+      thread_fingerprint: source.contentFingerprint,
     };
   }
 

@@ -215,6 +215,44 @@ describe("buildObservedDailyRecord", () => {
     }
   });
 
+  it("names the line that is invalid, counting from one", () => {
+    const build = (line: unknown) =>
+      buildObservedDailyRecord({
+        date: "2026-08-01",
+        pilotId: PILOT_ID,
+        recordedAt: RECORDED_AT,
+        stats: statsSnapshot(),
+        syncSummaries: [syncSummaryLine({}), line],
+      });
+
+    expect(() => build({ cron_run_failed: true })).toThrow(
+      /cron failure marker line 2 failed validation: .*exit_code/u,
+    );
+    expect(() => build({ discovered: "many" })).toThrow(
+      /sync summary line 2 failed validation: .*discovered/u,
+    );
+  });
+
+  it("lists each failed pull request once, in numeric order", () => {
+    const record = buildObservedDailyRecord({
+      date: "2026-08-01",
+      pilotId: PILOT_ID,
+      recordedAt: RECORDED_AT,
+      stats: statsSnapshot(),
+      syncSummaries: [100, 9, 100].map((pr_number) =>
+        syncSummaryLine({
+          failed: 1,
+          failures: [{ message: "boom", pr_number }],
+        }),
+      ),
+    });
+
+    expect(record.sync).toMatchObject({
+      failed_pull_requests: [9, 100],
+      retry_attempts: 1,
+    });
+  });
+
   it("round-trips a record built from a mixed marker and summary log", () => {
     const record = buildObservedDailyRecord({
       date: "2026-08-01",
@@ -548,7 +586,9 @@ describe("summarizePilotLog", () => {
         records: [observedRecord("2026-08-09")],
         startDate: "2026-08-01",
       }),
-    ).toThrowError(/PILOT_DATE_OUT_OF_WINDOW/u);
+    ).toThrowError(
+      "record date 2026-08-09 is outside the declared pilot window 2026-08-01..2026-08-02",
+    );
     expect(() =>
       summarizePilotLog({
         durationDays: 2,

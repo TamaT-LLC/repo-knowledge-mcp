@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, unlink } from "node:fs/promises";
+import { mkdir, readFile, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import { z } from "zod";
@@ -186,19 +186,10 @@ export class SyncStatusStore {
     await mkdir(this.directoryPath, { mode: 0o700, recursive: true });
     const bytes = Buffer.from(`${canonicalizeJson(parsed)}\n`, "utf8");
     const temporaryPath = `${this.statusPath}.tmp`;
-    await unlinkIfPresent(temporaryPath);
+    await rm(temporaryPath, { force: true });
     await writeDurable(temporaryPath, bytes, "wx");
     await rename(temporaryPath, this.statusPath);
     await fsyncDirectory(this.directoryPath);
     return parsed;
-  }
-}
-
-async function unlinkIfPresent(path: string): Promise<void> {
-  try {
-    await unlink(path);
-  } catch (error) {
-    if (hasErrorCode(error, "ENOENT")) return;
-    throw error;
   }
 }

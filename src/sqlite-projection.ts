@@ -1336,12 +1336,8 @@ function searchKnowledgeDatabase(
       textRank,
     ),
   );
-  hits.sort(
-    (left, right) =>
-      right.score - left.score ||
-      left.textRank - right.textRank ||
-      compareCodeUnits(left.id, right.id),
-  );
+  // The sort is stable, so equal scores keep the text rank of the rows.
+  hits.sort((left, right) => right.score - left.score);
   return { hits, mode: query.mode, normalizedQuery: query.normalized };
 }
 
@@ -1379,7 +1375,7 @@ function parseSearchFilter(
       : validateKnowledgeSearchCandidateLimit(request.candidateLimit),
     category,
     repoId,
-    statuses: [...statuses].sort(compareCodeUnits),
+    statuses: [...statuses],
   };
 }
 

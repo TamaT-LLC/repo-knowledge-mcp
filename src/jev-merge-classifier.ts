@@ -293,7 +293,7 @@ function parseJevAnswer(
   const parsed = JevChoiceResponseSchema.safeParse(value);
   if (!parsed.success) {
     throw invalidJevResponse(
-      `answer ${questionName} is invalid: ${parsed.error.issues[0]?.message ?? "invalid value"}`,
+      `answer ${questionName} is invalid: ${parsed.error.issues[0]!.message}`,
     );
   }
   const options = Object.keys(question.criteria);

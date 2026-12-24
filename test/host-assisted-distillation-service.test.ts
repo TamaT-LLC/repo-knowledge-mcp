@@ -468,6 +468,140 @@ describe("HostAssistedDistillationService", () => {
     });
     expect(JSON.stringify(result)).not.toContain(secret);
     expect(contexts.size).toBe(0);
+    // Found before leasing, so the job keeps the lease it had.
+    const snapshot = await new CanonicalTransactionStore(root).readSnapshot();
+    expect(snapshot.domain.distillJobs[0]).toMatchObject({
+      lease_generation: 1,
+      state: "awaiting_finalize",
+    });
+  });
+
+  it("blocks a job whose file path is sensitive", async () => {
+    const root = await createRepository();
+    const config = enabledConfig();
+    await seedPendingJob(root, config, {
+      body: "Prefer deterministic iteration.",
+      path: "docs/owner@example.com.md",
+    });
+
+    expect(await service(root, config).prepare()).toMatchObject({
+      blocked_jobs: [
+        {
+          reason: "sensitive_content_detected",
+          sensitive_content_findings: [{ path: "$.path" }],
+        },
+      ],
+      jobs: [],
+    });
+  });
+
+  it("omits the path of a comment that is not on a file", async () => {
+    const root = await createRepository();
+    const config = enabledConfig();
+    await seedPendingJob(root, config, {
+      body: "Prefer deterministic iteration.",
+      path: null,
+    });
+
+    const { jobs } = await service(root, config).prepare();
+
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).not.toHaveProperty("path");
+  });
+
+  it("prepares a job that has exactly the maximum number of characters", async () => {
+    const body = "Prefer deterministic iteration.";
+    const prepareWith = async (maxCharactersPerJob: number) => {
+      const root = await createRepository();
+      const config = enabledConfig({ maxCharactersPerJob });
+      await seedPendingJob(root, config, { body });
+      return service(root, config).prepare();
+    };
+    const unlimited = await prepareWith(30_000);
+    if (
+      unlimited.state !== "prepared" ||
+      unlimited.jobs[0]?.phase !== "extract"
+    ) {
+      throw new Error("expected an extract job");
+    }
+    const size = unlimited.jobs[0].review_content_characters;
+
+    expect((await prepareWith(size)).jobs).toHaveLength(1);
+    expect(await prepareWith(size - 1)).toMatchObject({
+      blocked_jobs: [{ review_content_characters: size }],
+      jobs: [],
+    });
+  });
+
+  it("describes at most ten blocked jobs", async () => {
+    const root = await createRepository();
+    const config = enabledConfig({ maxCharactersPerJob: 1 });
+    for (let index = 0; index < 11; index += 1) {
+      await seedPendingJob(root, config, {
+        body: `Review body ${String(index)}`,
+        offset: index * 1_000,
+        prNumber: index + 1,
+      });
+    }
+
+    const result = await service(root, config).prepare();
+
+    if (result.state !== "prepared") throw new Error("expected prepared");
+    expect(result.blocked_jobs).toHaveLength(10);
+  });
+
+  it("does not issue a finalize handle once the lease expired during match search", async () => {
+    const root = await createRepository();
+    const config = enabledConfig();
+    const fixture = await seedPendingJob(root, config, {
+      body: "Prefer deterministic ordering in repository services.",
+    });
+    let now = START + 1_000;
+    const coordinator = new DistillJobCoordinator(
+      new CanonicalTransactionStore(root),
+      coordinatorOptions({ now: () => new Date(now) }),
+    );
+    const lease = await coordinator.acquireLease({
+      job_id: fixture.jobId,
+      repo_id: REPO_ID,
+    });
+    await coordinator.markAwaitingFinalize(lease!);
+    await appendExtractReceipt(
+      root,
+      fixture.jobId,
+      [extractCandidate(fixture.commentId)],
+      now + 100,
+    );
+    now += 200;
+    const contexts = new RuntimeFinalizeContextStore({
+      now: () => new Date(now),
+    });
+
+    const result = await service(root, config, {
+      finalizeContexts: contexts,
+      leaseDurationMs: 1_000,
+      mergeCandidateSearch: {
+        search: async ({ candidates }) => {
+          now += 1_000;
+          const possibleMatches = candidates.map(({ candidate_id }) => ({
+            candidate_id,
+            possible_matches: [],
+          }));
+          return {
+            candidates,
+            match_set_digest: computeMatchSetDigest(possibleMatches),
+            possible_matches: possibleMatches,
+          };
+        },
+      },
+      now: () => new Date(now),
+    }).prepare();
+
+    expect(result).toMatchObject({
+      blocked_jobs: [{ reason: "lease_expired_during_prepare" }],
+      jobs: [],
+    });
+    expect(contexts.size).toBe(0);
   });
 
   it("blocks a sensitive possible match before issuing a finalize handle", async () => {
@@ -594,6 +728,7 @@ interface SeedJobOptions {
   readonly body: string;
   readonly diffHunk?: string;
   readonly offset?: number;
+  readonly path?: string | null;
   readonly prNumber?: number;
 }
 
@@ -636,7 +771,7 @@ async function seedPendingJob(
     provider: "human" as const,
     trust: "trusted" as const,
   };
-  const path = "src/index.ts";
+  const path = options.path === undefined ? "src/index.ts" : options.path;
   const contentFingerprint = computeThreadContentFingerprint(threadId, path, [
     normalizedComment,
   ]);
@@ -670,7 +805,7 @@ async function seedPendingJob(
     observation_id: createDomainId("observation", timestamp),
     observation_type: "thread",
     observed_at: observedAt,
-    path,
+    ...(path === null ? {} : { path }),
     pr_number: prNumber,
     repo_id: REPO_ID,
     snapshot_id: snapshotId,

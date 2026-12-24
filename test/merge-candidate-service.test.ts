@@ -12,6 +12,8 @@ import {
   buildMergeClassifierInput,
   collapseExactCandidateRules,
   computeMatchSetDigest,
+  createMergeCandidateSearchPlan,
+  resolveMergeCandidateSearch,
   createDomainId,
   parseRepoKnowledgeConfig,
   scopesMayOverlap,
@@ -180,6 +182,90 @@ describe("MergeCandidateSearchService", () => {
         candidate_id: CANDIDATE_A,
       },
     ]);
+  });
+
+  it("returns the collapsed candidates in ID order", () => {
+    expect(
+      collapseExactCandidateRules([
+        candidate(CANDIDATE_C, "Rule C"),
+        candidate(CANDIDATE_B, "Rule A"),
+        candidate(CANDIDATE_D, "Rule C"),
+        candidate(CANDIDATE_A, "Rule A"),
+      ]).map(({ candidate_id }) => candidate_id),
+    ).toEqual([CANDIDATE_A, CANDIDATE_C]);
+  });
+
+  it("offers only what the search or this thread's own evidence supports", () => {
+    const plan = createMergeCandidateSearchPlan({
+      candidateLimit: 5,
+      candidates: [candidate(CANDIDATE_A, "Rule A")],
+      repoId: REPO_ID,
+      threadId: THREAD_ID,
+    });
+    const knowledge = (id: string, status: string) => ({
+      category: "test",
+      detail: "Detail",
+      etag: "a".repeat(64),
+      id,
+      repoId: REPO_ID,
+      revision: 1,
+      rule: `Rule ${id}`,
+      scope: ["src/**"],
+      severity: "should",
+      status,
+    });
+    const hit = (id: string, score: number) => ({
+      appliedCount: 0,
+      falsePositiveCount: 0,
+      notApplicableCount: 0,
+      evidenceCount: 0,
+      id,
+      latestEvidenceAt: null,
+      scope: ["src/**"],
+      score,
+      severity: "should",
+      textRank: score,
+      violationCount: 0,
+    });
+    const resolveWith = (
+      hits: readonly object[],
+      evidence: readonly object[],
+      items: readonly object[],
+    ) =>
+      resolveMergeCandidateSearch(plan, {
+        searchResults: [{ hits }],
+        snapshot: { domain: { evidence, knowledge: items } },
+      } as never).possible_matches[0]!.possible_matches.map(
+        ({ knowledge_id }) => knowledge_id,
+      );
+    const own = { repo_id: REPO_ID, thread_id: THREAD_ID };
+
+    const found = Array.from(
+      { length: 6 },
+      (_, index) => `kn_01ARZ3NDEKTSV4RRFFQ69G5FB${String(index)}`,
+    );
+    const offered = resolveWith(
+      found.map((id, index) => hit(id, index)),
+      [
+        { ...own, knowledge_id: KNOWLEDGE_C },
+        { ...own, knowledge_id: KNOWLEDGE_D, repo_id: "repo-b" },
+        { ...own, knowledge_id: KNOWLEDGE_E, thread_id: "thread-other" },
+      ],
+      [...found, KNOWLEDGE_C, KNOWLEDGE_D, KNOWLEDGE_E].map((id) =>
+        knowledge(id, "active"),
+      ),
+    );
+    // The limit applies to search hits, not to this thread's knowledge.
+    expect(offered.filter((id) => found.includes(id))).toHaveLength(5);
+    expect(offered.filter((id) => !found.includes(id))).toEqual([KNOWLEDGE_C]);
+    // Stale knowledge can be revived only by the thread it came from.
+    expect(
+      resolveWith(
+        [hit(KNOWLEDGE_A, 1)],
+        [{ ...own, knowledge_id: KNOWLEDGE_B }],
+        [knowledge(KNOWLEDGE_A, "stale"), knowledge(KNOWLEDGE_B, "stale")],
+      ),
+    ).toEqual([KNOWLEDGE_B]);
   });
 
   it("does not discard differing category, detail, or severity attributes", () => {

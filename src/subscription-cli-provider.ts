@@ -501,7 +501,7 @@ export class CliLlmSubscriptionInspector
         cliAvailable: !isMissingExecutable(undefined, error),
       };
     }
-    if (isMissingExecutable(result) || result.code === "ENOENT") {
+    if (isMissingExecutable(result)) {
       return { authenticated: false, cliAvailable: false };
     }
     if (result.failed || (result.exitCode ?? 0) !== 0) {

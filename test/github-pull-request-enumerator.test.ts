@@ -443,6 +443,43 @@ describe("GitHubPullRequestEnumerator", () => {
     expect(result.deferred).toBe(0);
   });
 
+  it("names the page whose cursor cannot be followed", async () => {
+    const broken = page([node(1)], null, { hasNextPageWithoutCursor: true });
+
+    for (const [pages, operation] of [
+      [[broken], "initial pullRequests page"],
+      [[page([node(2)], "next"), broken], "pullRequests page"],
+    ] as const) {
+      await expect(
+        new GitHubPullRequestEnumerator({
+          ghRunner: pagedRunner(pages),
+        }).enumerateUpdatedPullRequests({ repo: REPO_NAME }),
+      ).rejects.toMatchObject({
+        code: "GRAPHQL_PAGINATION_INVALID",
+        operation,
+      });
+    }
+  });
+
+  it("stops following a listing that never ends", async () => {
+    let requests = 0;
+    const runner = new FixtureGhRunner(() => {
+      requests += 1;
+      return { data: page([], `cursor-${String(requests)}`) };
+    });
+
+    await expect(
+      new GitHubPullRequestEnumerator({
+        ghRunner: runner,
+      }).enumerateUpdatedPullRequests({ repo: REPO_NAME }),
+    ).rejects.toMatchObject({
+      code: "GRAPHQL_PAGINATION_INVALID",
+      message: expect.stringContaining("page safety limit"),
+      operation: "pullRequests",
+    });
+    expect(requests).toBe(10_000);
+  });
+
   it("rejects an invalid update settle window", () => {
     for (const updateSettleMs of [-1, 1.5, 24 * 60 * 60 * 1_000 + 1]) {
       expect(

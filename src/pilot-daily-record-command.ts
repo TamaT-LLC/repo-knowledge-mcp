@@ -200,26 +200,19 @@ async function canonicalizeMaybeMissingPath(
   resolved: string,
   depth: number,
 ): Promise<string> {
-  try {
-    return await realpath(resolved);
-  } catch (error) {
-    if (!hasErrorCode(error, "ENOENT")) throw error;
-  }
   if (depth >= MAX_SYMLINK_RESOLUTION_DEPTH) {
     throw new Error(
       `PILOT_LOG_PATH_UNRESOLVABLE: too many levels of symbolic links while canonicalizing ${resolved}`,
     );
   }
-  // The final component does not exist (or is a dangling symlink): the
-  // parent must exist, so canonicalize it, then resolve the component.
+  // The log may not exist yet, but its parent must: canonicalize the parent,
+  // then follow the last component while it is a symlink.
   const candidate = join(await realpath(dirname(resolved)), basename(resolved));
   let linkTarget: string;
   try {
     linkTarget = await readlink(candidate);
   } catch (error) {
-    // ENOENT: a plain missing file — the canonical parent + name is final.
-    // EINVAL: the component exists and is not a symlink (raced into
-    // existence after the realpath above); the joined path is canonical.
+    // Missing (ENOENT) or not a symlink (EINVAL): the joined path is final.
     if (hasErrorCode(error, "ENOENT", "EINVAL")) return candidate;
     throw error;
   }

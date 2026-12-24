@@ -484,16 +484,6 @@ export function operationTime(now: () => Date, job: DistillJob): OperationTime {
   };
 }
 
-export function compareComments(
-  left: CommentObservation,
-  right: CommentObservation,
-): number {
-  return (
-    compareCodeUnits(left.created_at, right.created_at) ||
-    compareCodeUnits(left.comment_id, right.comment_id)
-  );
-}
-
 export function canonicalEventPath(value: string): string {
   const segments = value.split("/");
   if (

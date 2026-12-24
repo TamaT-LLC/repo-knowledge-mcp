@@ -295,30 +295,27 @@ export function collapseExactCandidateRules(
     ),
     ({ candidate }) => candidateCollapseKey(candidate),
   );
-  return [...groups.values()]
-    .map((group) => {
-      const representative = group[0]!;
-      return {
-        candidate: {
-          ...representative.candidate,
-          confidence: Math.max(
-            ...group.map((candidate) => candidate.candidate.confidence),
+  // Grouping keeps the sorted order, so each group leads with its lowest ID.
+  return [...groups.values()].map((group) => {
+    const representative = group[0]!;
+    return {
+      candidate: {
+        ...representative.candidate,
+        confidence: Math.max(
+          ...group.map((candidate) => candidate.candidate.confidence),
+        ),
+        evidence_comment_ids: sortAndDedupeStrings(
+          group.flatMap(
+            (candidate) => candidate.candidate.evidence_comment_ids,
           ),
-          evidence_comment_ids: sortAndDedupeStrings(
-            group.flatMap(
-              (candidate) => candidate.candidate.evidence_comment_ids,
-            ),
-          ),
-          scope: sortAndDedupeStrings(
-            group.flatMap((candidate) => candidate.candidate.scope),
-          ),
-        },
-        candidate_id: representative.candidate_id,
-      } satisfies ExtractCandidate;
-    })
-    .sort((left, right) =>
-      compareCodeUnits(left.candidate_id, right.candidate_id),
-    );
+        ),
+        scope: sortAndDedupeStrings(
+          group.flatMap((candidate) => candidate.candidate.scope),
+        ),
+      },
+      candidate_id: representative.candidate_id,
+    } satisfies ExtractCandidate;
+  });
 }
 
 function candidateCollapseKey(candidate: DistilledCandidate): string {

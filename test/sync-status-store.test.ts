@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -26,6 +26,25 @@ describe("SyncStatusStore", () => {
     await expect(
       new SyncStatusStore(await createRepository()).read(),
     ).resolves.toBeNull();
+  });
+
+  it("does not take an unreadable record for a missing one", async () => {
+    const store = new SyncStatusStore(await createRepository());
+    await mkdir(store.statusPath, { recursive: true });
+
+    await expect(store.read()).rejects.toMatchObject({ code: "EISDIR" });
+  });
+
+  it("recovers from a temporary file left behind by a crashed writer", async () => {
+    const store = new SyncStatusStore(await createRepository());
+    await mkdir(dirname(store.statusPath), { recursive: true });
+    await writeFile(`${store.statusPath}.tmp`, "partial");
+
+    await store.recordRun(run("succeeded", 1));
+
+    await expect(store.read()).resolves.toMatchObject({
+      last_outcome: "succeeded",
+    });
   });
 
   it("persists a versioned record under sync/status.json", async () => {

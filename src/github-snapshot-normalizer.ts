@@ -442,17 +442,14 @@ function observeThread(
 function unknownBotWarnings(
   comments: readonly UnknownBotComment[],
 ): readonly UnknownBotWarning[] {
-  const byActor = Map.groupBy(comments, ({ identity }) =>
-    identity.actor_id === undefined
-      ? `login:${identity.login ?? "<unknown>"}`
-      : `id:${identity.actor_id}`,
-  );
+  // Only an actor GitHub returned is known to be a bot, so it has an ID.
+  const byActor = Map.groupBy(comments, ({ identity }) => identity.actor_id!);
   return [...byActor.entries()]
     .sort(([first], [second]) => compareCodeUnits(first, second))
-    .map(([, actorComments]) => {
+    .map(([actorId, actorComments]) => {
       const { identity } = actorComments[0]!;
       return {
-        actorId: identity.actor_id ?? null,
+        actorId,
         code: "UNKNOWN_BOT_RAW_ONLY",
         commentIds: sortAndDedupeStrings(
           actorComments.map((comment) => comment.commentId),

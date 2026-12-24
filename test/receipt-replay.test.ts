@@ -264,7 +264,30 @@ describe("extract job and lease branches", () => {
 
     await expect(engine.replay(request)).rejects.toMatchObject({
       code: "JOB_ALREADY_FINALIZED",
+      message: expect.stringContaining(
+        "The extract job has already been finalized",
+      ),
     });
+  });
+
+  it("never issues the same finalize token twice", async () => {
+    const request = extractRequest();
+    const engine = new ReceiptReplayEngine({
+      loadJob: () => activeJob(),
+      nextTokenId: () => "constant-token-id",
+      now: () => NOW,
+      receiptStore: storeWithMergeReceipt(request),
+      searchPossibleMatches: () => possibleMatches(KNOWLEDGE_LATEST),
+      tokenSecret: TOKEN_SECRET,
+      validateAuthorization: vi.fn(),
+    });
+
+    await expect(engine.replay(request)).resolves.toMatchObject({
+      kind: "extract_replay",
+    });
+    await expect(engine.replay(request)).rejects.toThrow(
+      "nextTokenId must produce a fresh finalize token",
+    );
   });
 
   it("returns RESUME_REQUIRED without searching when the lease is expired", async () => {
