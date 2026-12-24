@@ -451,6 +451,43 @@ describe("M4-AC-040: recording contradictions across stores", () => {
     });
   });
 
+  it("blocks only the finalize whose other store cannot be read, and offers it again later", async () => {
+    await harness.plan([
+      ...GLOBAL_DRAFTS,
+      ...GLOBAL_DRAFTS.map((item) => ({
+        ...item,
+        text: "Write every changelog entry in plain English sentences.",
+      })),
+    ]);
+    const [first] = (await harness.prepare(GLOBAL)).jobs;
+    harness.clock.now += 1_000;
+    await harness.extract(first as ConversationExtractJob);
+    harness.clock.now += 86_400_000;
+    const events = join(harness.storeRoot("R_app"), "events/broken.jsonl");
+    await writeFile(events, "{half a line", { mode: 0o600 });
+    const prepare = () =>
+      harness.service.prepare({ limit: 2, target: { kind: "global" } });
+    // The other job is leased first; its lease must reach the host.
+    expect(await prepare()).toMatchObject({
+      blocked_jobs: [
+        {
+          job: { job_id: first!.job_id, state: "awaiting_finalize" },
+          reason: "remote_store_unreadable",
+        },
+      ],
+      jobs: [{ phase: "extract" }],
+    });
+    // Not picked again until its lease ends, so it holds up no other job.
+    expect(await prepare()).toMatchObject({ blocked_jobs: [], jobs: [] });
+    await rm(events);
+    harness.clock.now += 86_400_000;
+    expect(await prepare()).toMatchObject({
+      jobs: expect.arrayContaining([
+        expect.objectContaining({ job_id: first!.job_id, phase: "finalize" }),
+      ]),
+    });
+  });
+
   it("keeps the merge schema and the prompts as they were", () => {
     expect(CONVERSATION_MERGE_PROMPT_VERSION).toBe("conversation-merge-v1");
     expect({

@@ -103,6 +103,7 @@ export type ConversationPrepareTargetInput =
 export type ConversationBlockedReason =
   | "lease_expired_during_prepare"
   | "max_characters_exceeded"
+  | "remote_store_unreadable"
   | "sensitive_content_detected"
   | "transmission_denied_by_policy";
 
@@ -448,6 +449,14 @@ export class HostAssistedConversationService {
     const requestSha256 = `sha256:${sha256Jcs(
       JSON.parse(JSON.stringify(bound)) as unknown,
     )}`;
+    // Before anything else is read: a committed submission replays even when
+    // the settings, policies, or key it needed then cannot be read now.
+    const replay = this.#replay(
+      await openStore(store).readSnapshot(),
+      request,
+      requestSha256,
+    );
+    if (replay !== null) return replay.stable as SubmitConversationResult;
     return request.phase === "extract"
       ? this.#submitExtract(store, request, requestSha256)
       : this.#submitFinalize(store, request, requestSha256);
@@ -1091,7 +1100,27 @@ export class HostAssistedConversationService {
             : "transmission_denied_by_policy",
       };
     }
-    const remotes = await this.#readRemotes(candidates, job, jobInput);
+    let remotes: readonly RemoteKnowledgeView[];
+    try {
+      remotes = await this.#readRemotes(candidates, job, jobInput);
+    } catch (error) {
+      if (
+        !(error instanceof HostAssistedConversationError) ||
+        error.code !== "CONVERSATION_REMOTE_STORE_UNREADABLE"
+      ) {
+        throw error;
+      }
+      // Leased but not handed out, and not failed: the store may be readable
+      // later. Until the lease expires, the jobs behind this one come first.
+      const leased = await this.#lease(store, job, null);
+      return {
+        job: metadata(leased?.job ?? job),
+        reason:
+          leased === null
+            ? "lease_expired_during_prepare"
+            : "remote_store_unreadable",
+      };
+    }
     // Existing knowledge is finalize material too: checked with the
     // candidates, and exactly what is checked is returned.
     const matches = resolveConversationPossibleMatches(

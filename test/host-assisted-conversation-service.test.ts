@@ -415,7 +415,12 @@ describe("host-assisted conversation distillation", () => {
   });
 
   it("replays a committed finalize without writing it again", async () => {
-    const context = await setup();
+    let readable = true;
+    const context = await setup({
+      onPolicies: async () => {
+        if (!readable) throw new Error("config.json is broken");
+      },
+    });
     const job = await preparedJob(context);
     const extractRequest = {
       job_id: job.job_id,
@@ -451,7 +456,12 @@ describe("host-assisted conversation distillation", () => {
       submission_id: "finalize-once",
     };
     const first = await context.service.submit(request);
+    // The result is stored: replaying it needs no settings or policies.
+    readable = false;
     await expect(context.service.submit(request)).resolves.toEqual(first);
+    await expect(context.service.submit(extractRequest)).resolves.toEqual(
+      replayedExtract,
+    );
     expect(await readdir(join(await appRoot(), "knowledge"))).toHaveLength(1);
     expect((await domain(await appRoot())).conversationEvidence).toHaveLength(
       2,

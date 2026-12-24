@@ -1594,7 +1594,7 @@ v1 のランキングは、グローバルルールの outcome をリポジト�
   jobs: Array<ConversationExtractJob | ConversationFinalizeJob>,
   blocked_jobs: Array<{
     job: { job_id: string; state: string; updated_at: string },
-    reason: "sensitive_content_detected" | "max_characters_exceeded" | "lease_expired_during_prepare" | "transmission_denied_by_policy",
+    reason: "sensitive_content_detected" | "max_characters_exceeded" | "lease_expired_during_prepare" | "transmission_denied_by_policy" | "remote_store_unreadable",
     sensitive_content_findings?: SensitiveContentFinding[],
   }>,
 }
