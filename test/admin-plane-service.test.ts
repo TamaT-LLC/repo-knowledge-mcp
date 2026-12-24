@@ -452,6 +452,25 @@ describe("AdminPlaneService knowledge mutations", () => {
     expect(await knowledgeBytes(fixture.root, ACTIVE_ID)).toEqual(before);
   });
 
+  it("refuses to review knowledge whose origin is not an object", async () => {
+    const { root, store } = await createFixture();
+    await writeKnowledge(root, {
+      id: PROPOSED_ID,
+      origin: "manual" as never,
+      rule: "Edited by hand",
+      status: "proposed",
+    });
+
+    await expect(
+      service(store, new FakeTerminal({ answers: [] })).getKnowledgeReview(
+        PROPOSED_ID,
+      ),
+    ).rejects.toMatchObject({
+      code: "ADMIN_PROJECTION_INVALID",
+      message: expect.stringContaining("origin must be an object"),
+    });
+  });
+
   it("rejects add --active when possible-match input cannot be normalized", async () => {
     const fixture = await createFixture();
     const terminal = new FakeTerminal({ answers: ["add --active"] });

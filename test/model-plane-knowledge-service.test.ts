@@ -189,6 +189,34 @@ describe("ModelPlaneKnowledgeService", () => {
     },
   );
 
+  it("never reuses the ID of existing knowledge", async () => {
+    const { service, store } = await createFixture();
+    await addKnowledge(service);
+
+    await expect(addKnowledge(service)).rejects.toMatchObject({
+      code: "MODEL_PLANE_PROJECTION_INVALID",
+      message: expect.stringContaining(
+        `generated knowledge ID ${KNOWLEDGE_ID} already exists`,
+      ),
+    });
+    expect((await store.readSnapshot()).knowledge).toHaveLength(1);
+  });
+
+  it("adds nothing that relates to knowledge the repository lacks", async () => {
+    const { service, store } = await createFixture();
+    const missing = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAW";
+
+    await expect(
+      addKnowledge(service, { related_ids: [missing] }),
+    ).rejects.toMatchObject({
+      code: "KNOWLEDGE_NOT_FOUND",
+      message: expect.stringContaining(
+        `related knowledge ${missing} is not available in this repository`,
+      ),
+    });
+    expect((await store.readSnapshot()).knowledge).toEqual([]);
+  });
+
   it("never reuses the ID of an existing proposal", async () => {
     const fixture = await createFixture();
     const added = await addKnowledge(fixture.service);
@@ -397,13 +425,17 @@ async function createFixture(): Promise<Fixture> {
   };
 }
 
-function addKnowledge(service: ModelPlaneKnowledgeService) {
+function addKnowledge(
+  service: ModelPlaneKnowledgeService,
+  overrides: { readonly related_ids?: string[] } = {},
+) {
   return service.addKnowledge({
     category: "architecture",
     detail: "Use a single server factory for every protocol era.",
     rule: "Build MCP servers from one factory",
     scope: ["src/**"],
     severity: "must",
+    ...overrides,
   });
 }
 
