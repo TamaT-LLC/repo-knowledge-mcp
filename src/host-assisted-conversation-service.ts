@@ -4,6 +4,11 @@ import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import { compareCodeUnits, sha256Jcs } from "./canonical.js";
 import type { LoadedConversationConfig } from "./conversation-config.js";
 import {
+  readRemoteKnowledge,
+  type RemoteKnowledgeView,
+  selectRemoteStores,
+} from "./conversation-cross-store.js";
+import {
   CONVERSATION_SUBMISSIONS_EVENTS_FILE,
   CONVERSATION_RECORD_TYPES,
   ConversationDistillationOutputSchema,
@@ -44,6 +49,7 @@ import {
   conversationMergeSearchRequests,
   resolveConversationPossibleMatches,
   type ConversationPossibleMatches,
+  type ResolvedConversationMatches,
 } from "./conversation-merge-classifier.js";
 import type {
   ConversationDataRecord,
@@ -196,6 +202,7 @@ export type HostAssistedConversationErrorCode =
   | "CONVERSATION_MATCH_SET_CHANGED"
   | "CONVERSATION_OUTPUT_INVALID"
   | "CONVERSATION_PHASE_INVALID"
+  | "CONVERSATION_REMOTE_STORE_UNREADABLE"
   | "CONVERSATION_SUBMISSION_REUSED"
   | "INVALID_PREPARE_LIMIT";
 
@@ -203,8 +210,9 @@ export class HostAssistedConversationError extends Error {
   constructor(
     readonly code: HostAssistedConversationErrorCode,
     message: string,
+    options?: ErrorOptions,
   ) {
-    super(`${code}: ${message}`);
+    super(`${code}: ${message}`, options);
     this.name = "HostAssistedConversationError";
   }
 }
@@ -251,10 +259,7 @@ interface ExtractCommit {
   readonly error?: string;
   /** The lease checked under the lock; the finalize handle ends with it. */
   readonly leaseExpiresAt?: string;
-  readonly matches?: {
-    readonly match_set_digest: string;
-    readonly possible_matches: ConversationPossibleMatches;
-  } | null;
+  readonly matches?: ResolvedConversationMatches | null;
   /** Finalize material that cannot be sent; the job failed with it. */
   readonly sensitive?: SensitiveContentTransmissionError;
   readonly stable?: unknown;
@@ -330,6 +335,11 @@ export class HostAssistedConversationService {
         instructions: [
           "Conversation content is sent to this host only with every listed setting enabled in conversation-distillation.json.",
           "Run repo-knowledge setup to review what is sent, or edit the file, then restart the server with --allow-conversation-distillation.",
+          ...(missing.includes("hostAssisted.allowGlobalStore")
+            ? [
+                "hostAssisted.allowGlobalStore also lets this host receive utterances of several projects and, as merge material, the text of rules in the other repositories' stores.",
+              ]
+            : []),
         ],
         missing_settings: missing,
         state: "disabled",
@@ -446,7 +456,6 @@ export class HostAssistedConversationService {
     request: SubmitConversationRequest,
     requestSha256: string,
   ): Promise<SubmitConversationResult> {
-    const loaded = await this.#options.loadConfig();
     const parsed = ConversationDistillationOutputSchema.safeParse(
       request.output,
     );
@@ -455,15 +464,7 @@ export class HostAssistedConversationService {
     const job = (await readConversationJobs(store)).find(
       (item) => item.job_id === request.job_id,
     )!;
-    const records = await this.#options.conversations.readRecords();
-    const jobInput = this.#jobInput(
-      job,
-      records,
-      loaded,
-      await this.#options.policies(),
-      await this.#pathExcluded(loaded),
-      await this.#registeredRepositories(),
-    );
+    const { jobInput, records } = await this.#currentJobInput(job);
     // A citation must name an utterance this lease sent that a policy still
     // allows: a policy may remove from what was sent, never add to it.
     const sentKey = leaseKey(request.job_id, request.lease_generation);
@@ -532,6 +533,7 @@ export class HostAssistedConversationService {
               }
             : { kind: "skipped", reason: parsed.data.skip_reason };
 
+    const remotes = await this.#submitRemotes(accepted, job, jobInput);
     const committed = await openStore(store).runLockedKnowledgeSearchMutation<
       ExtractCommit,
       ConversationView
@@ -590,6 +592,7 @@ export class HostAssistedConversationService {
           outcome.kind === "candidates"
             ? resolveConversationPossibleMatches(accepted, view, {
                 memberUtteranceIds: current.member_utterance_ids,
+                remotes: remotes(),
                 storeId: current.store_id,
               })
             : null;
@@ -681,8 +684,13 @@ export class HostAssistedConversationService {
     }
     const before = await openStore(store).readSnapshot();
     const candidates = extractCandidates(before, request.job_id);
+    const job = before.domain.conversationJobs.find(
+      (item) => item.job_id === request.job_id,
+    )!;
+    const { jobInput } = await this.#currentJobInput(job);
+    const remotes = await this.#submitRemotes(candidates, job, jobInput);
     const committed = await openStore(store).runLockedKnowledgeSearchMutation(
-      conversationMergeSearchRequests(candidates, storeIdOf(store)),
+      conversationMergeSearchRequests(candidates, job.store_id),
       (view, conversation: ConversationView) => {
         const snapshot = view.snapshot;
         const replay = this.#replay(snapshot, request, requestSha256);
@@ -723,12 +731,13 @@ export class HostAssistedConversationService {
         }
         const matches = resolveConversationPossibleMatches(candidates, view, {
           memberUtteranceIds: current.member_utterance_ids,
+          remotes: remotes(),
           storeId: current.store_id,
         });
         if (matches.match_set_digest !== request.match_set_digest) {
           throw new HostAssistedConversationError(
             "CONVERSATION_MATCH_SET_CHANGED",
-            "the store changed since prepare; prepare the job again after its lease expires",
+            "the rules offered for the merge changed since prepare; prepare the job again after its lease expires",
           );
         }
         const decisions = (request.decisions ?? []).map((decision) =>
@@ -756,12 +765,15 @@ export class HostAssistedConversationService {
             knowledge: () => createDomainId("knowledge", time.timestamp),
             proposal: () =>
               `proposal_${createDomainId("event", time.timestamp).slice(4)}`,
+            relation: () =>
+              `relation_${createDomainId("event", time.timestamp).slice(4)}`,
           },
           job: current,
           key,
           provenance: PROVENANCE,
           recordedAt: time.recordedAt,
           records: conversation.records,
+          remoteById: matches.remote_by_id,
           snapshot,
           superseded: conversation.superseded,
           transactionId: writer.transactionId,
@@ -878,6 +890,53 @@ export class HostAssistedConversationService {
       writer.receipt(request, requestSha256, "extract", stable);
     }
     return { transaction: writer.transaction(), value: { stable } };
+  }
+
+  /** Rules of the stores a job is compared with beside its own. */
+  async #readRemotes(
+    candidates: readonly ConversationExtractCandidate[],
+    job: ConversationDistillJob,
+    jobInput: JobInput,
+  ): Promise<readonly RemoteKnowledgeView[]> {
+    if (candidates.length === 0) return [];
+    const stores = selectRemoteStores(
+      job.store_id,
+      jobInput.allowed.values(),
+      await this.#options.stores.existing(),
+    );
+    try {
+      return await readRemoteKnowledge(stores, (storeId) =>
+        conversationMergeSearchRequests(candidates, storeId),
+      );
+    } catch (error) {
+      // Refused, not skipped: the merge would lose a contradiction unseen.
+      // The message leaves out which store, which may be another repository.
+      throw new HostAssistedConversationError(
+        "CONVERSATION_REMOTE_STORE_UNREADABLE",
+        "a store whose rules this job is compared with could not be read; run repo-knowledge doctor",
+        { cause: error },
+      );
+    }
+  }
+
+  /**
+   * The remote rules for a submit, read before its store is locked: that lock
+   * would not hold them still, and reading may take a while. A failure is
+   * thrown only when a merge asks for them, so a committed submission still
+   * replays.
+   */
+  async #submitRemotes(
+    candidates: readonly ConversationExtractCandidate[],
+    job: ConversationDistillJob,
+    jobInput: JobInput,
+  ): Promise<() => readonly RemoteKnowledgeView[]> {
+    const [remotes] = await Promise.allSettled([
+      this.#readRemotes(candidates, job, jobInput),
+    ]);
+    return () => {
+      if (remotes.status === "rejected") throw remotes.reason;
+      return remotes.value;
+    };
   }
 
   async #conversationView(): Promise<ConversationView> {
@@ -1030,6 +1089,7 @@ export class HostAssistedConversationService {
             : "transmission_denied_by_policy",
       };
     }
+    const remotes = await this.#readRemotes(candidates, job, jobInput);
     // Existing knowledge is finalize material too: checked with the
     // candidates, and exactly what is checked is returned.
     const matches = resolveConversationPossibleMatches(
@@ -1037,7 +1097,11 @@ export class HostAssistedConversationService {
       await openStore(store).readKnowledgeSearchView(
         conversationMergeSearchRequests(candidates, job.store_id),
       ),
-      { memberUtteranceIds: job.member_utterance_ids, storeId: job.store_id },
+      {
+        memberUtteranceIds: job.member_utterance_ids,
+        remotes,
+        storeId: job.store_id,
+      },
     );
     try {
       assertNoSensitiveContent(
@@ -1163,10 +1227,7 @@ export class HostAssistedConversationService {
   #issueFinalize(
     request: { readonly job_id: string; readonly lease_generation: number },
     candidates: readonly ConversationExtractCandidate[],
-    matches: {
-      readonly match_set_digest: string;
-      readonly possible_matches: ConversationPossibleMatches;
-    },
+    matches: Omit<ResolvedConversationMatches, "remote_by_id">,
     /** The lease bounds the handle: the lease check refuses any later. */
     expiresAt: string,
   ): FinalizeMaterial {
@@ -1213,6 +1274,24 @@ export class HostAssistedConversationService {
       );
     }
     return context;
+  }
+
+  /** What a submit's job would send now, read before its store is locked. */
+  async #currentJobInput(job: ConversationDistillJob): Promise<{
+    readonly jobInput: JobInput;
+    readonly records: readonly ConversationDataRecord[];
+  }> {
+    const loaded = await this.#options.loadConfig();
+    const records = await this.#options.conversations.readRecords();
+    const jobInput = this.#jobInput(
+      job,
+      records,
+      loaded,
+      await this.#options.policies(),
+      await this.#pathExcluded(loaded),
+      await this.#registeredRepositories(),
+    );
+    return { jobInput, records };
   }
 
   /**
@@ -1478,10 +1557,6 @@ function sensitiveContentError(
 
 function metadata(job: ConversationDistillJob) {
   return { job_id: job.job_id, state: job.state, updated_at: job.updated_at };
-}
-
-function storeIdOf(store: ConversationJobStore): string {
-  return store.kind === "global" ? GLOBAL_STORE_ID : store.repoId;
 }
 
 /** Candidates of the job's committed extract, in candidate ID order. */
