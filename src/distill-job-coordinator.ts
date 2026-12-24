@@ -208,33 +208,10 @@ export class DistillJobCoordinator {
   async acquireLease(
     request: AcquireDistillJobLeaseRequest,
   ): Promise<DistillJobLease | null> {
-    const repoId = RepositoryIdSchema.parse(request.repo_id);
-    const requestedJobId =
-      request.job_id === undefined
-        ? undefined
-        : JobIdSchema.parse(request.job_id);
-    if (
-      request.resume_awaiting_finalize === true &&
-      requestedJobId === undefined
-    ) {
-      throw coordinatorError(
-        "INVALID_ARGUMENT",
-        "resume_awaiting_finalize requires an explicit job_id",
-      );
-    }
-    if (
-      request.extraction_only === true &&
-      request.resume_awaiting_finalize === true
-    ) {
-      throw coordinatorError(
-        "INVALID_ARGUMENT",
-        "extraction_only cannot be combined with resume_awaiting_finalize",
-      );
-    }
-    const duration =
-      request.lease_duration_ms === undefined
-        ? this.leaseDurationMs
-        : positiveDuration(request.lease_duration_ms, "lease_duration_ms");
+    const { duration, repoId, requestedJobId } = parseLeaseRequest(
+      request,
+      this.leaseDurationMs,
+    );
 
     return this.store.runLockedMutation((snapshot) => {
       const operation = this.operationTime();
@@ -677,4 +654,42 @@ function endedLeaseEvent(
       ? DISTILLATION_JOB_LEASE_REVOKED
       : DISTILLATION_JOB_LEASE_EXPIRED,
   };
+}
+
+function parseLeaseRequest(
+  request: AcquireDistillJobLeaseRequest,
+  defaultDuration: number,
+): {
+  readonly duration: number;
+  readonly repoId: string;
+  readonly requestedJobId: string | undefined;
+} {
+  const repoId = RepositoryIdSchema.parse(request.repo_id);
+  const requestedJobId =
+    request.job_id === undefined
+      ? undefined
+      : JobIdSchema.parse(request.job_id);
+  if (
+    request.resume_awaiting_finalize === true &&
+    requestedJobId === undefined
+  ) {
+    throw coordinatorError(
+      "INVALID_ARGUMENT",
+      "resume_awaiting_finalize requires an explicit job_id",
+    );
+  }
+  if (
+    request.extraction_only === true &&
+    request.resume_awaiting_finalize === true
+  ) {
+    throw coordinatorError(
+      "INVALID_ARGUMENT",
+      "extraction_only cannot be combined with resume_awaiting_finalize",
+    );
+  }
+  const duration =
+    request.lease_duration_ms === undefined
+      ? defaultDuration
+      : positiveDuration(request.lease_duration_ms, "lease_duration_ms");
+  return { duration, repoId, requestedJobId };
 }

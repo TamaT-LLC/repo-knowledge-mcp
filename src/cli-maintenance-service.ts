@@ -24,6 +24,7 @@ import {
   type DistillJob,
   type KnowledgeEvidence,
   type RepoKnowledgeConfig,
+  type ReviewerIdentity,
   type ThreadObservation,
 } from "./domain-schemas.js";
 import {
@@ -599,10 +600,55 @@ function currentThreadSource(
   promptDigest: string,
   trustPolicyDigest: string,
 ): CurrentThreadSource | null {
+  const working = reclassifiedComments(snapshot, thread, config);
+  const included = working.filter((item) => !item.excluded);
+  if (included.length === 0) return null;
+  const normalizedComments = included.map((item) => item.normalized);
+  if (
+    computeThreadContentFingerprint(
+      thread.thread_id,
+      thread.path ?? null,
+      normalizedComments,
+    ) !== thread.content_fingerprint
+  ) {
+    throw new CliMaintenanceError(
+      "CLI_REDISTILL_SOURCE_INVALID",
+      `thread ${thread.thread_id} content fingerprint is inconsistent`,
+    );
+  }
+  const distillationInputDigest = computeDistillationInputDigest({
+    normalizedActors: included.map(({ actor }) => distillationActor(actor)),
+    normalizedComments,
+    path: thread.path ?? null,
+    repositoryContext,
+    threadId: thread.thread_id,
+  });
+  return {
+    distillationKey: computeThreadDistillationKey({
+      distillationInputDigest,
+      outputSchemaDigest,
+      promptDigest,
+      trustPolicyDigest,
+    }),
+    identityChanges: working
+      .filter(
+        ({ actor, comment }) =>
+          canonicalizeJson(actor) !== canonicalizeJson(comment.actor),
+      )
+      .map(({ actor, comment }) => ({ actor, comment })),
+  };
+}
+
+/** The thread's comments, with each author judged by today's trust config. */
+function reclassifiedComments(
+  snapshot: CanonicalProjectionSnapshot,
+  thread: ThreadObservation,
+  config: RepoKnowledgeConfig,
+) {
   const commentsById = new Map(
     snapshot.domain.comments.map((comment) => [comment.comment_id, comment]),
   );
-  const working = normalizeComments(
+  return normalizeComments(
     thread.comment_ids.map((commentId) => {
       const comment = commentsById.get(commentId);
       if (
@@ -635,52 +681,65 @@ function currentThreadSource(
       };
     }),
   );
-  const included = working.filter((item) => !item.excluded);
-  if (included.length === 0) return null;
-  const normalizedComments = included.map((item) => item.normalized);
-  if (
-    computeThreadContentFingerprint(
-      thread.thread_id,
-      thread.path ?? null,
-      normalizedComments,
-    ) !== thread.content_fingerprint
-  ) {
-    throw new CliMaintenanceError(
-      "CLI_REDISTILL_SOURCE_INVALID",
-      `thread ${thread.thread_id} content fingerprint is inconsistent`,
-    );
-  }
-  const normalizedActors: NormalizedDistillationActor[] = included.map(
-    ({ actor }) => ({
-      actor_id: actor.actor_id ?? null,
-      actor_kind: actor.actor_kind,
-      authorAssociation: actor.author_association ?? null,
-      login: actor.login,
-      provider: actor.provider,
-      trust: actor.trust,
-    }),
-  );
-  const distillationInputDigest = computeDistillationInputDigest({
-    normalizedActors,
-    normalizedComments,
-    path: thread.path ?? null,
-    repositoryContext,
-    threadId: thread.thread_id,
-  });
+}
+
+function distillationActor(
+  actor: ReviewerIdentity,
+): NormalizedDistillationActor {
   return {
-    distillationKey: computeThreadDistillationKey({
-      distillationInputDigest,
-      outputSchemaDigest,
-      promptDigest,
-      trustPolicyDigest,
-    }),
-    identityChanges: working
-      .filter(
-        ({ actor, comment }) =>
-          canonicalizeJson(actor) !== canonicalizeJson(comment.actor),
-      )
-      .map(({ actor, comment }) => ({ actor, comment })),
+    actor_id: actor.actor_id ?? null,
+    actor_kind: actor.actor_kind,
+    authorAssociation: actor.author_association ?? null,
+    login: actor.login,
+    provider: actor.provider,
+    trust: actor.trust,
   };
+}
+
+function selectedThreadIds(
+  snapshot: CanonicalProjectionSnapshot,
+  repoId: string,
+  request: CliRedistillRequest,
+  currentIds: ReadonlySet<string>,
+): ReadonlySet<string> {
+  switch (request.selector) {
+    case "all":
+    case "outdated":
+      return currentIds;
+    case "author":
+      return new Set(
+        snapshot.domain.comments
+          .filter((comment) => comment.actor.login === request.author)
+          .map((comment) => comment.thread_id),
+      );
+    case "failed":
+      return new Set(
+        snapshot.domain.distillJobs
+          .filter((job) => job.repo_id === repoId && job.state === "failed")
+          .map((job) => job.thread_id),
+      );
+    case "prompt-version": {
+      const knowledgeIds = new Set(
+        snapshot.knowledge
+          .filter(
+            (document) =>
+              document.frontmatter.repo_id === repoId &&
+              asRecord(document.frontmatter.origin)?.prompt_version ===
+                request.prompt_version,
+          )
+          .map((document) => String(document.frontmatter.id)),
+      );
+      return new Set(
+        snapshot.domain.evidence
+          .filter(
+            (evidence) =>
+              evidence.repo_id === repoId &&
+              knowledgeIds.has(evidence.knowledge_id),
+          )
+          .map((evidence) => evidence.thread_id),
+      );
+    }
+  }
 }
 
 function selectRedistillThreads(
@@ -694,49 +753,7 @@ function selectRedistillThreads(
       ...item.review_summary_ids,
     ]),
   );
-  let selectedIds: Set<string>;
-  switch (request.selector) {
-    case "all":
-    case "outdated":
-      selectedIds = currentIds;
-      break;
-    case "author":
-      selectedIds = new Set(
-        snapshot.domain.comments
-          .filter((comment) => comment.actor.login === request.author)
-          .map((comment) => comment.thread_id),
-      );
-      break;
-    case "failed":
-      selectedIds = new Set(
-        snapshot.domain.distillJobs
-          .filter((job) => job.repo_id === repoId && job.state === "failed")
-          .map((job) => job.thread_id),
-      );
-      break;
-    case "prompt-version": {
-      const knowledgeIds = new Set(
-        snapshot.knowledge
-          .filter(
-            (document) =>
-              document.frontmatter.repo_id === repoId &&
-              asRecord(document.frontmatter.origin)?.prompt_version ===
-                request.prompt_version,
-          )
-          .map((document) => String(document.frontmatter.id)),
-      );
-      selectedIds = new Set(
-        snapshot.domain.evidence
-          .filter(
-            (evidence) =>
-              evidence.repo_id === repoId &&
-              knowledgeIds.has(evidence.knowledge_id),
-          )
-          .map((evidence) => evidence.thread_id),
-      );
-      break;
-    }
-  }
+  const selectedIds = selectedThreadIds(snapshot, repoId, request, currentIds);
   return snapshot.domain.threads
     .filter(
       (thread) =>

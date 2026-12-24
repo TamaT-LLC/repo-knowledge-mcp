@@ -35,7 +35,10 @@ import {
   type KnowledgeSearchRequest,
   type KnowledgeSearchResult as ProjectionSearchResult,
 } from "./knowledge-search.js";
-import type { KnowledgeFrontmatter } from "./knowledge-document.js";
+import type {
+  KnowledgeDocument,
+  KnowledgeFrontmatter,
+} from "./knowledge-document.js";
 import type { SyncCheckpoint } from "./sync-checkpoint-store.js";
 import { scopeGlobOptions } from "./scope-glob.js";
 import type {
@@ -416,87 +419,30 @@ export class KnowledgeReadService {
   ): Promise<GetKnowledgeResult> {
     const id = KnowledgeIdSchema.parse(request.id);
     const evidenceLimit = validateEvidenceLimit(request.evidenceLimit);
-    const localSnapshot = (await this.repository.readKnowledgeView()).snapshot;
-    const useGlobal =
-      this.globalStore &&
-      !localSnapshot.domain.knowledge.some(
-        (k) => k.id === id && k.repoId === this.repoId,
-      ) &&
-      // A broken global store must not replace the repository's NOT_FOUND.
-      (await this.globalStore.exists().catch(() => false));
-    const { repoId, snapshot } = useGlobal
-      ? {
-          repoId: GLOBAL_STORE_ID,
-          snapshot: await this.globalStore.store.readSnapshot(),
-        }
-      : { repoId: this.repoId, snapshot: localSnapshot };
+    const { repoId, snapshot } = await this.storeHolding(id);
     const cursor =
       request.cursor === undefined
         ? undefined
         : decodeEvidenceCursor(request.cursor, id, repoId);
-    const knowledge = snapshot.domain.knowledge.find(
-      (item) =>
-        item.id === id && item.repoId === repoId && item.status === "active",
+    const { document, knowledge } = activeKnowledge(
+      snapshot,
+      repoId,
+      id,
+      this.repo,
     );
-    if (knowledge === undefined) {
-      throw new KnowledgeReadError(
-        "KNOWLEDGE_NOT_FOUND",
-        `active knowledge ${id} was not found in ${this.repo}`,
-      );
-    }
-    const document = snapshot.knowledge.find(
-      (item) => item.path === knowledge.path,
-    );
-    if (document === undefined || document.frontmatter.id !== knowledge.id) {
-      throw new KnowledgeReadError(
-        "KNOWLEDGE_PROJECTION_INVALID",
-        `projection ${knowledge.id} has no matching canonical Markdown`,
-      );
-    }
-
     if (isConversationKnowledge(document.frontmatter)) {
-      const { id, repo_id, revision, schema_version } = document.frontmatter;
-      return {
-        repo: this.repo,
-        evidence: [],
-        next_cursor: null,
-        conversation_summary: conversationSummary(
-          snapshot,
-          document.frontmatter,
-        ),
-        knowledge: {
-          id,
-          revision,
-          frontmatter: {
-            id,
-            repo_id,
-            revision,
-            schema_version,
-            rule: knowledge.rule,
-          },
-          detail: knowledge.rule,
-          code_example: null,
-          applied_count: knowledge.appliedCount,
-          evidence_count: knowledge.evidenceCount,
-          etag: knowledge.etag,
-          sources: [],
-          violation_count: knowledge.violationCount,
-        },
-      };
+      return conversationKnowledgeResult(
+        this.repo,
+        snapshot,
+        document.frontmatter,
+        knowledge,
+      );
     }
-    const allEvidence = snapshot.domain.evidence
-      .filter((item) => item.knowledge_id === id && item.repo_id === repoId)
-      .sort(compareEvidenceDescending);
-    const afterCursor =
-      cursor === undefined
-        ? allEvidence
-        : allEvidence.filter((item) => isAfterEvidenceCursor(item, cursor));
-    const page = afterCursor.slice(0, evidenceLimit);
-    const nextCursor =
-      afterCursor.length > evidenceLimit
-        ? encodeEvidenceCursor(page.at(-1)!, id, repoId)
-        : null;
-
+    const { nextCursor, page } = evidencePage(
+      snapshot,
+      { cursor, id, repoId },
+      evidenceLimit,
+    );
     return {
       evidence: page,
       knowledge: {
@@ -515,6 +461,122 @@ export class KnowledgeReadService {
       repo: this.repo,
     };
   }
+
+  /** The repository's store, or the global one when only it has the ID. */
+  private async storeHolding(id: string): Promise<{
+    readonly repoId: string;
+    readonly snapshot: CanonicalProjectionSnapshot;
+  }> {
+    const local = (await this.repository.readKnowledgeView()).snapshot;
+    if (
+      this.globalStore &&
+      !local.domain.knowledge.some(
+        (k) => k.id === id && k.repoId === this.repoId,
+      ) &&
+      // A broken global store must not replace the repository's NOT_FOUND.
+      (await this.globalStore.exists().catch(() => false))
+    ) {
+      return {
+        repoId: GLOBAL_STORE_ID,
+        snapshot: await this.globalStore.store.readSnapshot(),
+      };
+    }
+    return { repoId: this.repoId, snapshot: local };
+  }
+}
+
+function activeKnowledge(
+  snapshot: CanonicalProjectionSnapshot,
+  repoId: string,
+  id: string,
+  repo: string,
+): {
+  readonly document: KnowledgeDocument;
+  readonly knowledge: ProjectedKnowledge;
+} {
+  const knowledge = snapshot.domain.knowledge.find(
+    (item) =>
+      item.id === id && item.repoId === repoId && item.status === "active",
+  );
+  if (knowledge === undefined) {
+    throw new KnowledgeReadError(
+      "KNOWLEDGE_NOT_FOUND",
+      `active knowledge ${id} was not found in ${repo}`,
+    );
+  }
+  const document = snapshot.knowledge.find(
+    (item) => item.path === knowledge.path,
+  );
+  if (document === undefined || document.frontmatter.id !== knowledge.id) {
+    throw new KnowledgeReadError(
+      "KNOWLEDGE_PROJECTION_INVALID",
+      `projection ${knowledge.id} has no matching canonical Markdown`,
+    );
+  }
+  return { document, knowledge };
+}
+
+/** Conversation knowledge shows its rule only, never the source text. */
+function conversationKnowledgeResult(
+  repo: string,
+  snapshot: CanonicalProjectionSnapshot,
+  frontmatter: KnowledgeFrontmatter,
+  knowledge: ProjectedKnowledge,
+): GetKnowledgeResult {
+  const { id, repo_id, revision, schema_version } = frontmatter;
+  return {
+    repo,
+    evidence: [],
+    next_cursor: null,
+    conversation_summary: conversationSummary(snapshot, frontmatter),
+    knowledge: {
+      id,
+      revision,
+      frontmatter: {
+        id,
+        repo_id,
+        revision,
+        schema_version,
+        rule: knowledge.rule,
+      },
+      detail: knowledge.rule,
+      code_example: null,
+      applied_count: knowledge.appliedCount,
+      evidence_count: knowledge.evidenceCount,
+      etag: knowledge.etag,
+      sources: [],
+      violation_count: knowledge.violationCount,
+    },
+  };
+}
+
+function evidencePage(
+  snapshot: CanonicalProjectionSnapshot,
+  request: {
+    readonly cursor: ReturnType<typeof decodeEvidenceCursor> | undefined;
+    readonly id: string;
+    readonly repoId: string;
+  },
+  limit: number,
+): {
+  readonly nextCursor: string | null;
+  readonly page: readonly KnowledgeEvidence[];
+} {
+  const { cursor, id, repoId } = request;
+  const remaining = snapshot.domain.evidence
+    .filter((item) => item.knowledge_id === id && item.repo_id === repoId)
+    .filter(
+      (item) => cursor === undefined || isAfterEvidenceCursor(item, cursor),
+    )
+    .sort(compareEvidenceDescending);
+  const page = remaining.slice(0, limit);
+  return {
+    nextCursor:
+      remaining.length > limit
+        ? encodeEvidenceCursor(page.at(-1)!, id, repoId)
+        : null,
+    page,
+  };
 }
 
 interface GlobalMatch extends RuleMatchAccumulator {

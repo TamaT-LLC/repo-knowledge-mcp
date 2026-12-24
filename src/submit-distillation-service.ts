@@ -13,9 +13,12 @@ import {
   NonEmptyStringSchema,
   RepositoryIdSchema,
   Sha256DigestSchema,
+  type DistillJob,
+  type ExtractCandidate,
   type FinalizeStableResponse,
   type SkipReason,
   type SubmissionReceipt,
+  type ThreadObservation,
 } from "./domain-schemas.js";
 import {
   DISTILLATION_JOB_AWAITING_FINALIZE,
@@ -44,6 +47,7 @@ import { createDomainId } from "./ids.js";
 import {
   createMergeCandidateSearchPlan,
   resolveMergeCandidateSearch,
+  type MergeCandidateSearchPlan,
 } from "./merge-candidate-service.js";
 import {
   currentPullRequestSnapshotId,
@@ -585,7 +589,7 @@ export class SubmitDistillationService {
     snapshot: CanonicalProjectionSnapshot,
     attempt: FinalizeAttempt,
   ): AuthorizedFinalizeJob {
-    const { distillationContext, parsed, request, runtimeContext } = attempt;
+    const { parsed, request, runtimeContext } = attempt;
     const job = snapshot.domain.distillJobs.find(
       (candidate) => candidate.job_id === parsed.jobId,
     );
@@ -621,14 +625,23 @@ export class SubmitDistillationService {
         "the finalize token expired before canonical commit",
       );
     }
-    const currentThread = snapshot.domain.threads.find(
+    return { job, source: this.unchangedSource(snapshot, job, attempt) };
+  }
+
+  /** Rebuilds the review source and rejects it if the token saw another one. */
+  private unchangedSource(
+    snapshot: CanonicalProjectionSnapshot,
+    job: DistillJob,
+    { distillationContext, runtimeContext }: FinalizeAttempt,
+  ): AuthorizedFinalizeJob["source"] {
+    const thread = snapshot.domain.threads.find(
       (candidate) =>
         candidate.repo_id === this.repoId &&
         candidate.thread_id === job.thread_id,
     );
     if (
-      currentThread === undefined ||
-      currentThread.content_fingerprint !== runtimeContext.content_fingerprint
+      thread === undefined ||
+      thread.content_fingerprint !== runtimeContext.content_fingerprint
     ) {
       throw submitError(
         "DISTILLATION_SOURCE_CHANGED",
@@ -654,7 +667,7 @@ export class SubmitDistillationService {
         "the prompt, schema, trust policy, or repository context changed",
       );
     }
-    return { job, source };
+    return source;
   }
 
   /** Swaps the spent token for one bound to the matches the caller must see. */
@@ -748,52 +761,16 @@ export class SubmitDistillationService {
     try {
       return await this.repository.runLockedKnowledgeSearchMutation(
         plan.searchable.map((entry) => entry.request),
-        (view) => {
-          const context = this.currentContext(
-            view.snapshot,
-            request,
-            "awaiting_finalize",
-          );
-          if (context.job.job_id !== receipt.job_id) {
-            throw submitError(
-              "JOB_CONTEXT_MISMATCH",
-              "extract receipt is bound to a different job",
-            );
-          }
-          validateCandidateEvidenceComments(
+        (view) => ({
+          transaction: null,
+          value: this.reissueExtractHandle(
+            receipt,
             candidates,
-            context.thread,
-            context.comments,
-          );
-          const matches = resolveMergeCandidateSearch(
-            { ...plan, threadId: context.thread.thread_id },
+            request,
+            plan,
             view,
-          );
-          const candidateSetSha256 = computeCandidateSetSha256(candidates);
-          const issued = this.finalizeContexts.issue({
-            candidate_set_sha256: candidateSetSha256,
-            content_fingerprint: context.thread.content_fingerprint,
-            distillation_key: context.job.distillation_key,
-            expires_at: context.job.lease_expires_at!,
-            job_id: context.job.job_id,
-            lease_generation: context.job.lease_generation,
-            match_set_digest: matches.match_set_digest,
-            possible_matches: matches.possible_matches,
-            request_sha256: receipt.request_sha256,
-            source_snapshot_id: context.sourceSnapshotId,
-          });
-          return {
-            transaction: null,
-            value: {
-              candidate_set_sha256: candidateSetSha256,
-              candidates,
-              finalize_handle: issued.handle,
-              match_set_digest: matches.match_set_digest,
-              possible_matches: matches.possible_matches,
-              state: "merge_decision_required" as const,
-            },
-          };
-        },
+          ),
+        }),
       );
     } catch (error) {
       if (
@@ -812,6 +789,57 @@ export class SubmitDistillationService {
     }
   }
 
+  /** Binds a fresh finalize handle to the matches found under the lock. */
+  private reissueExtractHandle(
+    receipt: ExtractReceipt,
+    candidates: readonly ExtractCandidate[],
+    request: SubmitExtractRequest,
+    plan: MergeCandidateSearchPlan,
+    view: CanonicalKnowledgeSearchView,
+  ): SubmitExtractMergeResponse {
+    const context = this.currentContext(
+      view.snapshot,
+      request,
+      "awaiting_finalize",
+    );
+    if (context.job.job_id !== receipt.job_id) {
+      throw submitError(
+        "JOB_CONTEXT_MISMATCH",
+        "extract receipt is bound to a different job",
+      );
+    }
+    validateCandidateEvidenceComments(
+      candidates,
+      context.thread,
+      context.comments,
+    );
+    const matches = resolveMergeCandidateSearch(
+      { ...plan, threadId: context.thread.thread_id },
+      view,
+    );
+    const candidateSetSha256 = computeCandidateSetSha256(candidates);
+    const issued = this.finalizeContexts.issue({
+      candidate_set_sha256: candidateSetSha256,
+      content_fingerprint: context.thread.content_fingerprint,
+      distillation_key: context.job.distillation_key,
+      expires_at: context.job.lease_expires_at!,
+      job_id: context.job.job_id,
+      lease_generation: context.job.lease_generation,
+      match_set_digest: matches.match_set_digest,
+      possible_matches: matches.possible_matches,
+      request_sha256: receipt.request_sha256,
+      source_snapshot_id: context.sourceSnapshotId,
+    });
+    return {
+      candidate_set_sha256: candidateSetSha256,
+      candidates,
+      finalize_handle: issued.handle,
+      match_set_digest: matches.match_set_digest,
+      possible_matches: matches.possible_matches,
+      state: "merge_decision_required",
+    };
+  }
+
   private currentContext(
     snapshot: CanonicalProjectionSnapshot,
     request: SubmitExtractRequest,
@@ -827,27 +855,40 @@ export class SubmitDistillationService {
         `job ${jobId} was not found in repository ${this.repoId}`,
       );
     }
-    if (job.state === "done") {
-      throw submitError(
-        "JOB_ALREADY_FINALIZED",
-        `job ${job.job_id} is already finalized`,
-      );
-    }
-    if (job.state !== expectedState) {
-      if (expectedState === "awaiting_finalize") {
-        throw submitError(
-          "RESUME_REQUIRED",
-          `job ${job.job_id} is no longer awaiting finalize under this lease`,
-        );
-      }
-      throw submitError(
-        "JOB_CONTEXT_MISMATCH",
-        `job ${job.job_id} is ${job.state}, not ${expectedState}`,
-      );
-    }
+    assertExpectedJobState(job, expectedState);
     const operation = operationTime(this.now, job);
     assertCurrentDistillJobLease(job, request, operation.timestamp);
     const fingerprint = Sha256DigestSchema.parse(request.thread_fingerprint);
+    const thread = this.preparedThread(snapshot, job, fingerprint);
+    const sourceSnapshotId = this.currentSourceSnapshotId(snapshot, thread);
+    const comments = snapshot.domain.comments
+      .filter(
+        (comment) =>
+          comment.thread_id === thread.thread_id &&
+          comment.snapshot_id === sourceSnapshotId &&
+          thread.comment_ids.includes(comment.comment_id),
+      )
+      .sort(compareComments);
+    if (comments.length !== thread.comment_ids.length) {
+      throw submitError(
+        "CURRENT_SNAPSHOT_INCOMPLETE",
+        `thread ${thread.thread_id} is missing current comments`,
+      );
+    }
+    return {
+      comments,
+      job,
+      operation,
+      sourceSnapshotId,
+      thread,
+    };
+  }
+
+  private preparedThread(
+    snapshot: CanonicalProjectionSnapshot,
+    job: DistillJob,
+    fingerprint: string,
+  ): ThreadObservation {
     const thread = snapshot.domain.threads.find(
       (candidate) =>
         candidate.repo_id === this.repoId &&
@@ -865,14 +906,22 @@ export class SubmitDistillationService {
         "the review thread content changed after prepare",
       );
     }
-    const sourceSnapshot = snapshot.domain.pullRequestSnapshots.find(
+    return thread;
+  }
+
+  /** The complete snapshot that holds the thread, if it is still the latest. */
+  private currentSourceSnapshotId(
+    snapshot: CanonicalProjectionSnapshot,
+    thread: ThreadObservation,
+  ): string {
+    const source = snapshot.domain.pullRequestSnapshots.find(
       (candidate) =>
         candidate.snapshot_id === thread.snapshot_id &&
         candidate.repo_id === this.repoId &&
         candidate.pr_number === thread.pr_number &&
         snapshotContainsThread(candidate, thread.thread_id),
     );
-    if (sourceSnapshot === undefined) {
+    if (source === undefined) {
       throw submitError(
         "CURRENT_SNAPSHOT_INCOMPLETE",
         `thread ${thread.thread_id} is not bound to a complete snapshot`,
@@ -883,36 +932,13 @@ export class SubmitDistillationService {
       this.repoId,
       thread.pr_number,
     );
-    if (
-      latestSnapshotId !== null &&
-      latestSnapshotId !== sourceSnapshot.snapshot_id
-    ) {
+    if (latestSnapshotId !== null && latestSnapshotId !== source.snapshot_id) {
       throw submitError(
         "DISTILLATION_SOURCE_CHANGED",
         "the prepared review thread is no longer in the current PR snapshot",
       );
     }
-    const comments = snapshot.domain.comments
-      .filter(
-        (comment) =>
-          comment.thread_id === thread.thread_id &&
-          comment.snapshot_id === sourceSnapshot.snapshot_id &&
-          thread.comment_ids.includes(comment.comment_id),
-      )
-      .sort(compareComments);
-    if (comments.length !== thread.comment_ids.length) {
-      throw submitError(
-        "CURRENT_SNAPSHOT_INCOMPLETE",
-        `thread ${thread.thread_id} is missing current comments`,
-      );
-    }
-    return {
-      comments,
-      job,
-      operation,
-      sourceSnapshotId: sourceSnapshot.snapshot_id,
-      thread,
-    };
+    return source.snapshot_id;
   }
 
   private planSkipLifecycle(
@@ -984,4 +1010,27 @@ function submissionReceiptRecord(
     schema_version: 1,
     transaction_id: transactionId,
   };
+}
+
+function assertExpectedJobState(
+  job: DistillJob,
+  expectedState: "awaiting_finalize" | "processing",
+): void {
+  if (job.state === expectedState) return;
+  if (job.state === "done") {
+    throw submitError(
+      "JOB_ALREADY_FINALIZED",
+      `job ${job.job_id} is already finalized`,
+    );
+  }
+  if (expectedState === "awaiting_finalize") {
+    throw submitError(
+      "RESUME_REQUIRED",
+      `job ${job.job_id} is no longer awaiting finalize under this lease`,
+    );
+  }
+  throw submitError(
+    "JOB_CONTEXT_MISMATCH",
+    `job ${job.job_id} is ${job.state}, not ${expectedState}`,
+  );
 }

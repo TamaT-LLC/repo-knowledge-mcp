@@ -518,6 +518,16 @@ const COMPACTION_TARGETS: readonly CompactionTarget[] = [
   },
 ];
 
+interface MatchConditions {
+  readonly copies?: readonly ConversationIdentity[];
+  readonly excludeProjects?: readonly string[];
+  readonly filters?: readonly PurgeCriteria[];
+  /** Records already chosen (a purge's recorded IDs). */
+  readonly ids?: readonly string[];
+  /** Key to match paths with instead of `local.key` (reset-key stage 0). */
+  readonly key?: ConversationKey;
+}
+
 /**
  * The conversation data area (`$REPO_KNOWLEDGE_HOME/conversations/`). It is
  * not a canonical store: files are rewritten by compaction under `.lock`.
@@ -651,46 +661,19 @@ export class ConversationStore {
    * `superseded` link (its own fields did not match), so a purge can keep
    * it from being ingested again once the link is gone.
    */
-  async #matchRecords(conditions: {
-    readonly copies?: readonly ConversationIdentity[];
-    readonly excludeProjects?: readonly string[];
-    readonly filters?: readonly PurgeCriteria[];
-    /** Records already chosen (a purge's recorded IDs). */
-    readonly ids?: readonly string[];
-    /** Key to match paths with instead of `local.key` (reset-key stage 0). */
-    readonly key?: ConversationKey;
-  }): Promise<{
+  async #matchRecords(conditions: MatchConditions): Promise<{
     readonly ids: string[];
     readonly linked: readonly ConversationIdentity[];
   }> {
     if (!(await this.#directoryExists())) return { ids: [], linked: [] };
-    // The key is needed only for a path criterion. Without a usable key,
-    // session, period, source and repository criteria still match, and a
-    // path criterion matches nothing: a new path purge is refused up front
-    // (#assertPathMatchable), and older ones were swept when they were added
-    // and are applied to raw paths at ingest.
-    // It is not even read otherwise, so an unreadable key file (EACCES)
-    // cannot stop a session or period purge.
-    const needsKey =
-      (conditions.filters ?? []).some(
-        (filter) => filter.project_path_prefix !== undefined,
-      ) ||
-      (conditions.excludeProjects ?? []).some((entry) => entry.startsWith("/"));
-    let key: ConversationKey | null = conditions.key ?? null;
-    if (needsKey && key === null) {
-      try {
-        key = await this.readKey();
-      } catch (error) {
-        if (!(error instanceof ConversationStoreError)) throw error;
-      }
-    }
+    const key = await this.#pathMatchKey(conditions);
     const prefixHmac = (prefix: string): string | null =>
       key?.pathPrefixHmac(prefix) ?? null;
     const copies = new Set((conditions.copies ?? []).map(identityKey));
     const chosen = new Set(conditions.ids);
     const direct = new Set<string>();
     const identities = new Map<string, ConversationIdentity>();
-    const links: { duplicate: string; kept: string }[] = [];
+    const links: CopyLink[] = [];
     await this.#forEachRecord((record) => {
       if (record.type === "superseded") {
         links.push({
@@ -718,30 +701,38 @@ export class ConversationStore {
         direct.add(record.utterance_id);
       }
     });
-    // History and transcript copies linked by `superseded` are one
-    // utterance: matching either copy removes both, even when the other's
-    // own fields (a pseudo session, a millisecond apart) do not match.
     // Chosen IDs seed the walk even when their record is already gone (a
     // compaction stopped between files), so their links are still followed.
-    const matched = new Set([...direct, ...chosen]);
-    for (let grew = true; grew; ) {
-      grew = false;
-      for (const { duplicate, kept } of links) {
-        for (const [from, to] of [
-          [kept, duplicate],
-          [duplicate, kept],
-        ] as const) {
-          if (matched.has(from) && !matched.has(to)) {
-            matched.add(to);
-            grew = true;
-          }
-        }
-      }
-    }
+    const matched = withLinkedCopies([...direct, ...chosen], links);
     const linked = [...matched]
       .filter((id) => !direct.has(id))
       .flatMap((id) => identities.get(id) ?? []);
     return { ids: [...matched].sort(compareCodeUnits), linked };
+  }
+
+  async #pathMatchKey(
+    conditions: MatchConditions,
+  ): Promise<ConversationKey | null> {
+    // The key is needed only for a path criterion. Without a usable key,
+    // session, period, source and repository criteria still match, and a
+    // path criterion matches nothing: a new path purge is refused up front
+    // (#assertPathMatchable), and older ones were swept when they were added
+    // and are applied to raw paths at ingest.
+    // It is not even read otherwise, so an unreadable key file (EACCES)
+    // cannot stop a session or period purge.
+    const needsKey =
+      (conditions.filters ?? []).some(
+        (filter) => filter.project_path_prefix !== undefined,
+      ) ||
+      (conditions.excludeProjects ?? []).some((entry) => entry.startsWith("/"));
+    if (conditions.key !== undefined) return conditions.key;
+    if (!needsKey) return null;
+    try {
+      return await this.readKey();
+    } catch (error) {
+      if (!(error instanceof ConversationStoreError)) throw error;
+      return null;
+    }
   }
 
   /**
@@ -2520,4 +2511,30 @@ function missingKeyWithData(): ConversationStoreError {
     "CONVERSATION_KEY_MISSING",
     "stored utterances exist but local.key is missing; run repo-knowledge conversations reset-key",
   );
+}
+
+interface CopyLink {
+  readonly duplicate: string;
+  readonly kept: string;
+}
+
+/**
+ * History and transcript copies linked by `superseded` are one utterance:
+ * matching either copy matches both, even when the other's own fields (a
+ * pseudo session, a millisecond apart) do not match.
+ */
+export function withLinkedCopies(
+  ids: readonly string[],
+  links: readonly CopyLink[],
+): ReadonlySet<string> {
+  const matched = new Set(ids);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const { duplicate, kept } of links) {
+      if (matched.has(duplicate) === matched.has(kept)) continue;
+      matched.add(duplicate).add(kept);
+      grew = true;
+    }
+  }
+  return matched;
 }

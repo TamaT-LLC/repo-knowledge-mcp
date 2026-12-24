@@ -464,43 +464,17 @@ async function resolveSetupRepository(
   },
 ): Promise<RepositoryResolution> {
   const registry = new RepositoryRegistry(options.storageRoot);
-  const candidateWorkspace = request.workspacePath ?? options.cwd;
-  let workspacePath: string | undefined;
-  let remoteRepository: string | undefined;
-  try {
-    workspacePath = await resolveAllowedWorkspacePath(candidateWorkspace, [
-      candidateWorkspace,
-    ]);
-    remoteRepository = parseGitHubRemoteUrl(
-      await options.gitRemoteReader.readOrigin(workspacePath),
-    );
-  } catch (error) {
-    const implicitWorkspaceWithoutRemote =
-      request.workspacePath === undefined &&
-      request.repo !== undefined &&
-      error instanceof GitRemoteError;
-    if (!implicitWorkspaceWithoutRemote) throw error;
-    workspacePath = undefined;
-  }
-
+  const { remoteRepository, workspacePath } = await readSetupWorkspace(
+    request,
+    options,
+  );
   const resolver = new RepositoryResolver({
     allowedWorkspaceRoots: workspacePath === undefined ? [] : [workspacePath],
     config,
     cwd: options.cwd,
     ghRunner: options.ghRunner,
     gitRemoteReader: options.gitRemoteReader,
-    registry: {
-      async register(discovered) {
-        const path = `repos/${repositoryStorageId(discovered.repoId)}`;
-        return {
-          absolutePath: join(options.storageRoot, path),
-          aliases: [...(discovered.aliases ?? [])],
-          currentName: discovered.currentName,
-          path,
-          repoId: discovered.repoId,
-        };
-      },
-    },
+    registry: unsavedRegistry(options.storageRoot),
   });
   const explicit =
     request.repo === undefined
@@ -510,6 +484,71 @@ async function resolveSetupRepository(
     remoteRepository === undefined
       ? null
       : await resolver.resolve({ repo: remoteRepository });
+  const resolved = matchingRepository(explicit, remote);
+  const registered = await registry.register({
+    aliases: resolved.aliases,
+    currentName: resolved.currentName,
+    repoId: resolved.repoId,
+  });
+  return {
+    ...registered,
+    source: explicit === null ? "tool-workspace" : resolved.source,
+    ...(workspacePath === undefined ? {} : { workspacePath }),
+  };
+}
+
+/** An explicit repository may be set up from a directory with no origin. */
+async function readSetupWorkspace(
+  request: GuidedSetupRequest,
+  options: {
+    readonly cwd: string;
+    readonly gitRemoteReader: GitRemoteReader;
+  },
+): Promise<{
+  readonly remoteRepository?: string;
+  readonly workspacePath?: string;
+}> {
+  const candidate = request.workspacePath ?? options.cwd;
+  try {
+    const workspacePath = await resolveAllowedWorkspacePath(candidate, [
+      candidate,
+    ]);
+    const remoteRepository = parseGitHubRemoteUrl(
+      await options.gitRemoteReader.readOrigin(workspacePath),
+    );
+    return { remoteRepository, workspacePath };
+  } catch (error) {
+    const implicitWorkspaceWithoutRemote =
+      request.workspacePath === undefined &&
+      request.repo !== undefined &&
+      error instanceof GitRemoteError;
+    if (!implicitWorkspaceWithoutRemote) throw error;
+    return {};
+  }
+}
+
+/** Resolves identities without storing them until the user's pick is known. */
+function unsavedRegistry(
+  storageRoot: string,
+): Pick<RepositoryRegistry, "register"> {
+  return {
+    async register(discovered) {
+      const path = `repos/${repositoryStorageId(discovered.repoId)}`;
+      return {
+        absolutePath: join(storageRoot, path),
+        aliases: [...(discovered.aliases ?? [])],
+        currentName: discovered.currentName,
+        path,
+        repoId: discovered.repoId,
+      };
+    },
+  };
+}
+
+function matchingRepository(
+  explicit: RepositoryResolution | null,
+  remote: RepositoryResolution | null,
+): RepositoryResolution {
   if (
     explicit !== null &&
     remote !== null &&
@@ -531,14 +570,5 @@ async function resolveSetupRepository(
       "setup requires an owner/name repository or a workspace with a GitHub origin",
     );
   }
-  const registered = await registry.register({
-    aliases: resolved.aliases,
-    currentName: resolved.currentName,
-    repoId: resolved.repoId,
-  });
-  return {
-    ...registered,
-    source: explicit === null ? "tool-workspace" : resolved.source,
-    ...(workspacePath === undefined ? {} : { workspacePath }),
-  };
+  return resolved;
 }
