@@ -35,7 +35,6 @@ export async function resolveSetupRepository(
     options,
   );
   const resolver = new RepositoryResolver({
-    allowedWorkspaceRoots: workspacePath === undefined ? [] : [workspacePath],
     config,
     cwd: options.cwd,
     ghRunner: options.ghRunner,

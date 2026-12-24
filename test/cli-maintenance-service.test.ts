@@ -308,7 +308,8 @@ describe("CanonicalCliRepositoryService", () => {
       expect(result).toMatchObject({
         created_jobs: 0,
         reset_jobs: 0,
-        unchanged: 1,
+        superseded_jobs: 1,
+        unchanged: 0,
       });
       expect(before.map((job) => job.skip_reason)).toEqual([
         "superseded_context",
@@ -317,6 +318,33 @@ describe("CanonicalCliRepositoryService", () => {
       expect((await store.readSnapshot()).domain.distillJobs).toEqual(before);
     },
   );
+
+  it("leaves the job of a thread that was removed and came back", async () => {
+    const { config, root, store } = await createIngestedThread();
+    const ingest = (snapshot: CompleteGitHubPullRequestSnapshot) =>
+      new GitHubIngestService({
+        outputSchemaDigest: OUTPUT_DIGEST,
+        promptDigest: PROMPT_DIGEST,
+        repositoryContext: {},
+        repositoryResolver: new FixedResolver(root),
+        snapshotClient: new OneSnapshotFetcher(snapshot),
+        trust: config.trust,
+      }).ingest({ pr_number: 7, repo: REPOSITORY });
+    const without = botSnapshot(undefined, 2);
+    await ingest({
+      ...without,
+      snapshot: { ...without.snapshot, thread_ids: [] },
+      threads: [],
+    });
+    await ingest(botSnapshot(undefined, 3));
+
+    await expect(
+      maintenance(store, config).redistill({ selector: "all" }),
+    ).resolves.toMatchObject({ reset_jobs: 0, superseded_jobs: 1 });
+    expect((await store.readSnapshot()).domain.distillJobs).toMatchObject([
+      { skip_reason: "source_removed", state: "skipped" },
+    ]);
+  });
 
   it("queues only threads missing a current-key job with --outdated and never resets", async () => {
     const root = await createRoot();

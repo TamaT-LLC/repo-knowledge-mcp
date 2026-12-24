@@ -8,6 +8,7 @@ import {
   CanonicalTransactionStore,
   type CanonicalAppendRecordRequest,
 } from "./canonical-transaction-store.js";
+import { asRecord } from "./is-record.js";
 import { computeTrustPolicyDigest } from "./config.js";
 import {
   CommentObservationSchema,
@@ -327,6 +328,7 @@ export class CanonicalCliRepositoryService
       );
       const countJobs = (kind: RedistillJobChange["kind"]) =>
         plans.filter((plan) => plan.jobChange.kind === kind).length;
+      const supersededJobs = countJobs("superseded");
       const value = {
         created_jobs: countJobs("create"),
         reclassified_comments: plans.reduce(
@@ -335,6 +337,7 @@ export class CanonicalCliRepositoryService
         ),
         reset_jobs: countJobs("reset"),
         selected_threads: selected.length,
+        ...(supersededJobs === 0 ? {} : { superseded_jobs: supersededJobs }),
         unchanged: countJobs("none"),
       };
       return appendRecords.length === 0
@@ -403,7 +406,9 @@ export class CanonicalCliRepositoryService
       ),
       targetPath: RAW_COMMENT_PATH,
     }));
-    if (jobChange.kind === "none") return commentRecords;
+    if (jobChange.kind === "none" || jobChange.kind === "superseded") {
+      return commentRecords;
+    }
     const event = {
       eventId: EventIdSchema.parse(this.nextEventId(operation.timestamp)),
       recordedAt: operation.recordedAt,
@@ -564,7 +569,8 @@ type NewJobTarget = Pick<
 type RedistillJobChange =
   | { readonly job: NewJobTarget; readonly kind: "create" }
   | { readonly job: DistillJob; readonly kind: "reset" }
-  | { readonly kind: "none" };
+  | { readonly kind: "none" }
+  | { readonly kind: "superseded" };
 
 interface ThreadRedistillPlan {
   readonly identityChanges: CurrentThreadSource["identityChanges"];
@@ -587,7 +593,7 @@ function redistillJobChange(
   // M2 prompt/schema/trust digest already produced a job is up to date
   // and must never be re-queued by this selector.
   if (selector === "outdated" || !isTerminal(existing)) return { kind: "none" };
-  if (wasEndedByIngest(existing)) return { kind: "none" };
+  if (wasEndedByIngest(existing)) return { kind: "superseded" };
   return { job: existing, kind: "reset" };
 }
 
@@ -931,10 +937,4 @@ function operationTime(
     throw new TypeError("CLI operation clock is invalid");
   }
   return { recordedAt: new Date(timestamp).toISOString(), timestamp };
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }

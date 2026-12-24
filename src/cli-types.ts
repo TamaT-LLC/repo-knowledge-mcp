@@ -101,6 +101,8 @@ export interface CliRedistillResult {
   readonly reclassified_comments: number;
   readonly reset_jobs: number;
   readonly selected_threads: number;
+  /** Jobs an ingest had ended, which cannot be queued again yet; if any. */
+  readonly superseded_jobs?: number;
   readonly unchanged: number;
 }
 

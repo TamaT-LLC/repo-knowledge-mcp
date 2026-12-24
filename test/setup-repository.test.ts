@@ -96,6 +96,9 @@ describe("resolveSetupRepository", () => {
         requested_repo_id: "R_other/repository",
         workspace_repo_id: "R_owner/repository",
       },
+      message: expect.stringContaining(
+        "requested repository other/repository does not match workspace remote owner/repository",
+      ),
     });
     await expect(access(join(root, "repositories.json"))).rejects.toMatchObject(
       { code: "ENOENT" },

@@ -62,6 +62,19 @@ describe("IngestTally", () => {
   });
 });
 
+describe("counts", () => {
+  it("lists reasons by name, whichever came first", () => {
+    const tally = new IngestTally();
+    tally.countExcluded("codex", "purged");
+    tally.countExcluded("claude-code", "X-DUP");
+
+    expect(Object.keys(tally.counts().excluded_by_reason)).toEqual([
+      "X-DUP",
+      "purged",
+    ]);
+  });
+});
+
 describe("planProjectUpdates", () => {
   const pending = { kind: "unresolved", name_with_owner: null } as const;
   const repository = { kind: "repository", name_with_owner: "o/r" } as const;

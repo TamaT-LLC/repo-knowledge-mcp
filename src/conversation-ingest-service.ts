@@ -698,7 +698,7 @@ class IngestReader {
       // the offset reached, so the next run resumes there.
       size: read.end === "complete" ? status.size : checkpoint.offset,
     };
-    this.truncated = read.end === "deadline" || this.#pastDeadline();
+    this.truncated = this.#pastDeadline();
   }
 
   /** Reads lines from a checkpoint on and returns the one it reached. */
@@ -992,10 +992,8 @@ function isHeadRewritten(
   previous: FileCheckpoint,
   head: Buffer | null,
 ): boolean {
-  if (previous.head_length === 0) return false;
   return (
     head === null ||
-    head.length < previous.head_length ||
     computeByteSha256(head.subarray(0, previous.head_length)) !==
       previous.head_digest
   );
