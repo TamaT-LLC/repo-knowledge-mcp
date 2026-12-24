@@ -9,19 +9,15 @@ import {
   type PullRequestSnapshot,
 } from "./domain-schemas.js";
 import { GhRunner, type GhRunnerLike } from "./gh-runner.js";
+import { collectConnection, type ConnectionPage } from "./github-connection.js";
 import {
   GraphqlPageInfoSchema,
   GitHubSnapshotError,
   PAGE_INFO_FIELDS,
-  assertConnectionPageBudget as assertPageBudget,
-  assertFreshConnectionCursor as assertFreshCursor,
   assertGraphqlPageSize as pageSize,
-  duplicateGraphqlNode as duplicateNode,
   executeGhGraphql,
   graphqlResponseInvalid as responseInvalid,
-  nextConnectionCursor as nextCursor,
   requireGraphqlRepository as requireRepository,
-  type GraphqlPageInfo,
 } from "./github-graphql.js";
 import { createDomainId } from "./ids.js";
 import { splitRepositoryName } from "./repository-name.js";
@@ -432,11 +428,8 @@ export interface GitHubPullRequestClientOptions {
   readonly threadPageSize?: number;
 }
 
-interface MutableReviewThread extends GitHubReviewThread {
-  readonly comments: GitHubReviewComment[];
-  readonly seenCommentIds: Set<string>;
-  nextCommentCursor: string | null;
-}
+type ReviewThreadNode = z.infer<typeof ReviewThreadNodeSchema>;
+type ReviewSummaryNode = z.infer<typeof ReviewSummarySchema>;
 
 interface PullRequestIdentity {
   readonly baseRefOid: string;
@@ -525,33 +518,17 @@ export class GitHubPullRequestSnapshotClient {
       throw changedError("initial snapshot");
     }
 
-    const threads = new Map<string, MutableReviewThread>();
-    appendThreadNodes(
-      threads,
-      pullRequest.reviewThreads.nodes,
-      "initial reviewThreads page",
-    );
-    await this.fetchRemainingThreadPages(
+    const threads = await this.collectThreads(
       owner,
       name,
       identity,
-      pullRequest.reviewThreads.pageInfo,
-      threads,
+      pullRequest.reviewThreads,
     );
-    await this.fetchRemainingCommentPages(threads);
-
-    const reviews = [...pullRequest.reviews.nodes];
-    const seenReviewIds = new Set(reviews.map((review) => review.id));
-    if (seenReviewIds.size !== reviews.length) {
-      throw duplicateNode("initial reviews page", "review");
-    }
-    await this.fetchRemainingReviewPages(
+    const reviews = await this.collectReviews(
       owner,
       name,
       identity,
-      pullRequest.reviews.pageInfo,
-      reviews,
-      seenReviewIds,
+      pullRequest.reviews,
     );
 
     const observedAt = this.now().toISOString();
@@ -573,7 +550,7 @@ export class GitHubPullRequestSnapshotClient {
         reviews.map((review) => review.id),
       ),
       snapshot_id: snapshotId,
-      thread_ids: sortAndDedupeStrings([...threads.keys()]),
+      thread_ids: sortAndDedupeStrings(threads.map((thread) => thread.id)),
     });
     if (!parsedSnapshot.success) {
       throw new GitHubSnapshotError(
@@ -602,148 +579,137 @@ export class GitHubPullRequestSnapshotClient {
         syntheticThreadId: reviewSummaryThreadId(review.id),
       })),
       snapshot: parsedSnapshot.data,
-      threads: [...threads.values()].map((thread) => ({
-        comments: thread.comments,
-        id: thread.id,
-        isOutdated: thread.isOutdated,
-        isResolved: thread.isResolved,
-        path: thread.path,
-      })),
+      threads,
     };
   }
 
-  private async fetchRemainingThreadPages(
+  /** Every thread is listed before the first extra comment page is read. */
+  private async collectThreads(
     owner: string,
     name: string,
     identity: PullRequestIdentity,
-    firstPageInfo: GraphqlPageInfo,
-    threads: Map<string, MutableReviewThread>,
-  ): Promise<void> {
-    let cursor = nextCursor(firstPageInfo, "initial reviewThreads page");
-    const seenCursors = new Set<string>();
-    let pages = 1;
-    while (cursor !== null) {
-      assertFreshCursor(cursor, seenCursors, "reviewThreads");
-      assertPageBudget(++pages, "reviewThreads");
-      const page = await this.execute(
-        "reviewThreads page",
-        FETCH_REVIEW_THREADS_PAGE_QUERY,
-        { after: cursor, name, owner },
-        {
-          commentPageSize: this.commentPageSize,
-          number: identity.prNumber,
-          threadPageSize: this.threadPageSize,
-        },
-        ThreadPageResponseDataSchema,
-      );
-      const repository = requireRepository(
-        page.repository,
-        "reviewThreads page",
-      );
-      const pullRequest = requirePullRequest(
-        repository.pullRequest,
-        "reviewThreads page",
-      );
-      assertIdentity(
-        repository.id,
-        pullRequest,
-        identity,
-        "reviewThreads page",
-      );
-      appendThreadNodes(
-        threads,
-        pullRequest.reviewThreads.nodes,
-        "reviewThreads page",
-      );
-      cursor = nextCursor(
-        pullRequest.reviewThreads.pageInfo,
-        "reviewThreads page",
-      );
+    firstPage: ConnectionPage<ReviewThreadNode>,
+  ): Promise<readonly GitHubReviewThread[]> {
+    const nodes = await collectConnection({
+      connection: "reviewThreads",
+      fetchPage: (cursor) =>
+        this.fetchThreadPage(owner, name, identity, cursor),
+      firstPage,
+      firstPageOperation: "initial reviewThreads page",
+      nodeKind: "thread",
+      pageOperation: "reviewThreads page",
+    });
+    const threads: GitHubReviewThread[] = [];
+    for (const node of nodes) {
+      threads.push({
+        comments: await this.collectComments(node),
+        id: node.id,
+        isOutdated: node.isOutdated,
+        isResolved: node.isResolved,
+        path: node.path,
+      });
     }
+    return threads;
   }
 
-  private async fetchRemainingCommentPages(
-    threads: ReadonlyMap<string, MutableReviewThread>,
-  ): Promise<void> {
-    for (const thread of threads.values()) {
-      const seenCursors = new Set<string>();
-      let pages = 1;
-      while (thread.nextCommentCursor !== null) {
-        const cursor = thread.nextCommentCursor;
-        assertFreshCursor(cursor, seenCursors, `comments for ${thread.id}`);
-        assertPageBudget(++pages, `comments for ${thread.id}`);
+  private async collectComments(
+    thread: ReviewThreadNode,
+  ): Promise<readonly GitHubReviewComment[]> {
+    const operation = `comments for ${thread.id}`;
+    return collectConnection({
+      connection: operation,
+      fetchPage: async (cursor) => {
         const page = await this.execute(
-          `comments for ${thread.id}`,
+          operation,
           FETCH_REVIEW_THREAD_COMMENTS_PAGE_QUERY,
           { after: cursor, threadId: thread.id },
           { commentPageSize: this.commentPageSize },
           CommentPageResponseDataSchema,
         );
         if (page.node === null || page.node.id !== thread.id) {
-          throw changedError(`comments for ${thread.id}`);
+          throw changedError(operation);
         }
-        appendComments(
-          thread,
-          page.node.comments.nodes,
-          `comments for ${thread.id}`,
-        );
-        thread.nextCommentCursor = nextCursor(
-          page.node.comments.pageInfo,
-          `comments for ${thread.id}`,
-        );
-      }
-    }
+        return page.node.comments;
+      },
+      firstPage: thread.comments,
+      firstPageOperation: `initial ${operation}`,
+      nodeKind: "comment",
+      pageOperation: operation,
+    });
   }
 
-  private async fetchRemainingReviewPages(
+  private async collectReviews(
     owner: string,
     name: string,
     identity: PullRequestIdentity,
-    firstPageInfo: GraphqlPageInfo,
-    reviews: z.infer<typeof ReviewSummarySchema>[],
-    seenReviewIds: Set<string>,
-  ): Promise<void> {
-    let cursor = nextCursor(firstPageInfo, "initial reviews page");
-    const seenCursors = new Set<string>();
-    let pages = 1;
-    while (cursor !== null) {
-      assertFreshCursor(cursor, seenCursors, "reviews");
-      assertPageBudget(++pages, "reviews");
-      const page = await this.execute(
-        "reviews page",
-        FETCH_PULL_REQUEST_REVIEWS_PAGE_QUERY,
-        { after: cursor, name, owner },
-        { number: identity.prNumber, reviewPageSize: this.reviewPageSize },
-        ReviewPageResponseDataSchema,
-      );
-      const repository = requireRepository(page.repository, "reviews page");
-      const pullRequest = requirePullRequest(
-        repository.pullRequest,
-        "reviews page",
-      );
-      assertIdentity(repository.id, pullRequest, identity, "reviews page");
-      if (pullRequest.reviews === null) {
-        throw responseInvalid("reviews page", "reviews connection was null");
-      }
-      for (const review of pullRequest.reviews.nodes) {
-        if (seenReviewIds.has(review.id)) {
-          throw duplicateNode("reviews page", `review ${review.id}`);
-        }
-        seenReviewIds.add(review.id);
-        reviews.push(review);
-      }
-      cursor = nextCursor(pullRequest.reviews.pageInfo, "reviews page");
+    firstPage: ConnectionPage<ReviewSummaryNode>,
+  ): Promise<readonly ReviewSummaryNode[]> {
+    return collectConnection({
+      connection: "reviews",
+      fetchPage: (cursor) =>
+        this.fetchReviewPage(owner, name, identity, cursor),
+      firstPage,
+      firstPageOperation: "initial reviews page",
+      nodeKind: "review",
+      pageOperation: "reviews page",
+    });
+  }
+
+  private async fetchThreadPage(
+    owner: string,
+    name: string,
+    identity: PullRequestIdentity,
+    cursor: string,
+  ): Promise<ConnectionPage<ReviewThreadNode>> {
+    const operation = "reviewThreads page";
+    const page = await this.execute(
+      operation,
+      FETCH_REVIEW_THREADS_PAGE_QUERY,
+      { after: cursor, name, owner },
+      {
+        commentPageSize: this.commentPageSize,
+        number: identity.prNumber,
+        threadPageSize: this.threadPageSize,
+      },
+      ThreadPageResponseDataSchema,
+    );
+    const repository = requireRepository(page.repository, operation);
+    const pullRequest = requirePullRequest(repository.pullRequest, operation);
+    assertIdentity(repository.id, pullRequest, identity, operation);
+    return pullRequest.reviewThreads;
+  }
+
+  private async fetchReviewPage(
+    owner: string,
+    name: string,
+    identity: PullRequestIdentity,
+    cursor: string,
+  ): Promise<ConnectionPage<ReviewSummaryNode>> {
+    const operation = "reviews page";
+    const page = await this.execute(
+      operation,
+      FETCH_PULL_REQUEST_REVIEWS_PAGE_QUERY,
+      { after: cursor, name, owner },
+      { number: identity.prNumber, reviewPageSize: this.reviewPageSize },
+      ReviewPageResponseDataSchema,
+    );
+    const repository = requireRepository(page.repository, operation);
+    const pullRequest = requirePullRequest(repository.pullRequest, operation);
+    assertIdentity(repository.id, pullRequest, identity, operation);
+    if (pullRequest.reviews === null) {
+      throw responseInvalid(operation, "reviews connection was null");
     }
+    return pullRequest.reviews;
   }
 
   private async validateSnapshotStability(
     owner: string,
     name: string,
     identity: PullRequestIdentity,
-    threads: ReadonlyMap<string, MutableReviewThread>,
+    threads: readonly GitHubReviewThread[],
     reviewCount: number,
   ): Promise<void> {
-    const threadIds = [...threads.keys()];
+    const threadIds = threads.map((thread) => thread.id);
     const validation = await this.execute(
       "snapshot validation",
       VALIDATE_PULL_REQUEST_SNAPSHOT_QUERY,
@@ -773,7 +739,7 @@ export class GitHubPullRequestSnapshotClient {
       pullRequest.mergedAt !== identity.mergedAt ||
       pullRequest.title !== identity.title ||
       pullRequest.updatedAt !== identity.updatedAt ||
-      pullRequest.reviewThreads.totalCount !== threads.size ||
+      pullRequest.reviewThreads.totalCount !== threads.length ||
       pullRequest.reviews.totalCount !== reviewCount ||
       validation.nodes.length !== threadIds.length
     ) {
@@ -789,7 +755,7 @@ export class GitHubPullRequestSnapshotClient {
     if (validatedThreads.size !== validation.nodes.length) {
       throw changedError("snapshot validation");
     }
-    for (const thread of threads.values()) {
+    for (const thread of threads) {
       const validated = validatedThreads.get(thread.id);
       if (
         validated === undefined ||
@@ -825,51 +791,6 @@ export class GitHubPullRequestSnapshotClient {
 
 export function reviewSummaryThreadId(reviewId: string): string {
   return `review-summary:${GitHubNodeIdSchema.parse(reviewId)}`;
-}
-
-function appendThreadNodes(
-  target: Map<string, MutableReviewThread>,
-  nodes: readonly z.infer<typeof ReviewThreadNodeSchema>[],
-  operation: string,
-): void {
-  for (const node of nodes) {
-    if (target.has(node.id)) {
-      throw duplicateNode(operation, `thread ${node.id}`);
-    }
-    const seenCommentIds = new Set<string>();
-    const thread: MutableReviewThread = {
-      comments: [],
-      id: node.id,
-      isOutdated: node.isOutdated,
-      isResolved: node.isResolved,
-      nextCommentCursor: nextCursor(
-        node.comments.pageInfo,
-        `initial comments for ${node.id}`,
-      ),
-      path: node.path,
-      seenCommentIds,
-    };
-    appendComments(
-      thread,
-      node.comments.nodes,
-      `initial comments for ${node.id}`,
-    );
-    target.set(node.id, thread);
-  }
-}
-
-function appendComments(
-  thread: MutableReviewThread,
-  comments: readonly GitHubReviewComment[],
-  operation: string,
-): void {
-  for (const comment of comments) {
-    if (thread.seenCommentIds.has(comment.id)) {
-      throw duplicateNode(operation, `comment ${comment.id}`);
-    }
-    thread.seenCommentIds.add(comment.id);
-    thread.comments.push(comment);
-  }
 }
 
 function assertIdentity(

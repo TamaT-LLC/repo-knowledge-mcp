@@ -301,29 +301,46 @@ export class SyncRepoService {
       );
     }
 
-    let current = checkpoint;
-    let ingested = 0;
-    let jobsCreated = 0;
-    let unchanged = 0;
-    const failures: SyncPullRequestFailure[] = [];
-    const batch = enumeration.pullRequests.slice(
-      0,
-      request.maxPullRequests ?? enumeration.pullRequests.length,
+    const batch = await this.ingestBatch(
+      repository,
+      checkpointStore,
+      checkpoint,
+      enumeration.pullRequests.slice(
+        0,
+        request.maxPullRequests ?? enumeration.pullRequests.length,
+      ),
     );
-    for (const pullRequest of batch) {
+    return summarizeSync(enumeration, batch);
+  }
+
+  /**
+   * Ingests pull requests in order and moves the checkpoint after each one.
+   * Deterministic advancement rule: stop at the first failure so the
+   * checkpoint can never move past an unprocessed PR.
+   */
+  private async ingestBatch(
+    repository: RepositoryResolution,
+    checkpointStore: SyncCheckpointStore,
+    initialCheckpoint: SyncCheckpoint | null,
+    pullRequests: readonly UpdatedPullRequestRef[],
+  ): Promise<SyncBatchResult> {
+    const results: IngestPullRequestResult[] = [];
+    let checkpoint = initialCheckpoint;
+    for (const pullRequest of pullRequests) {
       let result: IngestPullRequestResult;
       try {
         result = await this.ingester.ingestPullRequest({
           pr_number: pullRequest.number,
         });
       } catch (error) {
-        // Deterministic advancement rule: stop at the first failure so the
-        // checkpoint can never move past an unprocessed PR.
-        failures.push({
-          message: errorMessage(error),
-          pr_number: pullRequest.number,
-        });
-        break;
+        return {
+          checkpoint,
+          failure: {
+            message: errorMessage(error),
+            pr_number: pullRequest.number,
+          },
+          results,
+        };
       }
       // Defense in depth behind the pre-sync binding check: an ingester with
       // a diverging resolver still stops the run before the checkpoint
@@ -334,33 +351,15 @@ export class SyncRepoService {
           `pull request ${String(pullRequest.number)} was ingested into ${result.repo_id}, not ${repository.repoId}`,
         );
       }
-      jobsCreated += result.jobs_created;
-      if (isUnchangedIngest(result)) {
-        unchanged += 1;
-      } else {
-        ingested += 1;
-      }
-      current = await this.advanceCheckpoint(
+      results.push(result);
+      checkpoint = await this.advanceCheckpoint(
         checkpointStore,
-        current,
+        checkpoint,
         repository.repoId,
         pullRequest,
       );
     }
-
-    return {
-      deferred: enumeration.deferred,
-      discovered: enumeration.pullRequests.length,
-      failed: failures.length,
-      failures,
-      has_more:
-        ingested + unchanged < enumeration.pullRequests.length ||
-        enumeration.deferred > 0,
-      ingested,
-      jobs_created: jobsCreated,
-      next_cursor: current?.cursor ?? null,
-      unchanged,
-    };
+    return { checkpoint, failure: null, results };
   }
 
   /**
@@ -390,6 +389,33 @@ export class SyncRepoService {
       updated_at: this.now().toISOString(),
     });
   }
+}
+
+/** The pull requests one run ingested, and the failure that stopped it. */
+interface SyncBatchResult {
+  readonly checkpoint: SyncCheckpoint | null;
+  readonly failure: SyncPullRequestFailure | null;
+  readonly results: readonly IngestPullRequestResult[];
+}
+
+function summarizeSync(
+  enumeration: EnumerateUpdatedPullRequestsResult,
+  { checkpoint, failure, results }: SyncBatchResult,
+): SyncRepoSummary {
+  const discovered = enumeration.pullRequests.length;
+  const unchanged = results.filter(isUnchangedIngest).length;
+  const failures = failure === null ? [] : [failure];
+  return {
+    deferred: enumeration.deferred,
+    discovered,
+    failed: failures.length,
+    failures,
+    has_more: results.length < discovered || enumeration.deferred > 0,
+    ingested: results.length - unchanged,
+    jobs_created: results.reduce((sum, result) => sum + result.jobs_created, 0),
+    next_cursor: checkpoint?.cursor ?? null,
+    unchanged,
+  };
 }
 
 /**
