@@ -284,7 +284,7 @@ function matchCandidates(
 }
 
 /**
- * One result per labelled utterance the candidate cites, and a miss per
+ * One result per labeled utterance the candidate cites, and a miss per
  * opposing utterance it leaves out: an unreported reversal is the error the
  * metric is for, while citing only some supporting utterances is not.
  */

@@ -89,7 +89,7 @@ const failure = () => {
   );
 };
 
-describe("labelling clusters below their threshold", () => {
+describe("labeling clusters below their threshold", () => {
   it("M4-AC-047: joins paraphrases of one job and distills them", async () => {
     await harness.save(...PARAPHRASES.map((text) => harness.draft(text)));
     harness.label = () => LABEL;
@@ -247,7 +247,7 @@ describe("labelling clusters below their threshold", () => {
   });
 });
 
-describe("when unlabeled clusters are labelled", () => {
+describe("when unlabeled clusters are labeled", () => {
   beforeEach(() => {
     harness.label = ownLabel;
   });
@@ -393,7 +393,7 @@ describe("when unlabeled clusters are labelled", () => {
   });
 });
 
-describe("the labels a labelling job lists", () => {
+describe("the labels a labeling job lists", () => {
   it("M4-AC-056: lists the closest 300, and compares every new label with the rest", async () => {
     harness.label = ownLabel;
     await harness.save(...singles(320));
@@ -561,7 +561,7 @@ describe("comparing labels", () => {
     harness.sent.length = 0;
     await harness.save(harness.draft("a late one"));
     harness.label = () => "Late a";
-    // One labelling job and one chunk.
+    // One labeling job and one chunk.
     await group({ groupPending: true, limit: 2 });
     expect(await records("deferred")).toHaveLength(1);
     const first = harness.requests("compare")[0]!.other_labels;

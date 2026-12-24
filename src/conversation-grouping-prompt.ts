@@ -83,9 +83,9 @@ export const CONVERSATION_GROUP_OUTPUT_SCHEMA_DIGEST =
     labeling: CONVERSATION_LABELING_OUTPUT_JSON_SCHEMA,
   });
 
-/** Clusters per labelling job. */
+/** Clusters per labeling job. */
 export const MAX_LABELING_CLUSTERS = 40;
-/** Existing labels listed in a labelling job. */
+/** Existing labels listed in a labeling job. */
 export const MAX_LISTED_LABELS = 300;
 /** Pending labels per comparison job, and the others each is compared with. */
 export const MAX_PENDING_LABELS = 40;

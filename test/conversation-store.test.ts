@@ -2187,7 +2187,7 @@ describe("grouping runs", () => {
   const CLUSTER_ID = `cl_${"0".repeat(32)}`;
   const JOB_ID = `job_${"0".repeat(26)}`;
 
-  /** What one labelling job and one comparison leave about an utterance. */
+  /** What one labeling job and one comparison leave about an utterance. */
   function groupingRecords(utteranceId: string): GroupingRecord[] {
     return [
       {

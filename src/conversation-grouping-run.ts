@@ -54,12 +54,12 @@ import {
   SensitiveContentTransmissionError,
 } from "./sensitive-content.js";
 
-/** Unlabeled clusters that start a labelling job on their own. */
+/** Unlabeled clusters that start a labeling job on their own. */
 const TRIGGER_CLUSTERS = 10;
 /** Age (inclusive) of the oldest unlabeled cluster that starts one. */
 const TRIGGER_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
 
-/** Why unlabeled clusters are labelled in this run (design: 起動の条件). */
+/** Why unlabeled clusters are labeled in this run (design: 起動の条件). */
 export type GroupingTrigger = "age" | "carried_over" | "count" | "requested";
 
 export interface ConversationGroupingReport {
@@ -70,7 +70,7 @@ export interface ConversationGroupingReport {
   readonly merged_clusters: number;
   /** New labels not yet compared with every other label. */
   readonly pending_labels: number;
-  /** What started labelling, or `null` when no condition held. */
+  /** What started labeling, or `null` when no condition held. */
   readonly trigger: GroupingTrigger | null;
   /** Clusters below their threshold without a label. */
   readonly unlabeled_clusters: number;
@@ -136,7 +136,7 @@ export class ConversationGroupingRun {
   readonly #sentClusters = new Set<string>();
   /** Comparisons that failed in this run, by {@link comparisonKey}. */
   readonly #failedComparisons = new Set<string>();
-  /** A condition that held once holds until every cluster is labelled. */
+  /** A condition that held once holds until every cluster is labeled. */
   #trigger: GroupingTrigger | null = null;
   #failedJobs = 0;
   #labeled = 0;
@@ -599,7 +599,7 @@ function countCharacters(texts: readonly string[]): number {
 }
 
 /**
- * The labels a labelling job offers for reuse: all of them, or those closest
+ * The labels a labeling job offers for reuse: all of them, or those closest
  * to the clusters when they are too many or too long together. A label left
  * out is still compared with every new one afterwards.
  */

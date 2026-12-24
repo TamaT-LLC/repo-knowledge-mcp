@@ -81,11 +81,11 @@ const CONVERSATIONS_DIRECTORY = "conversations";
 const FILES = Object.freeze({
   checkpoints: "checkpoints.json",
   episodes: "episodes.jsonl",
-  providerRunLock: ".provider-run.lock",
   groupingRuns: "grouping-runs.jsonl",
   key: "local.key",
   lock: ".lock",
   mcpIngestState: "mcp-ingest-state.json",
+  providerRunLock: ".provider-run.lock",
   nextKey: "local.key.next",
   purgeFilters: "purge-filters.json",
   purgeProgress: "purge-progress.json",
@@ -1344,7 +1344,7 @@ export class ConversationStore {
     // A repository name is known only now; path entries were applied to the
     // raw path at save. Removal is the store's own (linked copies included).
     // Run even when nothing changed now: a run stopped between the rewrite
-    // and this removal left relabelled utterances that must still go.
+    // and this removal left relabeled utterances that must still go.
     //
     // A purge by repository name first: the saved filters are swept again
     // through the resumable purge, which also keeps the identity of each

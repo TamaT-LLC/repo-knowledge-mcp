@@ -175,7 +175,7 @@ export const CONVERSATION_PROVIDER_UNCONFIRMED_NOTICE =
   "Setup could not confirm that the consent was saved in conversation-distillation.json. Check provider.allowConversationContentTransmission and provider.consentedMode there, or run repo-knowledge setup again.";
 
 /** Shows where the logs come from beside where their content would go. */
-export function renderConversationProviderNotice(
+function renderConversationProviderNotice(
   config: LoadedConversationConfig["config"],
   mode: EnabledLlmProviderMode,
 ): string {
@@ -187,7 +187,7 @@ export function renderConversationProviderNotice(
     "Optional: repo-knowledge can distill the stored conversation instructions with your LLM provider.",
     `  Conversation logs from: Claude Code (${ingest(sources.claudeCode)}), Codex (${ingest(sources.codex)})`,
     `  Would be sent to: ${getLlmProviderDefinition(mode).displayName}`,
-    "Sent, after masking: your messages that carry correction signals, the repository names, and the rules and labels distilled from them.",
+    "Sent, after masking: your messages that carry correction signals, the rules and labels distilled from them, and existing rules to compare them with.",
     assistantContext.enabled
       ? `Also sent by default: the first ${String(assistantContext.maxCharacters)} characters (after masking) of the assistant message before each of them. Set assistantContext.enabled to false in conversation-distillation.json to leave it out.`
       : "The assistant message before each of them is not sent: assistantContext is off.",

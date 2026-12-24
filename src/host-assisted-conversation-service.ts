@@ -321,10 +321,11 @@ interface ConversationView {
 /**
  * `prepare_conversation_distillation` and `submit_conversation_distillation`
  * (design: MCP ツール), and the same steps for `distill-conversations` on the
- * provider route, which sends each prepared job itself. Prepare holds the conversation data area's `.lock`
- * while it decides what is sent and leases it, then the store writer lock
- * (the documented order). Submit takes only the job's store writer lock; the
- * conversation data area is read under it without `.lock` (design: 同時実行).
+ * provider route, whose caller sends each prepared job itself. Prepare holds
+ * the conversation data area's `.lock` while it decides what is sent and
+ * leases it, then the store writer lock (the documented order). Submit takes
+ * only the job's store writer lock; the conversation data area is read under
+ * it without `.lock` (design: 同時実行).
  */
 export class HostAssistedConversationService {
   readonly #options: HostAssistedConversationServiceOptions;

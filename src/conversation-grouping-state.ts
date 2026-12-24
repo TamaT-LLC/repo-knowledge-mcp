@@ -20,7 +20,7 @@ const ClusterIdsSchema = z.array(ClusterIdSchema);
  * file is not canonical: it only affects how clusters are joined.
  */
 export const GroupingRecordSchema = z.discriminatedUnion("type", [
-  /** Written before a labelling request leaves, so a crash still shows it. */
+  /** Written before a labeling request leaves, so a crash still shows it. */
   z.strictObject({
     type: z.literal("sent"),
     job_id: JobIdSchema,
@@ -52,7 +52,7 @@ export const GroupingRecordSchema = z.discriminatedUnion("type", [
     cluster_ids: ClusterIdsSchema,
     label_ids: LabelIdsSchema,
   }),
-  /** Clusters of a labelling job that got no usable label. */
+  /** Clusters of a labeling job that got no usable label. */
   z.strictObject({
     type: z.literal("failed"),
     job_id: JobIdSchema,
@@ -96,7 +96,7 @@ export interface GroupingLabel {
 export interface GroupingState {
   /** Clusters sent or deferred before; the unlabeled among them carry over. */
   readonly carriedClusterIds: ReadonlySet<string>;
-  /** Labelling jobs with a `sent` record. */
+  /** Labeling jobs with a `sent` record. */
   readonly sentJobIds: ReadonlySet<string>;
   /** Labels that still have their text, oldest first. */
   readonly labels: ReadonlyMap<string, GroupingLabel>;
@@ -199,7 +199,7 @@ export function readGroupingState(
   };
 }
 
-/** A cluster a labelling job answered for. */
+/** A cluster a labeling job answered for. */
 export interface LabeledCluster {
   readonly clusterId: string;
   readonly label: string;
