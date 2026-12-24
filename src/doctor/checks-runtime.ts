@@ -12,7 +12,10 @@ import {
 import type { RepoKnowledgeConfig } from "../domain-schemas.js";
 import type { ResolvedTypeSafeCredential } from "../jev-client.js";
 import { getLlmProviderDefinition } from "../llm-provider-config.js";
-import type { LlmSubscriptionInspectorLike } from "../subscription-cli-provider.js";
+import type {
+  LlmSubscriptionInspection,
+  LlmSubscriptionInspectorLike,
+} from "../subscription-cli-provider.js";
 import type { DoctorCheck, DoctorInspection } from "./report-builder.js";
 import {
   countFromRow,
@@ -218,18 +221,9 @@ async function providerTransmissionCheck(
   allowed: boolean,
   subscriptionInspector: LlmSubscriptionInspectorLike,
 ): Promise<DoctorCheck> {
-  if (provider.mode === "disabled" && allowed) {
-    return {
-      id: "config.provider_transmission",
-      message:
-        "Cloud transmission consent is true while the provider mode is disabled.",
-      remedy:
-        "Set the applicable repoPolicies.<owner/name>.allowCloudTransmission or global llm.allowCloudTransmission to false, or configure mode and model intentionally.",
-      status: "warn",
-    };
-  }
-  if (provider.mode !== "disabled" && !allowed) {
-    const definition = getLlmProviderDefinition(provider.mode);
+  if (provider.mode === "disabled") return disabledTransmissionCheck(allowed);
+  const definition = getLlmProviderDefinition(provider.mode);
+  if (!allowed) {
     return {
       id: "config.provider_transmission",
       message: `${definition.displayName} mode is configured but cloud transmission consent is false; provider calls remain disabled.`,
@@ -238,8 +232,7 @@ async function providerTransmissionCheck(
       status: "warn",
     };
   }
-  if (provider.mode !== "disabled" && allowed && provider.model === null) {
-    const definition = getLlmProviderDefinition(provider.mode);
+  if (provider.model === null) {
     return {
       id: "config.provider_transmission",
       message: `Enabled ${definition.displayName} transmission has no configured model.`,
@@ -247,38 +240,56 @@ async function providerTransmissionCheck(
       status: "fail",
     };
   }
-  if (provider.mode !== "disabled") {
-    const definition = getLlmProviderDefinition(provider.mode);
-    const subscription = await subscriptionInspector.inspect(provider.mode);
-    if (!subscription.cliAvailable) {
-      return {
+  return subscriptionLoginCheck(
+    definition,
+    await subscriptionInspector.inspect(provider.mode),
+  );
+}
+
+function disabledTransmissionCheck(allowed: boolean): DoctorCheck {
+  return allowed
+    ? {
         id: "config.provider_transmission",
-        message: `Enabled ${definition.displayName} transmission cannot find the ${definition.cliExecutable} CLI.`,
-        remedy: `Install ${definition.displayName}, then run ${definition.loginCommand}.`,
-        status: "fail",
-      };
-    }
-    if (!subscription.authenticated) {
-      return {
+        message:
+          "Cloud transmission consent is true while the provider mode is disabled.",
+        remedy:
+          "Set the applicable repoPolicies.<owner/name>.allowCloudTransmission or global llm.allowCloudTransmission to false, or configure mode and model intentionally.",
+        status: "warn",
+      }
+    : {
         id: "config.provider_transmission",
-        message: `Enabled ${definition.displayName} transmission has no usable subscription login.`,
-        remedy: `Run ${definition.loginCommand} and choose subscription sign-in, then rerun doctor.`,
-        status: "fail",
+        message: "Provider transmission is safely disabled.",
+        status: "pass",
       };
-    }
+}
+
+function subscriptionLoginCheck(
+  definition: ReturnType<typeof getLlmProviderDefinition>,
+  subscription: LlmSubscriptionInspection,
+): DoctorCheck {
+  if (!subscription.cliAvailable) {
     return {
-      details: {
-        authentication: subscription.method ?? "subscription",
-        cli: definition.cliExecutable,
-      },
       id: "config.provider_transmission",
-      message: `${definition.displayName} mode, model, consent, and subscription login are coherent.`,
-      status: "pass",
+      message: `Enabled ${definition.displayName} transmission cannot find the ${definition.cliExecutable} CLI.`,
+      remedy: `Install ${definition.displayName}, then run ${definition.loginCommand}.`,
+      status: "fail",
+    };
+  }
+  if (!subscription.authenticated) {
+    return {
+      id: "config.provider_transmission",
+      message: `Enabled ${definition.displayName} transmission has no usable subscription login.`,
+      remedy: `Run ${definition.loginCommand} and choose subscription sign-in, then rerun doctor.`,
+      status: "fail",
     };
   }
   return {
+    details: {
+      authentication: subscription.method ?? "subscription",
+      cli: definition.cliExecutable,
+    },
     id: "config.provider_transmission",
-    message: "Provider transmission is safely disabled.",
+    message: `${definition.displayName} mode, model, consent, and subscription login are coherent.`,
     status: "pass",
   };
 }

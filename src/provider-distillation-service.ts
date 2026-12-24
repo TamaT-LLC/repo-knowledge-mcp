@@ -494,6 +494,13 @@ export function parseDistillationOutput(
   outputText: string,
   sourceComments: readonly DistillationSourceComment[],
 ): DistillationOutput {
+  const output = parseOutputShape(outputText);
+  assertEvidenceFromThread(output, sourceComments);
+  assertGroundedCodeExamples(output, sourceComments);
+  return output;
+}
+
+function parseOutputShape(outputText: string): DistillationOutput {
   let value: unknown;
   try {
     value = JSON.parse(outputText) as unknown;
@@ -511,11 +518,19 @@ export function parseDistillationOutput(
       issues.length,
     );
   }
+  return parsed.data;
+}
+
+function assertEvidenceFromThread(
+  { candidates }: DistillationOutput,
+  sourceComments: readonly DistillationSourceComment[],
+): void {
   const allowed = new Set(
     sourceComments.map((comment) => NonEmptyStringSchema.parse(comment.id)),
   );
-  const invalidEvidence = parsed.data.candidates.filter((candidate) =>
-    candidate.evidence_comment_ids.some((id) => !allowed.has(id)),
+  const isForeign = (id: string): boolean => !allowed.has(id);
+  const invalidEvidence = candidates.filter((candidate) =>
+    candidate.evidence_comment_ids.some(isForeign),
   ).length;
   if (invalidEvidence > 0) {
     throw new DistillationOutputValidationError(
@@ -523,8 +538,8 @@ export function parseDistillationOutput(
       invalidEvidence,
     );
   }
-  const invalidExampleEvidence = parsed.data.candidates.filter((candidate) =>
-    candidate.code_example?.evidence_comment_ids.some((id) => !allowed.has(id)),
+  const invalidExampleEvidence = candidates.filter((candidate) =>
+    candidate.code_example?.evidence_comment_ids.some(isForeign),
   ).length;
   if (invalidExampleEvidence > 0) {
     throw new DistillationOutputValidationError(
@@ -532,7 +547,13 @@ export function parseDistillationOutput(
       invalidExampleEvidence,
     );
   }
-  for (const candidate of parsed.data.candidates) {
+}
+
+function assertGroundedCodeExamples(
+  { candidates }: DistillationOutput,
+  sourceComments: readonly DistillationSourceComment[],
+): void {
+  for (const candidate of candidates) {
     if (candidate.code_example === undefined) continue;
     const grounding = evaluateCodeExampleGrounding(
       candidate.code_example,
@@ -549,7 +570,6 @@ export function parseDistillationOutput(
       );
     }
   }
-  return parsed.data;
 }
 
 /** Default logger: one structured JSON object per stderr line, never stdout. */

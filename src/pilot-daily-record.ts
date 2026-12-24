@@ -222,30 +222,7 @@ export interface BuildObservedDailyRecordRequest {
 export function buildObservedDailyRecord(
   request: BuildObservedDailyRecordRequest,
 ): ObservedPilotDailyRecord {
-  const summaries: PilotSyncSummaryLine[] = [];
-  let abortedRuns = 0;
-  for (const [index, line] of request.syncSummaries.entries()) {
-    if (isCronRunFailureCandidate(line)) {
-      const marker = PilotCronRunFailureLineSchema.safeParse(line);
-      if (!marker.success) {
-        throw new PilotRecordError(
-          "PILOT_SYNC_LOG_INVALID",
-          `cron failure marker line ${String(index + 1)} failed validation: ${formatZodError(marker.error)}`,
-        );
-      }
-      abortedRuns += 1;
-      continue;
-    }
-    if (PilotSyncSkippedLineSchema.validate(line)) continue;
-    const parsed = PilotSyncSummaryLineSchema.safeParse(line);
-    if (!parsed.success) {
-      throw new PilotRecordError(
-        "PILOT_SYNC_LOG_INVALID",
-        `sync summary line ${String(index + 1)} failed validation: ${formatZodError(parsed.error)}`,
-      );
-    }
-    summaries.push(parsed.data);
-  }
+  const syncLog = readSyncLog(request.syncSummaries);
   const stats = PilotStatsSnapshotSchema.safeParse(request.stats);
   if (!stats.success) {
     throw new PilotRecordError(
@@ -253,14 +230,6 @@ export function buildObservedDailyRecord(
       `stats snapshot failed validation: ${formatZodError(stats.error)}`,
     );
   }
-  const gateStatus = parseGateStatus(request.qualityGateReport);
-
-  const failureOccurrences = summaries.flatMap((summary) =>
-    summary.failures.map((failure) => failure.pr_number),
-  );
-  const failedPullRequests = [...new Set(failureOccurrences)].sort(
-    (left, right) => left - right,
-  );
   const record: ObservedPilotDailyRecord = {
     backlog: {
       failed_jobs: stats.data.operations.failed_jobs,
@@ -272,7 +241,7 @@ export function buildObservedDailyRecord(
     pilot_id: request.pilotId,
     quality: {
       canonical_digest: stats.data.canonical_digest,
-      gate_status: gateStatus,
+      gate_status: parseGateStatus(request.qualityGateReport),
       knowledge_total: stats.data.knowledge.total,
       outcomes_total: stats.data.outcomes.total,
     },
@@ -280,17 +249,7 @@ export function buildObservedDailyRecord(
     recorded_at: request.recordedAt,
     schema_version: PILOT_RECORD_SCHEMA_VERSION,
     status: "observed",
-    sync: {
-      discovered: sumOf(summaries, (summary) => summary.discovered),
-      failed_pull_requests: failedPullRequests,
-      ingested: sumOf(summaries, (summary) => summary.ingested),
-      jobs_created: sumOf(summaries, (summary) => summary.jobs_created),
-      retry_attempts: failureOccurrences.length - failedPullRequests.length,
-      runs_failed:
-        summaries.filter((summary) => summary.failed > 0).length + abortedRuns,
-      runs_total: summaries.length + abortedRuns,
-      unchanged: sumOf(summaries, (summary) => summary.unchanged),
-    },
+    sync: summarizeSyncLog(syncLog),
   };
   return parseRecordOrThrow(record);
 }
@@ -385,6 +344,63 @@ function parseRecordOrThrow(record: unknown): ObservedPilotDailyRecord {
     );
   }
   return parsed.data;
+}
+
+interface SyncLog {
+  /** Cron runs that failed before they could write a summary. */
+  readonly abortedRuns: number;
+  readonly summaries: readonly PilotSyncSummaryLine[];
+}
+
+function readSyncLog(lines: readonly unknown[]): SyncLog {
+  const summaries: PilotSyncSummaryLine[] = [];
+  let abortedRuns = 0;
+  for (const [index, line] of lines.entries()) {
+    if (isCronRunFailureCandidate(line)) {
+      const marker = PilotCronRunFailureLineSchema.safeParse(line);
+      if (!marker.success) {
+        throw new PilotRecordError(
+          "PILOT_SYNC_LOG_INVALID",
+          `cron failure marker line ${String(index + 1)} failed validation: ${formatZodError(marker.error)}`,
+        );
+      }
+      abortedRuns += 1;
+      continue;
+    }
+    if (PilotSyncSkippedLineSchema.validate(line)) continue;
+    const parsed = PilotSyncSummaryLineSchema.safeParse(line);
+    if (!parsed.success) {
+      throw new PilotRecordError(
+        "PILOT_SYNC_LOG_INVALID",
+        `sync summary line ${String(index + 1)} failed validation: ${formatZodError(parsed.error)}`,
+      );
+    }
+    summaries.push(parsed.data);
+  }
+  return { abortedRuns, summaries };
+}
+
+function summarizeSyncLog({
+  abortedRuns,
+  summaries,
+}: SyncLog): ObservedPilotDailyRecord["sync"] {
+  const failureOccurrences = summaries.flatMap((summary) =>
+    summary.failures.map((failure) => failure.pr_number),
+  );
+  const failedPullRequests = [...new Set(failureOccurrences)].sort(
+    (left, right) => left - right,
+  );
+  return {
+    discovered: sumOf(summaries, (summary) => summary.discovered),
+    failed_pull_requests: failedPullRequests,
+    ingested: sumOf(summaries, (summary) => summary.ingested),
+    jobs_created: sumOf(summaries, (summary) => summary.jobs_created),
+    retry_attempts: failureOccurrences.length - failedPullRequests.length,
+    runs_failed:
+      summaries.filter((summary) => summary.failed > 0).length + abortedRuns,
+    runs_total: summaries.length + abortedRuns,
+    unchanged: sumOf(summaries, (summary) => summary.unchanged),
+  };
 }
 
 function parseGateStatus(report: unknown): PilotGateStatus {

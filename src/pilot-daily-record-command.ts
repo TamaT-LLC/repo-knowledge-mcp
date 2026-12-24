@@ -2,6 +2,7 @@ import type { CommandIo } from "./command-io.js";
 import { appendFile, readFile, readlink, realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
+import { readCommandOptions, UsageError } from "./command-options.js";
 import { hasErrorCode } from "./error-code.js";
 import {
   DEFAULT_PILOT_DURATION_DAYS,
@@ -86,8 +87,6 @@ interface SummarizeArguments {
 }
 
 type ParsedArguments = RecordArguments | SummarizeArguments;
-
-class UsageError extends Error {}
 
 export async function runPilotDailyRecordCli(
   argv: readonly string[],
@@ -315,9 +314,29 @@ function parseArguments(argv: readonly string[]): ParsedArguments {
 }
 
 function parseRecordArguments(argv: readonly string[]): RecordArguments {
-  const options = readRecordOptions(argv);
-  const { date, days, logPath, notes, pilotId, recordedAt, startDate } =
-    options;
+  const options = readCommandOptions(argv, {
+    switches: ["--missing"],
+    values: [
+      "--date",
+      "--days",
+      "--log",
+      "--notes",
+      "--pilot",
+      "--quality-gate",
+      "--reason",
+      "--recorded-at",
+      "--start",
+      "--stats",
+      "--sync-log",
+    ],
+  });
+  const date = options.value("--date");
+  const days = parseDays(options.value("--days"));
+  const logPath = options.value("--log");
+  const notes = options.value("--notes");
+  const pilotId = options.value("--pilot");
+  const recordedAt = options.value("--recorded-at");
+  const startDate = options.value("--start");
   if (logPath === undefined) throw new UsageError("--log is required");
   if (pilotId === undefined) throw new UsageError("--pilot is required");
   if (date === undefined) throw new UsageError("--date is required");
@@ -328,16 +347,26 @@ function parseRecordArguments(argv: readonly string[]): RecordArguments {
     days,
     logPath,
     ...(notes === undefined ? {} : { notes }),
-    observation: parseDayObservation(options),
+    observation: parseDayObservation({
+      missing: options.has("--missing"),
+      qualityGatePath: options.value("--quality-gate"),
+      reason: options.value("--reason"),
+      statsPath: options.value("--stats"),
+      syncLogPath: options.value("--sync-log"),
+    }),
     pilotId,
     ...(recordedAt === undefined ? {} : { recordedAt }),
     startDate,
   };
 }
 
-function parseDayObservation(
-  options: ReturnType<typeof readRecordOptions>,
-): DayObservation {
+function parseDayObservation(options: {
+  readonly missing: boolean;
+  readonly qualityGatePath: string | undefined;
+  readonly reason: string | undefined;
+  readonly statsPath: string | undefined;
+  readonly syncLogPath: string | undefined;
+}): DayObservation {
   const { missing, qualityGatePath, reason, statsPath, syncLogPath } = options;
   if (missing) {
     if (reason === undefined) {
@@ -370,140 +399,32 @@ function parseDayObservation(
   };
 }
 
-function readRecordOptions(argv: readonly string[]) {
-  let date: string | undefined;
-  let days = DEFAULT_PILOT_DURATION_DAYS;
-  let logPath: string | undefined;
-  let missing = false;
-  let notes: string | undefined;
-  let pilotId: string | undefined;
-  let qualityGatePath: string | undefined;
-  let reason: string | undefined;
-  let recordedAt: string | undefined;
-  let statsPath: string | undefined;
-  let startDate: string | undefined;
-  let syncLogPath: string | undefined;
-  for (let index = 0; index < argv.length; index += 1) {
-    const argument = argv[index]!;
-    switch (argument) {
-      case "--date":
-        date = requireValue(argv, index, argument);
-        index += 1;
-        break;
-      case "--days":
-        days = parseDays(requireValue(argv, index, argument));
-        index += 1;
-        break;
-      case "--log":
-        logPath = requireValue(argv, index, argument);
-        index += 1;
-        break;
-      case "--missing":
-        missing = true;
-        break;
-      case "--notes":
-        notes = requireValue(argv, index, argument);
-        index += 1;
-        break;
-      case "--pilot":
-        pilotId = requireValue(argv, index, argument);
-        index += 1;
-        break;
-      case "--quality-gate":
-        qualityGatePath = requireValue(argv, index, argument);
-        index += 1;
-        break;
-      case "--reason":
-        reason = requireValue(argv, index, argument);
-        index += 1;
-        break;
-      case "--recorded-at":
-        recordedAt = requireValue(argv, index, argument);
-        index += 1;
-        break;
-      case "--stats":
-        statsPath = requireValue(argv, index, argument);
-        index += 1;
-        break;
-      case "--start":
-        startDate = requireValue(argv, index, argument);
-        index += 1;
-        break;
-      case "--sync-log":
-        syncLogPath = requireValue(argv, index, argument);
-        index += 1;
-        break;
-      default:
-        throw new UsageError(`unknown argument ${argument}`);
-    }
-  }
+function parseSummarizeArguments(argv: readonly string[]): SummarizeArguments {
+  const options = readCommandOptions(argv, {
+    switches: ["--require-complete"],
+    values: ["--days", "--log", "--start"],
+  });
+  const days = parseDays(options.value("--days"));
+  const logPath = options.value("--log");
+  const startDate = options.value("--start");
+  if (logPath === undefined) throw new UsageError("--log is required");
+  if (startDate === undefined) throw new UsageError("--start is required");
   return {
-    date,
+    command: "summarize",
     days,
     logPath,
-    missing,
-    notes,
-    pilotId,
-    qualityGatePath,
-    reason,
-    recordedAt,
-    statsPath,
+    requireComplete: options.has("--require-complete"),
     startDate,
-    syncLogPath,
   };
 }
 
-function parseSummarizeArguments(argv: readonly string[]): SummarizeArguments {
-  let days = DEFAULT_PILOT_DURATION_DAYS;
-  let logPath: string | undefined;
-  let requireComplete = false;
-  let startDate: string | undefined;
-  for (let index = 0; index < argv.length; index += 1) {
-    const argument = argv[index]!;
-    switch (argument) {
-      case "--days": {
-        days = parseDays(requireValue(argv, index, argument));
-        index += 1;
-        break;
-      }
-      case "--log":
-        logPath = requireValue(argv, index, argument);
-        index += 1;
-        break;
-      case "--require-complete":
-        requireComplete = true;
-        break;
-      case "--start":
-        startDate = requireValue(argv, index, argument);
-        index += 1;
-        break;
-      default:
-        throw new UsageError(`unknown argument ${argument}`);
-    }
-  }
-  if (logPath === undefined) throw new UsageError("--log is required");
-  if (startDate === undefined) throw new UsageError("--start is required");
-  return { command: "summarize", days, logPath, requireComplete, startDate };
-}
-
-function parseDays(value: string): number {
+function parseDays(value: string | undefined): number {
+  if (value === undefined) return DEFAULT_PILOT_DURATION_DAYS;
   const days = Number.parseInt(value, 10);
   if (!Number.isInteger(days) || days < 1 || String(days) !== value) {
     throw new UsageError(`--days must be a positive integer, got ${value}`);
   }
   return days;
-}
-
-function requireValue(
-  argv: readonly string[],
-  index: number,
-  argument: string,
-): string {
-  const value = argv[index + 1];
-  if (value === undefined || value.startsWith("--")) {
-    throw new UsageError(`${argument} requires a value`);
-  }
-  return value;
 }
 
 async function readJson(path: string): Promise<unknown> {

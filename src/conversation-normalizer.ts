@@ -321,16 +321,7 @@ export function createConversationDetector(
   const templates = [...BUILTIN_TEMPLATES, ...config.automationPatterns].map(
     (pattern) => new RegExp(pattern, "u"),
   );
-  const signals = {
-    correction_keyword: compileAlternatives([
-      ...SIGNAL_PATTERNS.correction_keyword,
-      ...config.correctionKeywords.map(escapeRegExp),
-    ]),
-    explicit_future: compileAlternatives(SIGNAL_PATTERNS.explicit_future),
-    repeated_instruction: compileAlternatives(
-      SIGNAL_PATTERNS.repeated_instruction,
-    ),
-  };
+  const signals = compileSignals(config.correctionKeywords);
   // A paste is masked whole before it is cut, so a cut never leaves part
   // of a secret or a dictionary term that masking would no longer find.
   const mask = (text: string): string =>
@@ -349,14 +340,9 @@ export function createConversationDetector(
       if (denied && !allowlisted) {
         return { kind: "excluded", rule: "X-ENTRYPOINT" };
       }
-      const body = stripInjected(candidate.text);
-      if (body === null) return { kind: "excluded", rule: "X-INJECTION" };
-      const slash = parseSlash(body);
-      if (slash === null) return { kind: "excluded", rule: "X-SLASH" };
-      if (templates.some((pattern) => pattern.test(slash.text))) {
-        return { kind: "excluded", rule: "X-TEMPLATE" };
-      }
-      const pasted = splitPastes(slash.text, mask);
+      const typed = typedText(candidate.text, templates);
+      if (typed.kind === "excluded") return typed;
+      const pasted = splitPastes(typed.text, mask);
       const delegation = isDelegation(pasted.own);
       const agentLine = AGENT_FORMAT_LINE.test(pasted.own);
       const reasons = humanReasons(candidate, pasted.own, {
@@ -364,33 +350,23 @@ export function createConversationDetector(
         allowlisted,
         delegation,
       });
-      const found = new Set<CorrectionSignal>(candidate.pending);
-      // Only what the user wrote: never a paste (design: 4).
-      const own = pasted.own.normalize("NFKC");
-      for (const [name, pattern] of Object.entries(signals)) {
-        if (pattern.test(own)) found.add(name as CorrectionSignal);
-      }
-      const detected = SIGNAL_ORDER.filter((signal) => found.has(signal));
+      const detected = detectSignals(signals, pasted.own, candidate.pending);
+      // A turn without a signal is not stored: its context is not needed.
+      const keepsContext =
+        detected.length > 0 &&
+        candidate.origin !== "history" &&
+        config.assistantContext.enabled;
       return {
         agentFormat: delegation || agentLine,
-        // A turn without a signal is not stored: its context is not needed.
         context:
-          detected.length === 0 ||
-          candidate.origin === "history" ||
-          !config.assistantContext.enabled ||
-          candidate.context === null
-            ? null
-            : splitPastes(candidate.context, mask).text,
+          keepsContext && candidate.context !== null
+            ? splitPastes(candidate.context, mask).text
+            : null,
         flags: [
           ...(pasted.pasted ? ["paste"] : []),
-          ...(slash.withArgs ? ["slash_args"] : []),
+          ...(typed.withArgs ? ["slash_args"] : []),
         ],
-        human_confidence:
-          reasons.length === 0
-            ? "high"
-            : reasons.length === 1
-              ? "medium"
-              : "low",
+        human_confidence: humanConfidence(reasons),
         human_reasons: reasons,
         kind: "accepted",
         signals: detected,
@@ -398,6 +374,67 @@ export function createConversationDetector(
       };
     },
   };
+}
+
+/** What the user typed, once injected blocks and templates are ruled out. */
+function typedText(
+  text: string,
+  templates: readonly RegExp[],
+):
+  | { readonly kind: "excluded"; readonly rule: ExclusionRule }
+  | {
+      readonly kind: "typed";
+      readonly text: string;
+      readonly withArgs: boolean;
+    } {
+  const body = stripInjected(text);
+  if (body === null) return { kind: "excluded", rule: "X-INJECTION" };
+  const slash = parseSlash(body);
+  if (slash === null) return { kind: "excluded", rule: "X-SLASH" };
+  if (templates.some((pattern) => pattern.test(slash.text))) {
+    return { kind: "excluded", rule: "X-TEMPLATE" };
+  }
+  return { kind: "typed", ...slash };
+}
+
+type SignalPatterns = readonly (readonly [CorrectionSignal, RegExp])[];
+
+function compileSignals(correctionKeywords: readonly string[]): SignalPatterns {
+  return [
+    [
+      "correction_keyword",
+      compileAlternatives([
+        ...SIGNAL_PATTERNS.correction_keyword,
+        ...correctionKeywords.map(escapeRegExp),
+      ]),
+    ],
+    ["explicit_future", compileAlternatives(SIGNAL_PATTERNS.explicit_future)],
+    [
+      "repeated_instruction",
+      compileAlternatives(SIGNAL_PATTERNS.repeated_instruction),
+    ],
+  ];
+}
+
+/** `own` is only what the user wrote: never a paste (design: 4). */
+function detectSignals(
+  patterns: SignalPatterns,
+  own: string,
+  pending: readonly CorrectionSignal[],
+): readonly CorrectionSignal[] {
+  const normalized = own.normalize("NFKC");
+  const found = new Set([
+    ...pending,
+    ...patterns
+      .filter(([, pattern]) => pattern.test(normalized))
+      .map(([signal]) => signal),
+  ]);
+  return SIGNAL_ORDER.filter((signal) => found.has(signal));
+}
+
+function humanConfidence(reasons: readonly HumanRule[]): HumanConfidence {
+  if (reasons.length === 0) return "high";
+  return reasons.length === 1 ? "medium" : "low";
 }
 
 const SIGNAL_ORDER: readonly CorrectionSignal[] = [

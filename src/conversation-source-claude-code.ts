@@ -148,6 +148,50 @@ function parseAssistant(value: Readonly<Record<string, unknown>>): ParsedLine {
   };
 }
 
+function toolResultEvents(
+  content: unknown,
+  line: Buffer,
+): readonly RawConversationEvent[] {
+  if (!Array.isArray(content)) return [];
+  const results = content.filter(
+    (block) => asRecord(block)?.type === "tool_result",
+  );
+  // Tool output is most of the bytes: re-serialize it only when the raw
+  // line holds a marker at all.
+  const mayReject =
+    results.length > 0 &&
+    REJECTION_MARKERS.some((marker) => line.includes(marker));
+  return results.map((block) => ({
+    rejected:
+      mayReject &&
+      REJECTION_MARKERS.some((marker) =>
+        JSON.stringify(asRecord(block)?.content ?? "").includes(marker),
+      ),
+    type: "tool_result",
+  }));
+}
+
+function userFields(value: Readonly<Record<string, unknown>>) {
+  return {
+    ...optionalField("entrypoint", optionalString(value.entrypoint)),
+    ...optionalField(
+      "isCompactSummary",
+      optionalBoolean(value.isCompactSummary),
+    ),
+    ...optionalField("isMeta", optionalBoolean(value.isMeta)),
+    ...optionalField("isSidechain", optionalBoolean(value.isSidechain)),
+    ...optionalField(
+      "isVisibleInTranscriptOnly",
+      optionalBoolean(value.isVisibleInTranscriptOnly),
+    ),
+    ...optionalField(
+      "originKind",
+      optionalString(asRecord(value.origin)?.kind),
+    ),
+    ...optionalField("userType", optionalString(value.userType)),
+  };
+}
+
 function parseUser(
   value: Readonly<Record<string, unknown>>,
   line: Buffer,
@@ -156,30 +200,9 @@ function parseUser(
   const timestamp = isoTimestamp(value.timestamp);
   if (message === null || timestamp === null) return UNKNOWN_LINE;
   const { content } = message;
-  if (Array.isArray(content)) {
-    const results = content.filter(
-      (block) => asRecord(block)?.type === "tool_result",
-    );
-    // Rejection is read from the tool result before X-TOOL-RESULT drops it.
-    if (results.length > 0) {
-      // Tool output is most of the bytes: re-serialize it only when the raw
-      // line holds a marker at all.
-      const mayReject = REJECTION_MARKERS.some((marker) =>
-        line.includes(marker),
-      );
-      return {
-        events: results.map((block) => ({
-          rejected:
-            mayReject &&
-            REJECTION_MARKERS.some((marker) =>
-              JSON.stringify(asRecord(block)?.content ?? "").includes(marker),
-            ),
-          type: "tool_result" as const,
-        })),
-        status: "read",
-      };
-    }
-  }
+  const results = toolResultEvents(content, line);
+  // Rejection is read from the tool result before X-TOOL-RESULT drops it.
+  if (results.length > 0) return { events: results, status: "read" };
   const text = blockText(content, ["text"]);
   if (text === null) {
     // Only images or documents: a known shape with nothing to read.
@@ -196,24 +219,9 @@ function parseUser(
   if (text.trimStart().startsWith(INTERRUPT_MARKER)) {
     return { events: [{ type: "interrupt" }], status: "read" };
   }
-  const origin = asRecord(value.origin);
   const event: RawConversationEvent = {
     cwd: optionalString(value.cwd) ?? null,
-    fields: {
-      ...optionalField("entrypoint", optionalString(value.entrypoint)),
-      ...optionalField(
-        "isCompactSummary",
-        optionalBoolean(value.isCompactSummary),
-      ),
-      ...optionalField("isMeta", optionalBoolean(value.isMeta)),
-      ...optionalField("isSidechain", optionalBoolean(value.isSidechain)),
-      ...optionalField(
-        "isVisibleInTranscriptOnly",
-        optionalBoolean(value.isVisibleInTranscriptOnly),
-      ),
-      ...optionalField("originKind", optionalString(origin?.kind)),
-      ...optionalField("userType", optionalString(value.userType)),
-    },
+    fields: userFields(value),
     message_id: optionalString(value.uuid) ?? null,
     session_id: optionalString(value.sessionId) ?? null,
     text,

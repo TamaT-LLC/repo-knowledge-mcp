@@ -224,20 +224,11 @@ export function normalizeGitHubPullRequestSnapshot(
 
   const trustPolicyDigest = computeTrustPolicyDigest(trust);
   const observationIds = observationIdAllocator(options.nextObservationId);
-  const pullRequestObservation = PullRequestObservationSchema.parse({
-    base_ref_oid: request.snapshot.pullRequest.baseRefOid,
-    head_ref_oid: request.snapshot.pullRequest.headRefOid,
-    merged_at: request.snapshot.pullRequest.mergedAt,
-    name_with_owner: request.snapshot.repository.nameWithOwner,
-    observation_id: observationIds.next(),
-    observation_type: "pull_request",
-    observed_at: snapshot.observed_at,
-    pr_number: request.snapshot.pullRequest.number,
-    pull_request_id: request.snapshot.pullRequest.id,
-    repo_id: request.snapshot.repository.id,
-    snapshot_id: snapshot.snapshot_id,
-    title: request.snapshot.pullRequest.title,
-  });
+  const pullRequestObservation = observePullRequest(
+    request.snapshot,
+    snapshot,
+    observationIds.next(),
+  );
 
   const threads = sourceThreads(request.snapshot);
   assertUniqueCommentIds(threads);
@@ -282,6 +273,27 @@ export function normalizeGitHubPullRequestSnapshot(
       ),
     ),
   };
+}
+
+function observePullRequest(
+  source: CompleteGitHubPullRequestSnapshot,
+  snapshot: PullRequestSnapshot,
+  observationId: string,
+): PullRequestObservation {
+  return PullRequestObservationSchema.parse({
+    base_ref_oid: source.pullRequest.baseRefOid,
+    head_ref_oid: source.pullRequest.headRefOid,
+    merged_at: source.pullRequest.mergedAt,
+    name_with_owner: source.repository.nameWithOwner,
+    observation_id: observationId,
+    observation_type: "pull_request",
+    observed_at: snapshot.observed_at,
+    pr_number: source.pullRequest.number,
+    pull_request_id: source.pullRequest.id,
+    repo_id: source.repository.id,
+    snapshot_id: snapshot.snapshot_id,
+    title: source.pullRequest.title,
+  });
 }
 
 function normalizeThread(

@@ -208,16 +208,7 @@ export class ModelPlaneKnowledgeService {
         expectedRevision,
         expectedEtag,
       );
-      if (
-        current.status !== "active" &&
-        current.status !== "proposed" &&
-        current.status !== "stale"
-      ) {
-        throw modelError(
-          "INVALID_KNOWLEDGE_STATE",
-          `knowledge ${knowledgeId} in ${current.status} state cannot receive an edit proposal`,
-        );
-      }
+      assertAcceptsEditProposal(knowledgeId, current.status);
 
       const operation = operationTime(this.now(), current.updatedAt);
       const transactionId = TransactionIdSchema.parse(
@@ -226,16 +217,7 @@ export class ModelPlaneKnowledgeService {
       const proposalId = NonEmptyStringSchema.parse(
         this.nextProposalId(operation.timestamp),
       );
-      if (
-        snapshot.domain.revisionProposals.some(
-          (proposal) => proposal.proposal_id === proposalId,
-        )
-      ) {
-        throw modelError(
-          "MODEL_PLANE_PROJECTION_INVALID",
-          `generated proposal ID ${proposalId} already exists`,
-        );
-      }
+      assertUnusedProposalId(snapshot, proposalId);
       const proposal = KnowledgeRevisionProposalSchema.parse({
         created_at: operation.recordedAt,
         evidence_ids: [],
@@ -273,6 +255,31 @@ export class ModelPlaneKnowledgeService {
         },
       };
     });
+  }
+}
+
+function assertAcceptsEditProposal(knowledgeId: string, status: string): void {
+  if (status !== "active" && status !== "proposed" && status !== "stale") {
+    throw modelError(
+      "INVALID_KNOWLEDGE_STATE",
+      `knowledge ${knowledgeId} in ${status} state cannot receive an edit proposal`,
+    );
+  }
+}
+
+function assertUnusedProposalId(
+  snapshot: CanonicalProjectionSnapshot,
+  proposalId: string,
+): void {
+  if (
+    snapshot.domain.revisionProposals.some(
+      (proposal) => proposal.proposal_id === proposalId,
+    )
+  ) {
+    throw modelError(
+      "MODEL_PLANE_PROJECTION_INVALID",
+      `generated proposal ID ${proposalId} already exists`,
+    );
   }
 }
 

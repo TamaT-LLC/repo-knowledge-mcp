@@ -316,50 +316,13 @@ export class CanonicalFinalizeService {
       );
     }
 
-    const thread = snapshot.domain.threads.find(
-      (candidate) =>
-        candidate.repo_id === this.repoId &&
-        candidate.thread_id === source.thread_id,
-    );
-    if (thread === undefined) {
-      throw new CanonicalFinalizeError(
-        "CURRENT_SNAPSHOT_INCOMPLETE",
-        `thread ${source.thread_id} has no current observation`,
-      );
-    }
-    if (thread.content_fingerprint !== source.content_fingerprint) {
-      throw new CanonicalFinalizeError(
-        "DISTILLATION_SOURCE_CHANGED",
-        "the review thread content changed before finalize",
-      );
-    }
-    const completeSnapshot = snapshot.domain.pullRequestSnapshots.some(
-      (candidate) =>
-        candidate.snapshot_id === thread.snapshot_id &&
-        candidate.repo_id === this.repoId &&
-        candidate.pr_number === thread.pr_number,
-    );
-    if (!completeSnapshot) {
-      throw new CanonicalFinalizeError(
-        "CURRENT_SNAPSHOT_INCOMPLETE",
-        `thread ${thread.thread_id} is not bound to a complete snapshot`,
-      );
-    }
-    const comments = snapshot.domain.comments
-      .filter(
-        (comment) =>
-          comment.thread_id === thread.thread_id &&
-          comment.snapshot_id === thread.snapshot_id &&
-          thread.comment_ids.includes(comment.comment_id),
-      )
-      .sort(compareComments);
-    if (comments.length !== thread.comment_ids.length) {
-      throw new CanonicalFinalizeError(
-        "CURRENT_SNAPSHOT_INCOMPLETE",
-        `thread ${thread.thread_id} is missing current comment observations`,
-      );
-    }
-    return { comments, job, operation, thread };
+    const thread = currentThread(snapshot, this.repoId, source);
+    return {
+      comments: currentComments(snapshot, thread),
+      job,
+      operation,
+      thread,
+    };
   }
 
   private planFinalizeTransaction(input: {
@@ -590,16 +553,6 @@ export class CanonicalFinalizeService {
       state: "skipped",
       withdrawn_evidence_ids: lifecycle.withdrawnEvidenceIds,
     });
-    const manualReview =
-      input.skipReason === "insufficient_context"
-        ? {
-            evidenceIds: activeForThread.map(
-              (evidence) => evidence.evidence_id,
-            ),
-            reason: "insufficient_context" as const,
-            required: true as const,
-          }
-        : null;
     return {
       transaction: {
         appendRecords: [...lifecycle.records, jobRecord],
@@ -608,7 +561,7 @@ export class CanonicalFinalizeService {
         transactionId: input.transactionId,
       },
       value: {
-        manual_review: manualReview,
+        manual_review: manualReviewFor(input.skipReason, activeForThread),
         reassociated_evidence_ids:
           change.kind === "reassociate"
             ? activeForThread.map((evidence) => evidence.evidence_id)
@@ -618,39 +571,16 @@ export class CanonicalFinalizeService {
     };
   }
 
-  private planEvidenceLifecycle(input: {
-    readonly comments: readonly CommentObservation[];
-    readonly groups: readonly EvidenceGroup[];
-    readonly ids: IdentifierFactory;
-    readonly operation: OperationTime;
-    readonly snapshot: CanonicalProjectionSnapshot;
-    readonly supersedeUnconfirmed: boolean;
-    readonly thread: ThreadObservation;
-    readonly transactionId: string;
-  }): PlannedEvidenceLifecycle {
+  private planEvidenceLifecycle(
+    input: EvidenceLifecycleRequest,
+  ): PlannedEvidenceLifecycle {
     const oldActive = currentActiveEvidence(
       input.snapshot,
       this.repoId,
       input.thread.thread_id,
     );
     const groupIds = new Set(input.groups.map((group) => group.knowledgeId));
-    const oldByKnowledge = new Map(
-      oldActive.map((evidence) => [evidence.knowledge_id, evidence]),
-    );
-    const active = input.groups.map((group) => {
-      const previous =
-        oldByKnowledge.get(group.knowledgeId) ??
-        (input.supersedeUnconfirmed ? oldActive[0] : undefined);
-      return buildActiveEvidence({
-        commentIds: group.commentIds,
-        comments: input.comments,
-        evidenceId: input.ids.nextEvidenceId(),
-        knowledgeId: group.knowledgeId,
-        previous,
-        repoId: this.repoId,
-        thread: input.thread,
-      });
-    });
+    const active = this.supportingEvidence(input, oldActive);
     const activeByKnowledge = new Map(
       active.map((evidence) => [evidence.knowledge_id, evidence]),
     );
@@ -706,6 +636,29 @@ export class CanonicalFinalizeService {
           .map((evidence) => evidence.evidence_id),
       ),
     };
+  }
+
+  /** Issues one evidence ID per group, in group order. */
+  private supportingEvidence(
+    input: EvidenceLifecycleRequest,
+    oldActive: readonly KnowledgeEvidence[],
+  ): readonly KnowledgeEvidence[] {
+    const oldByKnowledge = new Map(
+      oldActive.map((evidence) => [evidence.knowledge_id, evidence]),
+    );
+    return input.groups.map((group) =>
+      buildActiveEvidence({
+        commentIds: group.commentIds,
+        comments: input.comments,
+        evidenceId: input.ids.nextEvidenceId(),
+        knowledgeId: group.knowledgeId,
+        previous:
+          oldByKnowledge.get(group.knowledgeId) ??
+          (input.supersedeUnconfirmed ? oldActive[0] : undefined),
+        repoId: this.repoId,
+        thread: input.thread,
+      }),
+    );
   }
 
   private jobEventAppend(
@@ -770,6 +723,89 @@ export class CanonicalFinalizeService {
       nextProposalId: () => this.nextProposalId(timestamp),
     };
   }
+}
+
+interface EvidenceLifecycleRequest {
+  readonly comments: readonly CommentObservation[];
+  readonly groups: readonly EvidenceGroup[];
+  readonly ids: IdentifierFactory;
+  readonly operation: OperationTime;
+  readonly snapshot: CanonicalProjectionSnapshot;
+  readonly supersedeUnconfirmed: boolean;
+  readonly thread: ThreadObservation;
+  readonly transactionId: string;
+}
+
+/** The thread as last observed, still holding what the job distilled. */
+function currentThread(
+  snapshot: CanonicalProjectionSnapshot,
+  repoId: string,
+  source: CanonicalFinalizeSourceBinding,
+): ThreadObservation {
+  const thread = snapshot.domain.threads.find(
+    (candidate) =>
+      candidate.repo_id === repoId && candidate.thread_id === source.thread_id,
+  );
+  if (thread === undefined) {
+    throw new CanonicalFinalizeError(
+      "CURRENT_SNAPSHOT_INCOMPLETE",
+      `thread ${source.thread_id} has no current observation`,
+    );
+  }
+  if (thread.content_fingerprint !== source.content_fingerprint) {
+    throw new CanonicalFinalizeError(
+      "DISTILLATION_SOURCE_CHANGED",
+      "the review thread content changed before finalize",
+    );
+  }
+  const completeSnapshot = snapshot.domain.pullRequestSnapshots.some(
+    (candidate) =>
+      candidate.snapshot_id === thread.snapshot_id &&
+      candidate.repo_id === repoId &&
+      candidate.pr_number === thread.pr_number,
+  );
+  if (!completeSnapshot) {
+    throw new CanonicalFinalizeError(
+      "CURRENT_SNAPSHOT_INCOMPLETE",
+      `thread ${thread.thread_id} is not bound to a complete snapshot`,
+    );
+  }
+  return thread;
+}
+
+function currentComments(
+  snapshot: CanonicalProjectionSnapshot,
+  thread: ThreadObservation,
+): readonly CommentObservation[] {
+  const comments = snapshot.domain.comments
+    .filter(
+      (comment) =>
+        comment.thread_id === thread.thread_id &&
+        comment.snapshot_id === thread.snapshot_id &&
+        thread.comment_ids.includes(comment.comment_id),
+    )
+    .sort(compareComments);
+  if (comments.length !== thread.comment_ids.length) {
+    throw new CanonicalFinalizeError(
+      "CURRENT_SNAPSHOT_INCOMPLETE",
+      `thread ${thread.thread_id} is missing current comment observations`,
+    );
+  }
+  return comments;
+}
+
+/** Evidence stays active when context was missing, so a person must look. */
+function manualReviewFor(
+  skipReason: SkipReason,
+  activeForThread: readonly KnowledgeEvidence[],
+): CanonicalSkipFinalizeResult["manual_review"] {
+  return skipReason === "insufficient_context"
+    ? {
+        evidenceIds: activeForThread.map((evidence) => evidence.evidence_id),
+        reason: "insufficient_context",
+        required: true,
+      }
+    : null;
 }
 
 /** What a skip does to the evidence the thread already supports. */

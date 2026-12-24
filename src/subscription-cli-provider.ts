@@ -219,9 +219,42 @@ export class SubscriptionCliProviderAdapter implements LlmProviderAdapter {
     model: string,
     temporaryDirectory: string,
   ): Promise<StructuredCompletionResponse> {
-    let invocation: SubscriptionCliInvocation;
+    const invocation = await this.prepareInvocation(
+      request,
+      model,
+      temporaryDirectory,
+    );
+    const result = await this.runInvocation(
+      invocation,
+      request.signal,
+      temporaryDirectory,
+    );
+    const parsed = await this.parseInvocationOutput(invocation, result);
+    const outputText = parsed.outputText.trim();
+    if (outputText.length === 0) {
+      throw this.error(
+        "PROVIDER_RESPONSE_INVALID",
+        `${this.definition.displayName} CLI returned empty structured output`,
+      );
+    }
+    const resolvedModel =
+      optionalNonEmpty(parsed.model, "response model") ?? model;
+    const responseId = optionalNonEmpty(parsed.responseId, "responseId");
+    return {
+      model: resolvedModel,
+      outputText,
+      provider: this.provider,
+      ...(responseId === undefined ? {} : { responseId }),
+    };
+  }
+
+  private async prepareInvocation(
+    request: StructuredCompletionRequest,
+    model: string,
+    temporaryDirectory: string,
+  ): Promise<SubscriptionCliInvocation> {
     try {
-      invocation = await this.definition.createInvocation({
+      return await this.definition.createInvocation({
         environment: subscriptionOnlyEnvironment(
           this.environment,
           {},
@@ -239,7 +272,13 @@ export class SubscriptionCliProviderAdapter implements LlmProviderAdapter {
         error,
       );
     }
+  }
 
+  private async runInvocation(
+    invocation: SubscriptionCliInvocation,
+    signal: AbortSignal | undefined,
+    temporaryDirectory: string,
+  ): Promise<BufferedCommandResult> {
     let result: BufferedCommandResult;
     try {
       result = await this.executor({
@@ -253,7 +292,7 @@ export class SubscriptionCliProviderAdapter implements LlmProviderAdapter {
         executable: this.executable,
         ...(invocation.input === undefined ? {} : { input: invocation.input }),
         maxBuffer: this.maxBufferBytes,
-        ...(request.signal === undefined ? {} : { signal: request.signal }),
+        ...(signal === undefined ? {} : { signal }),
         shell: false,
         timeout: this.timeoutMs,
       });
@@ -263,10 +302,15 @@ export class SubscriptionCliProviderAdapter implements LlmProviderAdapter {
     if (result.failed || (result.exitCode ?? 0) !== 0) {
       throw this.commandError(result);
     }
+    return result;
+  }
 
-    let parsed: SubscriptionCliParsedOutput;
+  private async parseInvocationOutput(
+    invocation: SubscriptionCliInvocation,
+    result: BufferedCommandResult,
+  ): Promise<SubscriptionCliParsedOutput> {
     try {
-      parsed = await invocation.parseOutput(result);
+      return await invocation.parseOutput(result);
     } catch (error) {
       if (error instanceof SubscriptionCliOutputError) {
         throw this.error(error.code, error.message, error);
@@ -278,22 +322,6 @@ export class SubscriptionCliProviderAdapter implements LlmProviderAdapter {
         error,
       );
     }
-    const outputText = parsed.outputText.trim();
-    if (outputText.length === 0) {
-      throw this.error(
-        "PROVIDER_RESPONSE_INVALID",
-        `${this.definition.displayName} CLI returned empty structured output`,
-      );
-    }
-    const resolvedModel =
-      optionalNonEmpty(parsed.model, "response model") ?? model;
-    const responseId = optionalNonEmpty(parsed.responseId, "responseId");
-    return {
-      model: resolvedModel,
-      outputText,
-      provider: this.provider,
-      ...(responseId === undefined ? {} : { responseId }),
-    };
   }
 
   private commandError(

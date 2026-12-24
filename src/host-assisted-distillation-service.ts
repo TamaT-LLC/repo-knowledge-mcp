@@ -292,12 +292,40 @@ export class HostAssistedDistillationService {
         "the review source changed while merge candidates were prepared",
       );
     }
+    this.assertLeaseStillHeld(currentJob, lease);
+
+    const candidateSetSha256 = computeCandidateSetSha256(candidates);
+    const finalizeHandle = this.issueFinalizeHandle({
+      candidate_set_sha256: candidateSetSha256,
+      content_fingerprint: currentSource.contentFingerprint,
+      distillation_key: currentJob.distillation_key,
+      expires_at: lease.expires_at,
+      job_id: lease.job_id,
+      lease_generation: lease.lease_generation,
+      match_set_digest: matches.match_set_digest,
+      possible_matches: matches.possible_matches,
+      request_sha256: receipt.request_sha256,
+      source_snapshot_id: currentSource.snapshotId,
+    });
+
+    return {
+      candidate_set_sha256: candidateSetSha256,
+      candidates,
+      expires_at: lease.expires_at,
+      finalize_handle: finalizeHandle,
+      job_id: lease.job_id,
+      lease_generation: lease.lease_generation,
+      lease_token: lease.lease_token,
+      match_set_digest: matches.match_set_digest,
+      phase: "finalize",
+      possible_matches: matches.possible_matches,
+      thread_fingerprint: currentSource.contentFingerprint,
+    };
+  }
+
+  private assertLeaseStillHeld(job: DistillJob, lease: DistillJobLease): void {
     try {
-      assertCurrentDistillJobLease(
-        currentJob,
-        lease,
-        operationTimestamp(this.now),
-      );
+      assertCurrentDistillJobLease(job, lease, operationTimestamp(this.now));
     } catch (error) {
       if (
         error instanceof DistillJobCoordinatorError &&
@@ -311,22 +339,13 @@ export class HostAssistedDistillationService {
       }
       throw error;
     }
+  }
 
-    const candidateSetSha256 = computeCandidateSetSha256(candidates);
-    let issued: ReturnType<RuntimeFinalizeContextStore["issue"]>;
+  private issueFinalizeHandle(
+    context: Parameters<RuntimeFinalizeContextStore["issue"]>[0],
+  ): ReturnType<RuntimeFinalizeContextStore["issue"]>["handle"] {
     try {
-      issued = this.finalizeContexts.issue({
-        candidate_set_sha256: candidateSetSha256,
-        content_fingerprint: currentSource.contentFingerprint,
-        distillation_key: currentJob.distillation_key,
-        expires_at: lease.expires_at,
-        job_id: lease.job_id,
-        lease_generation: lease.lease_generation,
-        match_set_digest: matches.match_set_digest,
-        possible_matches: matches.possible_matches,
-        request_sha256: receipt.request_sha256,
-        source_snapshot_id: currentSource.snapshotId,
-      });
+      return this.finalizeContexts.issue(context).handle;
     } catch (error) {
       if (
         error instanceof RuntimeFinalizeContextStoreError &&
@@ -340,20 +359,6 @@ export class HostAssistedDistillationService {
       }
       throw error;
     }
-
-    return {
-      candidate_set_sha256: candidateSetSha256,
-      candidates,
-      expires_at: lease.expires_at,
-      finalize_handle: issued.handle,
-      job_id: lease.job_id,
-      lease_generation: lease.lease_generation,
-      lease_token: lease.lease_token,
-      match_set_digest: matches.match_set_digest,
-      phase: "finalize",
-      possible_matches: matches.possible_matches,
-      thread_fingerprint: currentSource.contentFingerprint,
-    };
   }
 
   private currentSource(

@@ -134,7 +134,6 @@ const PullRequestListPageDataSchema = compileWhenHot(
 );
 
 type PullRequestListNode = z.infer<typeof PullRequestListNodeSchema>;
-type PullRequestListPageData = z.infer<typeof PullRequestListPageDataSchema>;
 
 export interface UpdatedPullRequestRef {
   readonly id: string;
@@ -267,6 +266,33 @@ export class GitHubPullRequestEnumerator {
     return serverMs - this.updateSettleMs;
   }
 
+  private async fetchPullRequestListPage(
+    request: {
+      readonly cursor: string | null;
+      readonly name: string;
+      readonly owner: string;
+    },
+    operation: string,
+  ) {
+    const { cursor, name, owner } = request;
+    const data = await executeGhGraphql({
+      ghRunner: this.ghRunner,
+      integerVariables: { pageSize: this.pageSize },
+      operation,
+      query:
+        cursor === null
+          ? LIST_UPDATED_PULL_REQUESTS_QUERY
+          : LIST_UPDATED_PULL_REQUESTS_PAGE_QUERY,
+      schema: PullRequestListPageDataSchema,
+      stringVariables: {
+        name,
+        owner,
+        ...(cursor === null ? {} : { after: cursor }),
+      },
+    });
+    return requireGraphqlRepository(data.repository, operation);
+  }
+
   /** Restarts from the same sync boundary after an incoherent listing. */
   private async enumerateStablePullRequestList(
     boundary: SyncBoundary,
@@ -284,28 +310,16 @@ export class GitHubPullRequestEnumerator {
     const seenCursors = new Set<string>();
     let pages = 0;
     do {
-      const operation: string =
-        cursor === null ? "initial pullRequests page" : "pullRequests page";
       if (cursor !== null) {
         assertFreshConnectionCursor(cursor, seenCursors, "pullRequests");
       }
       assertConnectionPageBudget(++pages, "pullRequests");
-      const data: PullRequestListPageData = await executeGhGraphql({
-        ghRunner: this.ghRunner,
-        integerVariables: { pageSize: this.pageSize },
+      const operation: string =
+        cursor === null ? "initial pullRequests page" : "pullRequests page";
+      const page = await this.fetchPullRequestListPage(
+        { cursor, name, owner },
         operation,
-        query:
-          cursor === null
-            ? LIST_UPDATED_PULL_REQUESTS_QUERY
-            : LIST_UPDATED_PULL_REQUESTS_PAGE_QUERY,
-        schema: PullRequestListPageDataSchema,
-        stringVariables: {
-          name,
-          owner,
-          ...(cursor === null ? {} : { after: cursor }),
-        },
-      });
-      const page = requireGraphqlRepository(data.repository, operation);
+      );
       repository = mergeRepositoryIdentity(repository, page, operation);
       const exhausted = !traversal.append(page.pullRequests.nodes, operation);
       // Validate pageInfo even on the boundary-reaching page so a malformed
