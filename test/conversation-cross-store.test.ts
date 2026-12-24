@@ -189,7 +189,9 @@ async function recordConflict(
 
 describe("M4-AC-040: recording contradictions across stores", () => {
   it("records a global job's contradiction of a repository rule in the global store only", async () => {
-    const target = await harness.writeRule("R_app");
+    const target = await harness.writeRule("R_app", {
+      updated_at: "2026-10-01T00:00:00.000Z",
+    });
     const before = await canonicalDigest("R_app");
     const { result } = await harness.mergeRound({
       decision: { relation: "contradicts", target_id: target },

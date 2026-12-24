@@ -297,7 +297,10 @@ export function planConversationFinalize(
   const supportsOf = (entry: ConversationExtractCandidate) =>
     entry.candidate.evidence.filter((item) => item.polarity === "supports");
 
-  /** Whether a candidate's newest support is newer than its target's. */
+  /**
+   * Whether a candidate's newest support is newer than its target's. A target
+   * without evidence dates from `writtenAt`; without that, it is older.
+   */
   const isNewerThan = (
     entry: ConversationExtractCandidate,
     targetId: string,
@@ -305,6 +308,7 @@ export function planConversationFinalize(
       CanonicalProjectionSnapshot["domain"],
       "conversationEvidence" | "evidence"
     >,
+    writtenAt?: string,
   ): boolean => {
     const candidateLatest = latest(
       supportsOf(entry).flatMap((item) => {
@@ -314,7 +318,7 @@ export function planConversationFinalize(
         return record === undefined ? [] : [record.timestamp];
       }),
     );
-    const targetLatest = latest([
+    const supportedAt = [
       ...target.conversationEvidence
         .filter(
           (item) =>
@@ -328,7 +332,12 @@ export function planConversationFinalize(
           (item) => item.knowledge_id === targetId && item.status === "active",
         )
         .map((item) => item.observed_at),
-    ]);
+    ];
+    const targetLatest = latest(
+      supportedAt.length === 0 && writtenAt !== undefined
+        ? [writtenAt]
+        : supportedAt,
+    );
     return (
       targetLatest === null ||
       (candidateLatest !== null && candidateLatest > targetLatest)
@@ -362,11 +371,15 @@ export function planConversationFinalize(
       crossStoreLinks.push(relationId);
       return;
     }
+    const { domain: remoteDomain } = remote.view.snapshot;
+    const target = remoteDomain.knowledge.find(
+      (knowledge) => knowledge.id === targetId,
+    )!;
     appendEvidence(
       CONVERSATION_RECORD_TYPES.crossStoreConflictRecorded,
       ConversationCrossStoreConflictSchema.parse({
         ...link,
-        newer_side: isNewerThan(entry, targetId, remote.view.snapshot.domain)
+        newer_side: isNewerThan(entry, targetId, remoteDomain, target.updatedAt)
           ? "local"
           : "remote",
       }),
