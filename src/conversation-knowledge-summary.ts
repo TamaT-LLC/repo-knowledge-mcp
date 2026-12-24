@@ -160,7 +160,8 @@ export function conversationKnowledgeStats(
     readonly snapshot: CanonicalProjectionSnapshot;
     readonly storeId: string;
   }[],
-  thresholds: ConversationThresholds,
+  /** Null when no rule can be held, so that they were not read. */
+  thresholds: ConversationThresholds | null,
 ): ConversationKnowledgeStats {
   return {
     by_human_tier: conversationTierCounts(
@@ -172,11 +173,14 @@ export function conversationKnowledgeStats(
         ].flat(),
       ),
     ),
-    held: stores.reduce(
-      (total, { snapshot, storeId }) =>
-        total + heldKnowledgeIds(snapshot, storeId, thresholds).size,
-      0,
-    ),
+    held:
+      thresholds === null
+        ? 0
+        : stores.reduce(
+            (total, { snapshot, storeId }) =>
+              total + heldKnowledgeIds(snapshot, storeId, thresholds).size,
+            0,
+          ),
     knowledge: stores.reduce(
       (total, { snapshot }) =>
         total +

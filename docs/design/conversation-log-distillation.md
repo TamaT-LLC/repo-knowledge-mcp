@@ -670,7 +670,7 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - 閾値の判定は `src/conversation-threshold.ts` に一つだけ置き、job 作成と保留の両方が使う。projection はナレッジごとに、判定に要る件数と真偽値（実セッション数、強いセッションの有無、リポジトリのないプロジェクトだけか）を持ち、閾値そのものは持たない。列の内容が変わるため `PROJECTION_SCHEMA_VERSION` は `7` になる
 - 10 分以内の実セッションがある擬似セッションの evidence は、閾値だけでなく、表示するセッション数と `evidence_count` にも数えない
 - 保留の対象は、会話由来で `proposed` のナレッジだけとする。`stale` は inbox に出す。active な PR evidence を持つものも保留にしない。閾値は会話だけの根拠の強さを測るもので、レビューで指摘されたルールを隠す理由にならないためである。会話由来の revision proposal は、閾値を満たした job が作るため保留の対象にしない
-- 閾値は、判定の対象があるときだけ `conversation-distillation.json` から読む。設定ファイルが壊れていて判定できない場合は、既定値で代用せずに設定のエラーを返す
+- 閾値は、判定の対象があるときだけ（inbox と `stats` のどちらでも）`conversation-distillation.json` から読む。設定ファイルが壊れていて判定できない場合は、既定値で代用せずに設定のエラーを返す
 - グローバルストアのルールを確認する手段がなかったため、`repo-knowledge review --global` を加えた。表示と操作はリポジトリの review と同じである。グローバルストアがなければ空の inbox とし、ストアを作らない
 - 表示は既存の review に合わせて英語とする。「削除済み」は `Deleted`、「期限切れ」は `Expired`、「人の発言の根拠なし」は `No human utterance supports this`、「相手が見つからない」は `Counterpart not found`、「同じクラスタの既存ルール」は `Existing rules of the same cluster` と出す
 - 発言と文脈は先頭の 500 字までを表示し、残りの字数を示す。並べて表示する相手のルールの根拠は、新しい順に 3 件までとする

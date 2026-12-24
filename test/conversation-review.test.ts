@@ -413,7 +413,13 @@ describe("held rules (design: 保留)", () => {
       code: "CONVERSATION_CONFIG_INVALID",
     });
     expect(await items()).toHaveLength(1);
+    const active = await conversationRule("R_app", { status: "active" });
+    await addEvidence("R_app", evidenceOf(active, 1));
+    expect(await stats()).toMatchObject({ held: 0, knowledge: 1 });
     await conversationRule("R_app");
+    await expect(stats()).rejects.toMatchObject({
+      code: "CONVERSATION_CONFIG_INVALID",
+    });
     await expect(items()).rejects.toMatchObject({
       code: "CONVERSATION_CONFIG_INVALID",
     });
