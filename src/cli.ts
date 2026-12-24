@@ -615,7 +615,7 @@ async function executeDistillConversations(
 }
 
 const RESET_KEY_CONFIRMATION =
-  "Replace the conversation key and discard stored utterances, episodes, checkpoints and the route cache? Purge conditions are kept; the next ingest re-reads the sources, so only utterances whose source logs still exist come back.";
+  "Replace the conversation key and discard stored utterances, episodes, grouping labels, checkpoints and the route cache? Purge conditions are kept; the next ingest re-reads the sources, so only utterances whose source logs still exist come back.";
 
 async function executeConversationCommand(
   command: Extract<

@@ -1124,6 +1124,11 @@ export class ConversationStore {
     return this.#readJsonl(FILES.episodes, EpisodesFileRecordSchema);
   }
 
+  /** Every record in `grouping-runs.jsonl`. */
+  async readGroupingRecords(): Promise<GroupingRecord[]> {
+    return this.#readJsonl(FILES.groupingRuns, GroupingRecordSchema);
+  }
+
   async #readJsonl<T>(file: string, schema: z.ZodType<T>): Promise<T[]> {
     const records: T[] = [];
     if (!(await this.#directoryExists())) return records;
@@ -1232,8 +1237,7 @@ export class ConversationStore {
         return key;
       },
       readEpisodes: () => this.readEpisodes(),
-      readGroupingRecords: () =>
-        this.#readJsonl(FILES.groupingRuns, GroupingRecordSchema),
+      readGroupingRecords: () => this.readGroupingRecords(),
       readRecords: () => this.readRecords(),
     };
   }
@@ -1662,7 +1666,28 @@ export class ConversationStore {
         damaged.push(error.file!);
         return fallback;
       });
-    let episodesUnreadable: "denied" | "unsafe" | null = null;
+    // Not a regular file, or not readable: refused as on every read, but
+    // only what the file holds is lost, not the rest of status.
+    const unreadable = new Map<string, "denied" | "unsafe">();
+    const orUnreadable = <T>(
+      file: string,
+      read: Promise<T>,
+    ): Promise<T | null> =>
+      read.catch((error: unknown) => {
+        const code = (error as { code?: unknown }).code;
+        if (
+          error instanceof ConversationStoreError &&
+          code === "CONVERSATION_DATA_PATH_UNSAFE"
+        ) {
+          unreadable.set(file, "unsafe");
+          return null;
+        }
+        if (code === "EACCES" || code === "EPERM") {
+          unreadable.set(file, "denied");
+          return null;
+        }
+        throw error;
+      });
     const projects: (UtteranceRecord["project"] & { readonly id: string })[] =
       [];
     const supersededIds = new Set<string>();
@@ -1703,27 +1728,14 @@ export class ConversationStore {
             null,
           ),
           orDamaged<EpisodesFileRecord[] | null>(
-            this.readEpisodes().catch((error: unknown) => {
-              // Not a regular file, or not readable: refused as on every
-              // read, but only the cluster count is lost, not the rest of
-              // status.
-              const code = (error as { code?: unknown }).code;
-              if (
-                error instanceof ConversationStoreError &&
-                code === "CONVERSATION_DATA_PATH_UNSAFE"
-              ) {
-                episodesUnreadable = "unsafe";
-                return null;
-              }
-              if (code === "EACCES" || code === "EPERM") {
-                episodesUnreadable = "denied";
-                return null;
-              }
-              throw error;
-            }),
+            orUnreadable(FILES.episodes, this.readEpisodes()),
             null,
           ),
           orDamaged(this.readTransmissionTotals(), { ...NO_TRANSMISSION }),
+          orDamaged(
+            orUnreadable(FILES.groupingRuns, this.readGroupingRecords()),
+            null,
+          ),
         ])
       : ([
           { key_id: null, state: "missing" },
@@ -1759,23 +1771,18 @@ export class ConversationStore {
       transmitted_characters: transmitted,
       warnings: [
         ...status.warnings,
-        ...(episodesUnreadable === "unsafe"
-          ? [
-              {
-                code: "CONVERSATION_DATA_PATH_UNSAFE",
-                message: `${FILES.episodes} is not a regular file; clusters are not counted.`,
-                remedy: `Restore ${FILES.episodes} as a regular file, or move it aside so the next distill-conversations clusters every utterance again`,
-              },
-            ]
-          : episodesUnreadable === "denied"
-            ? [
-                {
-                  code: "CONVERSATION_DATA_UNREADABLE",
-                  message: `${FILES.episodes} cannot be read by this user; clusters are not counted.`,
-                  remedy: `Give this user read and write access to ${FILES.episodes} (mode 0600, owned by this user)`,
-                },
-              ]
-            : []),
+        ...unreadableWarnings(
+          FILES.episodes,
+          unreadable,
+          "clusters are not counted",
+          "clusters every utterance again",
+        ),
+        ...unreadableWarnings(
+          FILES.groupingRuns,
+          unreadable,
+          "clusters cannot be joined by label",
+          "labels clusters again",
+        ),
         ...filesWithUnknownFormat(read).map((file) => ({
           code: "CONVERSATION_SOURCE_FORMAT_UNKNOWN",
           // The file name only: the directories above it name the user.
@@ -2353,6 +2360,34 @@ function unsafeKeyRemedy(unsafe: UnsafeKeyFile): string {
   return unsafe.reason === "owner"
     ? `run chown on ${unsafe.file} in the conversations directory to your user, then repo-knowledge conversations reset-key`
     : `run chmod 600 on ${unsafe.file} in the conversations directory after confirming nobody else read it, then repo-knowledge conversations reset-key`;
+}
+
+function unreadableWarnings(
+  file: string,
+  unreadable: ReadonlyMap<string, "denied" | "unsafe">,
+  effect: string,
+  startingOver: string,
+): ConversationWarning[] {
+  switch (unreadable.get(file)) {
+    case "unsafe":
+      return [
+        {
+          code: "CONVERSATION_DATA_PATH_UNSAFE",
+          message: `${file} is not a regular file; ${effect}.`,
+          remedy: `Restore ${file} as a regular file, or move it aside so the next distill-conversations ${startingOver}`,
+        },
+      ];
+    case "denied":
+      return [
+        {
+          code: "CONVERSATION_DATA_UNREADABLE",
+          message: `${file} cannot be read by this user; ${effect}.`,
+          remedy: `Give this user read and write access to ${file} (mode 0600, owned by this user)`,
+        },
+      ];
+    case undefined:
+      return [];
+  }
 }
 
 /** Clusters that hold an episode, merged ones counted once. */
