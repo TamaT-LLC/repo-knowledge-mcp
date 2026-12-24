@@ -123,124 +123,20 @@ export async function checkTransmissionConfiguration(
       config.mergeClassifier.mode === "jev" &&
       policy.allowCloudMergeClassification,
   });
-  const mergeClassifier = config.mergeClassifier;
-  if (
-    mergeClassifier.mode === "provider" &&
-    policy.allowCloudMergeClassification
-  ) {
-    addMergeClassifier({
-      id: "config.merge_classifier_transmission",
-      message:
-        "Jev cloud consent is true while the provider merge classifier is selected.",
-      remedy:
-        "Set the applicable repoPolicies.<owner/name>.allowCloudMergeClassification or global mergeClassifier.allowCloudTransmission to false, or select Jev intentionally.",
-      status: "warn",
-    });
-  } else if (
-    mergeClassifier.mode === "jev" &&
-    !policy.allowCloudMergeClassification
-  ) {
-    addMergeClassifier({
-      id: "config.merge_classifier_transmission",
-      message:
-        "Jev merge classification is configured but cloud transmission consent is false.",
-      remedy:
-        "Use provider mode, or review the applicable repoPolicies.<owner/name>.allowCloudMergeClassification override and global mergeClassifier.allowCloudTransmission consent.",
-      status: "warn",
-    });
-  } else if (mergeClassifier.mode === "jev" && typesafeCredential === null) {
-    addMergeClassifier({
-      id: "config.merge_classifier_transmission",
-      message: "Jev merge classification has no TypeSafe API credential.",
-      remedy:
-        "Set TYPESAFE_API_KEY or save the credential in the macOS Keychain, then rerun doctor.",
-      status: "fail",
-    });
-  } else {
-    addMergeClassifier({
-      details:
-        mergeClassifier.mode === "jev"
-          ? {
-              credential: typesafeCredential?.source,
-              minimum_same_confidence: mergeClassifier.minimumSameConfidence,
-              model: mergeClassifier.model,
-            }
-          : { mode: "provider" },
-      id: "config.merge_classifier_transmission",
-      message:
-        mergeClassifier.mode === "jev"
-          ? "Jev merge classification has explicit consent, model, and API credential."
-          : "Jev merge classification is safely disabled.",
-      status: "pass",
-    });
-  }
-
-  const provider = config.llm;
-  if (provider.mode === "disabled" && policy.allowCloudTransmission) {
-    addProvider({
-      id: "config.provider_transmission",
-      message:
-        "Cloud transmission consent is true while the provider mode is disabled.",
-      remedy:
-        "Set the applicable repoPolicies.<owner/name>.allowCloudTransmission or global llm.allowCloudTransmission to false, or configure mode and model intentionally.",
-      status: "warn",
-    });
-  } else if (provider.mode !== "disabled" && !policy.allowCloudTransmission) {
-    const definition = getLlmProviderDefinition(provider.mode);
-    addProvider({
-      id: "config.provider_transmission",
-      message: `${definition.displayName} mode is configured but cloud transmission consent is false; provider calls remain disabled.`,
-      remedy:
-        "Either set mode to disabled, or review the applicable repoPolicies.<owner/name>.allowCloudTransmission override and global llm.allowCloudTransmission consent.",
-      status: "warn",
-    });
-  } else if (
-    provider.mode !== "disabled" &&
-    policy.allowCloudTransmission &&
-    provider.model === null
-  ) {
-    const definition = getLlmProviderDefinition(provider.mode);
-    addProvider({
-      id: "config.provider_transmission",
-      message: `Enabled ${definition.displayName} transmission has no configured model.`,
-      remedy: "Set llm.model before running provider distillation.",
-      status: "fail",
-    });
-  } else if (provider.mode !== "disabled") {
-    const definition = getLlmProviderDefinition(provider.mode);
-    const subscription = await subscriptionInspector.inspect(provider.mode);
-    if (!subscription.cliAvailable) {
-      addProvider({
-        id: "config.provider_transmission",
-        message: `Enabled ${definition.displayName} transmission cannot find the ${definition.cliExecutable} CLI.`,
-        remedy: `Install ${definition.displayName}, then run ${definition.loginCommand}.`,
-        status: "fail",
-      });
-    } else if (!subscription.authenticated) {
-      addProvider({
-        id: "config.provider_transmission",
-        message: `Enabled ${definition.displayName} transmission has no usable subscription login.`,
-        remedy: `Run ${definition.loginCommand} and choose subscription sign-in, then rerun doctor.`,
-        status: "fail",
-      });
-    } else {
-      addProvider({
-        details: {
-          authentication: subscription.method ?? "subscription",
-          cli: definition.cliExecutable,
-        },
-        id: "config.provider_transmission",
-        message: `${definition.displayName} mode, model, consent, and subscription login are coherent.`,
-        status: "pass",
-      });
-    }
-  } else {
-    addProvider({
-      id: "config.provider_transmission",
-      message: "Provider transmission is safely disabled.",
-      status: "pass",
-    });
-  }
+  addMergeClassifier(
+    mergeClassifierTransmissionCheck(
+      config.mergeClassifier,
+      policy.allowCloudMergeClassification,
+      typesafeCredential,
+    ),
+  );
+  addProvider(
+    await providerTransmissionCheck(
+      config.llm,
+      policy.allowCloudTransmission,
+      subscriptionInspector,
+    ),
+  );
 
   const host = config.hostAssistedDistillation;
   /** Annotates host-assisted diagnostics with their storage-wide consent scope. */
@@ -253,24 +149,151 @@ export async function checkTransmissionConfiguration(
       },
       message: `${check.message} Host-assisted consent is global-only for all repositories sharing this storage, including future repositories; there is no repository override. External-distillation opt-out does not disable normal approved-rule outputs to a connected MCP client.`,
     });
+  addHost(hostAssistedTransmissionCheck(host));
+}
+
+function mergeClassifierTransmissionCheck(
+  mergeClassifier: RepoKnowledgeConfig["mergeClassifier"],
+  allowed: boolean,
+  typesafeCredential: ResolvedTypeSafeCredential | null,
+): DoctorCheck {
+  if (mergeClassifier.mode === "provider" && allowed) {
+    return {
+      id: "config.merge_classifier_transmission",
+      message:
+        "Jev cloud consent is true while the provider merge classifier is selected.",
+      remedy:
+        "Set the applicable repoPolicies.<owner/name>.allowCloudMergeClassification or global mergeClassifier.allowCloudTransmission to false, or select Jev intentionally.",
+      status: "warn",
+    };
+  }
+  if (mergeClassifier.mode === "jev" && !allowed) {
+    return {
+      id: "config.merge_classifier_transmission",
+      message:
+        "Jev merge classification is configured but cloud transmission consent is false.",
+      remedy:
+        "Use provider mode, or review the applicable repoPolicies.<owner/name>.allowCloudMergeClassification override and global mergeClassifier.allowCloudTransmission consent.",
+      status: "warn",
+    };
+  }
+  if (mergeClassifier.mode === "jev" && typesafeCredential === null) {
+    return {
+      id: "config.merge_classifier_transmission",
+      message: "Jev merge classification has no TypeSafe API credential.",
+      remedy:
+        "Set TYPESAFE_API_KEY or save the credential in the macOS Keychain, then rerun doctor.",
+      status: "fail",
+    };
+  }
+  return {
+    details:
+      mergeClassifier.mode === "jev"
+        ? {
+            credential: typesafeCredential?.source,
+            minimum_same_confidence: mergeClassifier.minimumSameConfidence,
+            model: mergeClassifier.model,
+          }
+        : { mode: "provider" },
+    id: "config.merge_classifier_transmission",
+    message:
+      mergeClassifier.mode === "jev"
+        ? "Jev merge classification has explicit consent, model, and API credential."
+        : "Jev merge classification is safely disabled.",
+    status: "pass",
+  };
+}
+
+async function providerTransmissionCheck(
+  provider: RepoKnowledgeConfig["llm"],
+  allowed: boolean,
+  subscriptionInspector: LlmSubscriptionInspectorLike,
+): Promise<DoctorCheck> {
+  if (provider.mode === "disabled" && allowed) {
+    return {
+      id: "config.provider_transmission",
+      message:
+        "Cloud transmission consent is true while the provider mode is disabled.",
+      remedy:
+        "Set the applicable repoPolicies.<owner/name>.allowCloudTransmission or global llm.allowCloudTransmission to false, or configure mode and model intentionally.",
+      status: "warn",
+    };
+  }
+  if (provider.mode !== "disabled" && !allowed) {
+    const definition = getLlmProviderDefinition(provider.mode);
+    return {
+      id: "config.provider_transmission",
+      message: `${definition.displayName} mode is configured but cloud transmission consent is false; provider calls remain disabled.`,
+      remedy:
+        "Either set mode to disabled, or review the applicable repoPolicies.<owner/name>.allowCloudTransmission override and global llm.allowCloudTransmission consent.",
+      status: "warn",
+    };
+  }
+  if (provider.mode !== "disabled" && allowed && provider.model === null) {
+    const definition = getLlmProviderDefinition(provider.mode);
+    return {
+      id: "config.provider_transmission",
+      message: `Enabled ${definition.displayName} transmission has no configured model.`,
+      remedy: "Set llm.model before running provider distillation.",
+      status: "fail",
+    };
+  }
+  if (provider.mode !== "disabled") {
+    const definition = getLlmProviderDefinition(provider.mode);
+    const subscription = await subscriptionInspector.inspect(provider.mode);
+    if (!subscription.cliAvailable) {
+      return {
+        id: "config.provider_transmission",
+        message: `Enabled ${definition.displayName} transmission cannot find the ${definition.cliExecutable} CLI.`,
+        remedy: `Install ${definition.displayName}, then run ${definition.loginCommand}.`,
+        status: "fail",
+      };
+    }
+    if (!subscription.authenticated) {
+      return {
+        id: "config.provider_transmission",
+        message: `Enabled ${definition.displayName} transmission has no usable subscription login.`,
+        remedy: `Run ${definition.loginCommand} and choose subscription sign-in, then rerun doctor.`,
+        status: "fail",
+      };
+    }
+    return {
+      details: {
+        authentication: subscription.method ?? "subscription",
+        cli: definition.cliExecutable,
+      },
+      id: "config.provider_transmission",
+      message: `${definition.displayName} mode, model, consent, and subscription login are coherent.`,
+      status: "pass",
+    };
+  }
+  return {
+    id: "config.provider_transmission",
+    message: "Provider transmission is safely disabled.",
+    status: "pass",
+  };
+}
+
+function hostAssistedTransmissionCheck(
+  host: RepoKnowledgeConfig["hostAssistedDistillation"],
+): DoctorCheck {
   if (host.enabled !== host.allowReviewContentTransmission) {
-    addHost({
+    return {
       id: "config.host_assisted_transmission",
       message:
         "Host-assisted mode requires both enabled and allowReviewContentTransmission; review content remains unavailable.",
       remedy:
         "Set both host-assisted consent fields to false, or intentionally enable both after reviewing disclosure.",
       status: "warn",
-    });
-  } else {
-    addHost({
-      id: "config.host_assisted_transmission",
-      message: host.enabled
-        ? "Host-assisted transmission has both required opt-ins."
-        : "Host-assisted transmission is safely disabled.",
-      status: "pass",
-    });
+    };
   }
+  return {
+    id: "config.host_assisted_transmission",
+    message: host.enabled
+      ? "Host-assisted transmission has both required opt-ins."
+      : "Host-assisted transmission is safely disabled.",
+    status: "pass",
+  };
 }
 
 /** Adds consent provenance and the evaluated repository scope to a diagnostic check. */
