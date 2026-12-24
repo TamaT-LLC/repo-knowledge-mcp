@@ -656,42 +656,36 @@ export function collectSetupTrustCandidates(
   comments: readonly CommentObservation[],
   config: RepoKnowledgeConfig,
 ): readonly SetupTrustCandidate[] {
-  const humans = comments.filter(isSetupHumanObservation);
-  const actorsByLogin = new Map<string, Set<string>>();
-  for (const comment of humans) {
-    const actorId = comment.actor.actor_id!;
-    const login = comment.actor.login!;
-    addSetValue(actorsByLogin, login, actorId);
-  }
-
-  const observationsByActor = new Map<
-    string,
-    Array<{ login: string; observedAt: string; updatedAt: string }>
-  >();
-  for (const comment of humans) {
-    const actorId = comment.actor.actor_id!;
-    const login = comment.actor.login!;
-    if (actorsByLogin.get(login)?.size !== 1) continue;
-    const observations = observationsByActor.get(actorId) ?? [];
-    observations.push({
-      login,
-      observedAt: comment.observed_at,
-      updatedAt: comment.updated_at,
-    });
-    observationsByActor.set(actorId, observations);
-  }
-  return [...observationsByActor.entries()]
-    .map(([actorId, observations]): SetupTrustCandidate => {
+  const observations = comments
+    .filter(isSetupHumanObservation)
+    .map(({ actor, observed_at, updated_at }) => ({
+      actorId: actor.actor_id!,
+      login: actor.login!,
+      observedAt: observed_at,
+      updatedAt: updated_at,
+    }));
+  const observationsByLogin = Map.groupBy(observations, ({ login }) => login);
+  const belongsToOneActor = (login: string) =>
+    new Set(observationsByLogin.get(login)?.map(({ actorId }) => actorId))
+      .size === 1;
+  const observationsByActor = Map.groupBy(
+    observations.filter(({ login }) => belongsToOneActor(login)),
+    ({ actorId }) => actorId,
+  );
+  return [...observationsByActor]
+    .map(([actorId, ownObservations]): SetupTrustCandidate => {
       const aliases = sortAndDedupeStrings(
-        observations.map((observation) => observation.login),
+        ownObservations.map(({ login }) => login),
       );
-      const current = [...observations].sort(compareHumanObservations).at(-1)!;
+      const current = ownObservations
+        .toSorted(compareHumanObservations)
+        .at(-1)!;
       return {
         actorId,
         alreadyTrusted:
           config.trust.trustedActorIds.includes(actorId) ||
           aliases.some((login) => config.trust.trustedLogins.includes(login)),
-        commentCount: observations.length,
+        commentCount: ownObservations.length,
         login: current.login,
       };
     })
@@ -1112,14 +1106,4 @@ function isExternalAssociation(value: string | undefined): boolean {
     value === "FIRST_TIME_CONTRIBUTOR" ||
     value === "FIRST_TIMER"
   );
-}
-
-function addSetValue(
-  target: Map<string, Set<string>>,
-  key: string,
-  value: string,
-): void {
-  const values = target.get(key) ?? new Set<string>();
-  values.add(value);
-  target.set(key, values);
 }

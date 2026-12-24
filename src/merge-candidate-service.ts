@@ -279,19 +279,14 @@ export function collapseExactCandidateRules(
     ids.add(candidate.candidate_id);
   }
 
-  const groups = new Map<string, ExtractCandidate[]>();
-  for (const candidate of candidates) {
-    const key = candidateCollapseKey(candidate.candidate);
-    const group = groups.get(key);
-    if (group === undefined) groups.set(key, [candidate]);
-    else group.push(candidate);
-  }
-
+  const groups = Map.groupBy(
+    candidates.toSorted((left, right) =>
+      compareCodeUnits(left.candidate_id, right.candidate_id),
+    ),
+    ({ candidate }) => candidateCollapseKey(candidate),
+  );
   return [...groups.values()]
     .map((group) => {
-      group.sort((left, right) =>
-        compareCodeUnits(left.candidate_id, right.candidate_id),
-      );
       const representative = group[0]!;
       return {
         candidate: {

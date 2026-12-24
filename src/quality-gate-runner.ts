@@ -104,23 +104,34 @@ export interface RunQualityGateRequest {
 export async function runQualityGate(
   request: RunQualityGateRequest,
 ): Promise<QualityGateRunOutcome> {
-  const failures: QualityGateRunFailure[] = [];
-
-  const thresholds = parseThresholds(request.thresholds, failures);
-  const evaluation = parseArtifact(request.artifact, failures);
-  if (thresholds !== null && evaluation !== null) {
-    checkBaselineBinding(evaluation.artifact, thresholds, failures);
+  const thresholds = parseThresholds(request.thresholds);
+  const evaluation = parseArtifact(request.artifact);
+  const inputFailures = [
+    ...thresholds.failures,
+    ...evaluation.failures,
+    ...(thresholds.value === null || evaluation.value === null
+      ? []
+      : baselineBindingFailures(evaluation.value.artifact, thresholds.value)),
+    ...(evaluation.value === null
+      ? []
+      : await fixtureDriftFailures(request, evaluation.value.artifact)),
+  ];
+  const report = evaluation.value?.report ?? null;
+  if (
+    inputFailures.length > 0 ||
+    report === null ||
+    thresholds.value === null
+  ) {
+    return buildOutcome(inputFailures, null, report, thresholds.value);
   }
-  if (evaluation !== null) {
-    await checkFixtureDrift(request, evaluation.artifact, failures);
-  }
+  const gate = compareMetrics(report, thresholds.value);
+  return buildOutcome(gate.failures, gate.value, report, thresholds.value);
+}
 
-  if (failures.length > 0) {
-    return buildOutcome(failures, null, evaluation?.report ?? null, thresholds);
-  }
-
-  const gate = compareMetrics(evaluation!.report, thresholds!, failures);
-  return buildOutcome(failures, gate, evaluation!.report, thresholds);
+/** A step's value, or null together with why there is none. */
+interface GateStep<Value> {
+  readonly failures: readonly QualityGateRunFailure[];
+  readonly value: Value | null;
 }
 
 /** Wraps an unreadable input (missing file, broken JSON) fail-closed. */
@@ -130,19 +141,20 @@ export function buildUnreadableInputOutcome(
   return buildOutcome([{ code: "INPUT_UNREADABLE", detail }], null, null, null);
 }
 
-function parseThresholds(
-  input: unknown,
-  failures: QualityGateRunFailure[],
-): QualityGateThresholds | null {
+function parseThresholds(input: unknown): GateStep<QualityGateThresholds> {
   const parsed = QualityGateThresholdsSchema.safeParse(input);
-  if (parsed.success) return parsed.data;
-  failures.push({
-    code: "THRESHOLDS_INVALID",
-    detail: `thresholds document failed schema validation: ${parsed.error.issues
-      .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
-      .join("; ")}`,
-  });
-  return null;
+  if (parsed.success) return { failures: [], value: parsed.data };
+  return {
+    failures: [
+      {
+        code: "THRESHOLDS_INVALID",
+        detail: `thresholds document failed schema validation: ${parsed.error.issues
+          .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+          .join("; ")}`,
+      },
+    ],
+    value: null,
+  };
 }
 
 interface ParsedArtifact {
@@ -150,43 +162,45 @@ interface ParsedArtifact {
   readonly report: GoldenEvaluationReport;
 }
 
-function parseArtifact(
-  input: unknown,
-  failures: QualityGateRunFailure[],
-): ParsedArtifact | null {
+function parseArtifact(input: unknown): GateStep<ParsedArtifact> {
   try {
-    return evaluateProviderBaselineArtifact(input);
+    return { failures: [], value: evaluateProviderBaselineArtifact(input) };
   } catch (error) {
-    failures.push({
-      code: "ARTIFACT_INVALID",
-      detail: `baseline artifact is not evaluable: ${errorMessage(error)}`,
-    });
-    return null;
+    return {
+      failures: [
+        {
+          code: "ARTIFACT_INVALID",
+          detail: `baseline artifact is not evaluable: ${errorMessage(error)}`,
+        },
+      ],
+      value: null,
+    };
   }
 }
 
-function checkBaselineBinding(
+function baselineBindingFailures(
   artifact: ProviderGoldenBaselineArtifact,
   thresholds: QualityGateThresholds,
-  failures: QualityGateRunFailure[],
-): void {
+): readonly QualityGateRunFailure[] {
   try {
     assertQualityGateBaselineBinding(artifact, thresholds);
+    return [];
   } catch (error) {
     if (!(error instanceof QualityGateBindingError)) throw error;
-    failures.push({
-      code: "BASELINE_MISMATCH",
-      detail: error.message,
-      mismatches: error.mismatches,
-    });
+    return [
+      {
+        code: "BASELINE_MISMATCH",
+        detail: error.message,
+        mismatches: error.mismatches,
+      },
+    ];
   }
 }
 
-async function checkFixtureDrift(
+async function fixtureDriftFailures(
   request: RunQualityGateRequest,
   artifact: ProviderGoldenBaselineArtifact,
-  failures: QualityGateRunFailure[],
-): Promise<void> {
+): Promise<readonly QualityGateRunFailure[]> {
   let replayed: ProviderGoldenBaselineArtifact;
   try {
     const provider = createRecordedPredictionProvider(
@@ -194,12 +208,13 @@ async function checkFixtureDrift(
     );
     const corpusId = (request.corpus as { corpus_id?: unknown }).corpus_id;
     if (provider.recorded.corpus_id !== corpusId) {
-      failures.push({
-        code: "REPLAY_FAILED",
-        detail:
-          "BASELINE_CORPUS_MISMATCH: recorded predictions were captured for a different corpus",
-      });
-      return;
+      return [
+        {
+          code: "REPLAY_FAILED",
+          detail:
+            "BASELINE_CORPUS_MISMATCH: recorded predictions were captured for a different corpus",
+        },
+      ];
     }
     replayed = await captureProviderGoldenBaseline({
       corpus: request.corpus,
@@ -210,54 +225,57 @@ async function checkFixtureDrift(
       trust: request.trust,
     });
   } catch (error) {
-    failures.push({
-      code: "REPLAY_FAILED",
-      detail: `recorded predictions could not be replayed: ${errorMessage(error)}`,
-    });
-    return;
+    return [
+      {
+        code: "REPLAY_FAILED",
+        detail: `recorded predictions could not be replayed: ${errorMessage(error)}`,
+      },
+    ];
   }
   const expectedDigest = computeBaselineIdentityDigest(artifact);
   const replayedDigest = computeBaselineIdentityDigest(replayed);
-  if (expectedDigest === replayedDigest) return;
-  failures.push({
-    code: "FIXTURE_DRIFT",
-    detail:
-      "replaying the recorded predictions with the current prompt/schema/policy generations does not reproduce the committed baseline artifact",
-    expected_digest: expectedDigest,
-    replayed_digest: replayedDigest,
-  });
+  if (expectedDigest === replayedDigest) return [];
+  return [
+    {
+      code: "FIXTURE_DRIFT",
+      detail:
+        "replaying the recorded predictions with the current prompt/schema/policy generations does not reproduce the committed baseline artifact",
+      expected_digest: expectedDigest,
+      replayed_digest: replayedDigest,
+    },
+  ];
 }
 
 function compareMetrics(
   report: GoldenEvaluationReport,
   thresholds: QualityGateThresholds,
-  failures: QualityGateRunFailure[],
-): QualityGateReport | null {
+): GateStep<QualityGateReport> {
   let gate: QualityGateReport;
   try {
     gate = evaluateQualityGate(report, thresholds);
   } catch (error) {
     if (!(error instanceof QualityGateMetricMissingError)) throw error;
-    for (const metric of error.metrics) {
-      failures.push({
+    return {
+      failures: error.metrics.map((metric) => ({
         code: "METRIC_MISSING",
         detail: `the recomputed metric report lacks a finite value for ${metric}`,
         metric,
-      });
-    }
-    return null;
+      })),
+      value: null,
+    };
   }
-  for (const result of gate.results) {
-    if (result.pass) continue;
-    failures.push({
-      code: "METRIC_BELOW_MINIMUM",
-      detail: `${result.metric} dropped below its reviewed minimum`,
-      metric: result.metric,
-      minimum: result.minimum,
-      value: result.value,
-    });
-  }
-  return gate;
+  return {
+    failures: gate.results
+      .filter((result) => !result.pass)
+      .map((result) => ({
+        code: "METRIC_BELOW_MINIMUM",
+        detail: `${result.metric} dropped below its reviewed minimum`,
+        metric: result.metric,
+        minimum: result.minimum,
+        value: result.value,
+      })),
+    value: gate,
+  };
 }
 
 function buildOutcome(

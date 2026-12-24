@@ -848,15 +848,20 @@ export class ConversationStore {
     drafts: readonly UtteranceDraft[],
     config: ConversationDistillationConfig,
     key: ConversationKey,
-    known: Set<string>,
+    known: ReadonlySet<string>,
     cutoff: number | null,
   ): Promise<{
-    readonly lines: string[];
-    readonly outcomes: UtteranceOutcome[];
+    readonly lines: readonly string[];
+    readonly outcomes: readonly UtteranceOutcome[];
     readonly skipped: SaveUtterancesResult["skipped"];
   }> {
     const purge = await this.#effectivePurgeState();
-    const purgedCopies = new Set(purge.copies.map(identityKey));
+    const rules: DraftRules = {
+      cutoff,
+      excludeProjects: config.excludeProjects,
+      purgeFilters: purge.filters,
+      purgedCopies: new Set(purge.copies.map(identityKey)),
+    };
     const maskingVersion = computeConversationMaskingVersion(
       key.bytes,
       config.redactTerms,
@@ -864,13 +869,6 @@ export class ConversationStore {
     const masking: ConversationRedactionOptions = {
       accountNames: this.#accountNames,
       redactTerms: config.redactTerms,
-    };
-    const skipped = {
-      duplicate: 0,
-      excluded_project: 0,
-      expired: 0,
-      invalid: 0,
-      purged: 0,
     };
     // A batch shares a few project paths: mask each and HMAC its prefixes
     // once.
@@ -890,51 +888,14 @@ export class ConversationStore {
     };
     const lines: string[] = [];
     const outcomes: UtteranceOutcome[] = [];
-    const skip = (reason: keyof typeof skipped): void => {
-      skipped[reason] += 1;
-      outcomes.push({ skipped: reason });
-    };
+    const added = new Set<string>();
     for (const input of drafts) {
-      // Fields that feed IDs, HMACs and matching must be well formed; a
-      // bad one is this draft's problem, not the batch's.
-      if (!isWellFormedDraft(input)) {
-        skip("invalid");
+      const admission = admitDraft(input, rules);
+      if ("skipped" in admission) {
+        outcomes.push(admission);
         continue;
       }
-      const draft = withUsablePath(input);
-      // A path that cannot be normalized (relative, `~/`, empty) could
-      // never be matched by a path exclusion or purge, now or later: skip
-      // it rather than store it unmatchable.
-      if (input.project.raw_path !== null && draft.project.raw_path === null) {
-        skip("invalid");
-        continue;
-      }
-      const target = rawMatchTarget({
-        name_with_owner: draft.project.name_with_owner,
-        raw_path: draft.project.raw_path,
-        session_id: draft.session_id,
-        source: draft.source,
-        timestamp: draft.timestamp,
-      });
-      if (
-        config.excludeProjects.some((entry) =>
-          matchesExcludedProject(entry, target),
-        )
-      ) {
-        skip("excluded_project");
-        continue;
-      }
-      if (
-        purgedCopies.has(identityKey(draft)) ||
-        purge.filters.some((filter) => matchesPurgeFilter(filter, target))
-      ) {
-        skip("purged");
-        continue;
-      }
-      if (cutoff !== null && Date.parse(draft.timestamp) < cutoff) {
-        skip("expired");
-        continue;
-      }
+      const { draft } = admission;
       // The ID needs only the masked text: check it before masking the
       // context and path of what may be a re-read duplicate.
       const text = maskToFixpoint(
@@ -950,8 +911,8 @@ export class ConversationStore {
         source_message_id: draft.source_message_id,
         timestamp: draft.timestamp,
       });
-      if (known.has(utteranceId)) {
-        skip("duplicate");
+      if (known.has(utteranceId) || added.has(utteranceId)) {
+        outcomes.push({ skipped: "duplicate" });
         continue;
       }
       const record = buildUtteranceRecord(
@@ -963,14 +924,14 @@ export class ConversationStore {
         projectPath(draft.project.raw_path),
       );
       if (record === null) {
-        skip("invalid");
+        outcomes.push({ skipped: "invalid" });
         continue;
       }
-      known.add(utteranceId);
+      added.add(utteranceId);
       outcomes.push({ saved: utteranceId });
       lines.push(JSON.stringify(record));
     }
-    return { lines, outcomes, skipped };
+    return { lines, outcomes, skipped: countSkips(outcomes) };
   }
 
   /** Records that each pair's `utterance_id` duplicates its `superseded_by`. */
@@ -1159,7 +1120,7 @@ export class ConversationStore {
       FILES.purgeProgress,
       PurgeProgressSchema,
     );
-    const totals = emptyCompaction();
+    let finished: CompactionResult = emptyCompaction();
     let resumedFilterSaved = false;
     if (resumed?.stage === "filter_saved") {
       // Stopped around saving its filter: save it (if it was not), then
@@ -1170,7 +1131,7 @@ export class ConversationStore {
       }
       resumedFilterSaved = await this.#saveFilter(resumed.filter);
     } else if (resumed !== null) {
-      addCounts(totals, await this.#finishPurge(resumed));
+      finished = await this.#finishPurge(resumed);
     }
 
     // Stage 2: persist the filter before anything is removed. Progress,
@@ -1194,9 +1155,9 @@ export class ConversationStore {
     }
 
     // Stage 3 onwards: sweep every saved filter.
-    addCounts(totals, await this.#finishPurge(null));
+    const swept = await this.#finishPurge(null);
     return {
-      ...totals,
+      ...sumCompactions(finished, swept),
       filter_added: filterAdded || resumedFilterSaved,
       filters: (await this.readPurgeFilters()).length,
       resumed_from: resumed?.stage ?? null,
@@ -2126,6 +2087,70 @@ function buildStatus(
 /** In `u` mode a surrogate pair is one code point, so this finds lone ones. */
 const LONE_SURROGATE = /[\uD800-\uDFFF]/u;
 
+/** What a draft is checked against before its text is masked. */
+export interface DraftRules {
+  readonly cutoff: number | null;
+  readonly excludeProjects: readonly string[];
+  readonly purgeFilters: readonly PurgeFilter[];
+  readonly purgedCopies: ReadonlySet<string>;
+}
+
+/** The draft with a path that can be matched later, or why it is not stored. */
+export function admitDraft(
+  input: UtteranceDraft,
+  rules: DraftRules,
+):
+  | { readonly draft: UtteranceDraft }
+  | Extract<UtteranceOutcome, { readonly skipped: unknown }> {
+  // Fields that feed IDs, HMACs and matching must be well formed; a
+  // bad one is this draft's problem, not the batch's.
+  if (!isWellFormedDraft(input)) return { skipped: "invalid" };
+  const draft = withUsablePath(input);
+  // A path that cannot be normalized (relative, `~/`, empty) could
+  // never be matched by a path exclusion or purge, now or later: skip
+  // it rather than store it unmatchable.
+  if (input.project.raw_path !== null && draft.project.raw_path === null) {
+    return { skipped: "invalid" };
+  }
+  const target = rawMatchTarget({
+    name_with_owner: draft.project.name_with_owner,
+    raw_path: draft.project.raw_path,
+    session_id: draft.session_id,
+    source: draft.source,
+    timestamp: draft.timestamp,
+  });
+  if (
+    rules.excludeProjects.some((entry) => matchesExcludedProject(entry, target))
+  ) {
+    return { skipped: "excluded_project" };
+  }
+  if (
+    rules.purgedCopies.has(identityKey(draft)) ||
+    rules.purgeFilters.some((filter) => matchesPurgeFilter(filter, target))
+  ) {
+    return { skipped: "purged" };
+  }
+  return rules.cutoff !== null && Date.parse(draft.timestamp) < rules.cutoff
+    ? { skipped: "expired" }
+    : { draft };
+}
+
+export function countSkips(
+  outcomes: readonly UtteranceOutcome[],
+): SaveUtterancesResult["skipped"] {
+  const count = (reason: keyof SaveUtterancesResult["skipped"]) =>
+    outcomes.filter(
+      (outcome) => "skipped" in outcome && outcome.skipped === reason,
+    ).length;
+  return {
+    duplicate: count("duplicate"),
+    excluded_project: count("excluded_project"),
+    expired: count("expired"),
+    invalid: count("invalid"),
+    purged: count("purged"),
+  };
+}
+
 function isWellFormedDraft(draft: UtteranceDraft): boolean {
   const strings = [
     draft.session_id,
@@ -2458,10 +2483,16 @@ function emptyCompaction(): CompactionCounts {
   };
 }
 
-function addCounts(total: CompactionCounts, add: CompactionResult): void {
-  for (const name of Object.keys(total) as (keyof CompactionCounts)[]) {
-    total[name] += add[name];
-  }
+export function sumCompactions(
+  left: CompactionResult,
+  right: CompactionResult,
+): CompactionResult {
+  return {
+    expired: left.expired + right.expired,
+    removed_episodes: left.removed_episodes + right.removed_episodes,
+    removed_tombstones: left.removed_tombstones + right.removed_tombstones,
+    removed_utterances: left.removed_utterances + right.removed_utterances,
+  };
 }
 
 function unsafePath(message: string): ConversationStoreError {
