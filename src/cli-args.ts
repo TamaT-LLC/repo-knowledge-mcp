@@ -711,7 +711,7 @@ function parseJobLimit(value: string): number {
 function parseDistillConversations(args: readonly string[]): ParsedCliCommand {
   // Output is always JSON; --json is accepted for symmetry with setup.
   const parsed = parseOptions(args, {
-    booleans: ["json", "plan"],
+    booleans: ["group-pending", "json", "plan"],
     values: ["store", "repo", "limit"],
   });
   assertPositionalCount(parsed, 0, 0, "distill-conversations");
@@ -727,9 +727,16 @@ function parseDistillConversations(args: readonly string[]): ParsedCliCommand {
       "--repo selects a repository store; omit --store or use --store repository",
     );
   }
+  const groupPending = parsed.booleans.has("group-pending");
+  if (groupPending && (repo !== undefined || (scope ?? "all") !== "all")) {
+    throw usage(
+      "--group-pending joins clusters of every store; omit --repo and --store",
+    );
+  }
   return {
     kind: "distill-conversations",
     request: {
+      ...(groupPending ? { groupPending } : {}),
       limit:
         limit === undefined
           ? DEFAULT_CONVERSATION_JOB_LIMIT

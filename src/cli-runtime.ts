@@ -20,6 +20,7 @@ import {
   enableConversationSources,
   loadConversationDistillationConfig,
 } from "./conversation-config.js";
+import { createConfiguredProviderAdapter } from "./configured-provider-adapter.js";
 import { ConversationAdminService } from "./conversation-admin-service.js";
 import { createDefaultConversationIngestService } from "./conversation-ingest-runtime.js";
 import { createConversationDistillationTools } from "./host-assisted-conversation-runtime.js";
@@ -202,6 +203,7 @@ export async function runDefaultRepoKnowledgeCli(
     globalStore: new GlobalStore(storageRoot),
     argv: options.argv ?? process.argv.slice(2),
     conversations: new ConversationAdminService(storageRoot, {
+      createProviderAdapter: createConfiguredProviderAdapter,
       repositories: () =>
         new RepositoryRegistry(storageRoot).listRepositories(),
     }),

@@ -31,6 +31,12 @@ import {
   type PurgeResult,
   type ResetKeyResult,
 } from "./conversation-store.js";
+import type { RepoKnowledgeConfig } from "./domain-schemas.js";
+import type { LlmProviderAdapter } from "./llm-provider.js";
+import {
+  ProviderConversationDistillationService,
+  type ProviderDistillationReport,
+} from "./provider-conversation-distillation-service.js";
 import type { ResolvedRepository } from "./repository-registry.js";
 
 /** Which store's jobs could not be read; the message is left out. */
@@ -85,6 +91,8 @@ interface ConversationStatusConfig {
 }
 
 export interface DistillConversationsCommand {
+  /** Labels unlabeled clusters now, whatever their number and age. */
+  readonly groupPending?: boolean;
   readonly limit: number;
   readonly plan: boolean;
   /** `owner/name` of a registered repository: only its store. */
@@ -93,7 +101,11 @@ export interface DistillConversationsCommand {
 }
 
 export type DistillConversationsResult =
-  | (DistillConversationsReport & { readonly state: "completed" })
+  | (DistillConversationsReport & {
+      /** `null` in a runtime without a provider. */
+      readonly provider: ProviderDistillationReport | null;
+      readonly state: "completed";
+    })
   | {
       readonly missing_settings: readonly string[];
       readonly state: "disabled";
@@ -105,7 +117,10 @@ export type ConversationJobCounts = Readonly<
 >;
 
 export interface ConversationAdminOperations {
-  /** `distill-conversations`: plan and create conversation jobs. */
+  /**
+   * `distill-conversations`: plan and create conversation jobs, and send
+   * them to the provider when the settings allow it.
+   */
   distill(
     command: DistillConversationsCommand,
   ): Promise<DistillConversationsResult>;
@@ -123,6 +138,7 @@ export class ConversationAdminService implements ConversationAdminOperations {
   readonly #store: ConversationStore;
   readonly #coordinator: ConversationJobCoordinator | undefined;
   readonly #jobStores: ConversationJobStores | undefined;
+  readonly #provider: ProviderConversationDistillationService | undefined;
 
   readonly #repositories:
     | (() => Promise<readonly ResolvedRepository[]>)
@@ -131,11 +147,15 @@ export class ConversationAdminService implements ConversationAdminOperations {
   constructor(
     storageRoot: string,
     options: ConversationStoreOptions & {
+      /** Without it conversation jobs are only created, never sent. */
+      readonly createProviderAdapter?: (
+        config: RepoKnowledgeConfig,
+      ) => LlmProviderAdapter;
       /** The registry, to tell an ambiguous held name from an unknown one. */
       readonly repositories?: () => Promise<readonly ResolvedRepository[]>;
     } = {},
   ) {
-    const { repositories, ...storeOptions } = options;
+    const { createProviderAdapter, repositories, ...storeOptions } = options;
     this.#storageRoot = storageRoot;
     this.#repositories = repositories;
     // With the registry, purge stage 5 and reset-key stage 3 reach the
@@ -147,12 +167,40 @@ export class ConversationAdminService implements ConversationAdminOperations {
     this.#coordinator =
       this.#jobStores === undefined
         ? undefined
-        : new ConversationJobCoordinator(this.#jobStores);
+        : new ConversationJobCoordinator(
+            this.#jobStores,
+            storeOptions.clock === undefined ? {} : { now: storeOptions.clock },
+          );
     const coordinator = this.#coordinator;
     this.#store = new ConversationStore(storageRoot, {
       ...(coordinator === undefined ? {} : { followUp: coordinator }),
       ...storeOptions,
     });
+    if (
+      createProviderAdapter !== undefined &&
+      repositories !== undefined &&
+      coordinator !== undefined &&
+      this.#jobStores !== undefined
+    ) {
+      const loadConfig = () => loadConversationDistillationConfig(storageRoot);
+      this.#provider = new ProviderConversationDistillationService({
+        conversations: this.#store,
+        coordinator,
+        createAdapter: createProviderAdapter,
+        loadConfig,
+        ...(storeOptions.clock === undefined
+          ? {}
+          : { now: storeOptions.clock }),
+        policies: async () =>
+          conversationPolicies(
+            storageRoot,
+            await repositories(),
+            (await loadConfig()).config,
+          ),
+        storageRoot,
+        stores: this.#jobStores,
+      });
+    }
   }
 
   /**
@@ -303,19 +351,30 @@ export class ConversationAdminService implements ConversationAdminOperations {
       }
       repoId = match;
     }
-    const policies = await conversationPolicies(
+    const { repoIdsNamed, ...policies } = await conversationPolicies(
       this.#storageRoot,
       repositories,
       config,
     );
-    const report = await this.#coordinator.distill(this.#store, {
+    const request = {
       config,
       ...policies,
       limit: command.limit,
       plan: command.plan,
       ...(repoId === undefined ? {} : { repoId }),
-      scope: repoId === undefined ? command.scope : "repository",
-    });
+      scope: repoId === undefined ? command.scope : ("repository" as const),
+    };
+    const report =
+      this.#provider === undefined
+        ? {
+            ...(await this.#coordinator.distill(this.#store, request)),
+            provider: null,
+          }
+        : await this.#provider.distill({
+            distill: request,
+            groupPending: command.groupPending === true,
+            repoIdsNamed,
+          });
     return { ...report, state: "completed" };
   }
 
@@ -401,6 +460,8 @@ export async function conversationPolicies(
 ): Promise<{
   readonly isDenied: (repoId: string) => boolean;
   readonly isExcluded: (repoId: string) => boolean;
+  /** The repositories a current name or an alias names. */
+  readonly repoIdsNamed: (nameWithOwner: string) => readonly string[];
 }> {
   const ids = repoIdsByName(repositories);
   const resolve = (names: readonly string[]) =>
@@ -412,6 +473,7 @@ export async function conversationPolicies(
   return {
     isDenied: (id) => denied.has(id),
     isExcluded: (id) => excluded.has(id),
+    repoIdsNamed: (name) => [...resolve([name])],
   };
 }
 
