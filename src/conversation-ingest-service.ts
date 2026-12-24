@@ -35,10 +35,6 @@ import {
   type NormalizedUtterance,
 } from "./conversation-normalizer.js";
 import {
-  deduplicateUtterances,
-  type DedupeCandidate,
-} from "./conversation-dedupe.js";
-import {
   ConversationProjectResolver,
   createConversationGitReader,
   type ConversationGitReader,
@@ -69,10 +65,14 @@ import {
   type SupersededPair,
   type UtteranceDraft,
 } from "./conversation-store.js";
-import { pushToGroup } from "./group-map.js";
 import { computeByteSha256 } from "./knowledge-document.js";
 import { FileLockTimeoutError } from "./posix-file-lock.js";
 import type { ResolvedRepository } from "./repository-registry.js";
+import {
+  deduplicateUtterances,
+  type DedupeCandidate,
+} from "./conversation-dedupe.js";
+import { pushToGroup } from "./group-map.js";
 
 /** MCP may start an ingest at most this often, `dry_run` included (Q-014). */
 const MCP_INGEST_INTERVAL_MS = 15 * 60_000;

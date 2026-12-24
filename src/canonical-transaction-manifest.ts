@@ -1,14 +1,12 @@
-import { open, readFile, truncate } from "node:fs/promises";
-
 import {
   canonicalJsonlLineSha256,
   parseCanonicalJsonlLine,
 } from "./canonical-jsonl.js";
+import { LINE_FEED, readFileIfPresent } from "./canonical-log-tail.js";
 import { canonicalizeJson } from "./canonical.js";
 import {
   CanonicalStoreError,
   decodeUtf8,
-  dirnameOf,
   formatOrdinal,
   isSha256,
   transactionStagedPath,
@@ -17,15 +15,7 @@ import {
   validateSha256OrNull,
 } from "./canonical-path-validation.js";
 import type { CanonicalTransactionRequest } from "./canonical-transaction-store.js";
-import {
-  appendDurable,
-  assertRegularFileOrMissing,
-  fsyncDirectory,
-} from "./durable-fs.js";
-import { hasErrorCode } from "./error-code.js";
 import { isRecord } from "./is-record.js";
-
-const LINE_FEED = 0x0a;
 
 export interface ManifestPrecondition {
   readonly expected_sha256: string | null;
@@ -388,7 +378,7 @@ export function parseCommittedMarker(
 }
 
 /** Finds a record in one canonical log without changing the file. */
-export async function findRecordInLog(
+export async function inspectJsonlTarget(
   displayPath: string,
   absolutePath: string,
   recordId: string,
@@ -402,41 +392,6 @@ export async function findRecordInLog(
     );
   }
   return findRecordInLines(displayPath, bytes, recordId);
-}
-
-/**
- * Moves an incomplete final line, left by an interrupted append, to
- * `<log>.corrupt` and truncates the log to its last complete line.
- */
-export async function quarantineIncompleteTail(
-  displayPath: string,
-  absolutePath: string,
-): Promise<void> {
-  const bytes = await readFileIfPresent(absolutePath);
-  if (bytes === null || bytes.length === 0 || bytes.at(-1) === LINE_FEED) {
-    return;
-  }
-  const completeLength = bytes.lastIndexOf(LINE_FEED) + 1;
-  const corruptPath = `${absolutePath}.corrupt`;
-  await assertRegularFileOrMissing(corruptPath, displayPath);
-  await appendDurable(corruptPath, bytes.subarray(completeLength));
-  await fsyncDirectory(dirnameOf(corruptPath));
-  await truncate(absolutePath, completeLength);
-  const handle = await open(absolutePath, "r+");
-  try {
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-}
-
-async function readFileIfPresent(path: string): Promise<Buffer | null> {
-  try {
-    return await readFile(path);
-  } catch (error) {
-    if (hasErrorCode(error, "ENOENT")) return null;
-    throw error;
-  }
 }
 
 function findRecordInLines(

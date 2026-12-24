@@ -27,6 +27,7 @@ import {
   validateCanonicalPath,
   validateKnowledgePath,
 } from "./canonical-path-validation.js";
+import { quarantineIncompleteTail } from "./canonical-log-tail.js";
 import {
   appendDurable,
   fsyncDirectory,
@@ -35,8 +36,7 @@ import {
   writeDurable,
 } from "./durable-fs.js";
 import {
-  findRecordInLog,
-  quarantineIncompleteTail,
+  inspectJsonlTarget,
   parseCommittedMarker,
   parseManifest,
   validateRequest,
@@ -724,7 +724,7 @@ export class CanonicalTransactionStore {
       if (targetPath === repairIncompleteTargetPath) {
         await quarantineIncompleteTail(targetPath, absolutePath);
       }
-      const existing = await findRecordInLog(
+      const existing = await inspectJsonlTarget(
         targetPath,
         absolutePath,
         recordId,

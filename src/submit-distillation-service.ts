@@ -34,12 +34,12 @@ import {
   EVIDENCE_EVENT_PATH,
   type CanonicalFinalizeMutationPlan,
 } from "./canonical-finalize-service.js";
-import type { ExtractReceipt } from "./extract-receipt.js";
 import { isDefinitiveNonKnowledge } from "./evidence-policy.js";
 import {
   computeCandidateSetSha256,
   resolveHostAssistedDistillationSource,
 } from "./host-assisted-distillation-service.js";
+import type { ExtractReceipt } from "./extract-receipt.js";
 import { createDomainId } from "./ids.js";
 import {
   createMergeCandidateSearchPlan,
