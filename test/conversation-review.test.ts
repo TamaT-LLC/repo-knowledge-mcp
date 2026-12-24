@@ -802,6 +802,19 @@ describe("M4-AC-040: conflicts across stores in review", () => {
     expect(shown).toContain(`Note: ${GLOBAL} could not be read`);
   });
 
+  it("keeps reviewing when the global store's path is invalid", async () => {
+    await harness.writeRule("R_app", { status: "proposed" });
+    const id = await conversationRule("R_app");
+    await addEvidence("R_app", evidenceOf(id, 1), evidenceOf(id, 2));
+    await rm(harness.storeRoot(GLOBAL), { force: true, recursive: true });
+    await writeFile(harness.storeRoot(GLOBAL), "not a directory");
+    const listed = await items();
+    expect(listed).toHaveLength(2);
+    expect(
+      listed.find((item) => item.item_id === id)?.conversation,
+    ).toMatchObject({ unreadable_stores: [GLOBAL] });
+  });
+
   it("drops a conflict once either side is rejected", async () => {
     const { repositoryRule } = await globalConflict();
     await harness.writeRule("R_app", { status: "rejected" }, repositoryRule);
@@ -821,6 +834,16 @@ describe("M4-AC-040: conflicts across stores in review", () => {
     expect(render((await items())[0])).toContain(
       "Note: repoPolicies refuses transmission for octo/app",
     );
+  });
+
+  it("keeps reviewing when the settings behind that note cannot be read", async () => {
+    // Not held whatever the thresholds are, so they are not read either.
+    const id = await conversationRule("R_app", { status: "stale" });
+    await addEvidence("R_app", evidenceOf(id, 1));
+    await writeFile(join(root, CONVERSATION_CONFIG_FILE_NAME), "{");
+    const [item] = await items();
+    expect(item?.item_id).toBe(id);
+    expect(render(item)).toContain("Note: the settings could not be read");
   });
 
   describe("deprecating the repository rule", () => {

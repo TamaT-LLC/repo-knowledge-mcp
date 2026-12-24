@@ -175,7 +175,12 @@ function renderConversationReview(conversation: ConversationReview): string[] {
       ),
     );
   }
-  if (conversation.unrecorded_conflicts.length > 0) {
+  if (conversation.unrecorded_conflicts === null) {
+    lines.push(
+      "",
+      "Note: the settings could not be read, so whether repoPolicies keeps conflicts with global rules from being recorded is unknown; run repo-knowledge doctor.",
+    );
+  } else if (conversation.unrecorded_conflicts.length > 0) {
     lines.push(
       "",
       `Note: repoPolicies refuses transmission for ${terminalList(conversation.unrecorded_conflicts)}, so conflicts between its rules and global rules are not recorded and get_rules returns both.`,

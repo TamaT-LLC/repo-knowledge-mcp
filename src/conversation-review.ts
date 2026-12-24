@@ -162,9 +162,10 @@ export const ConversationReviewSchema = z.strictObject({
   session_count: CountSchema,
   /**
    * Repositories whose conflicts with global rules are not recorded, because
-   * `repoPolicies` refuses to send their rules.
+   * `repoPolicies` refuses to send their rules. Null when the settings that
+   * say so cannot be read.
    */
-  unrecorded_conflicts: z.array(NonEmptyStringSchema),
+  unrecorded_conflicts: z.array(NonEmptyStringSchema).nullable(),
   /** Stores that could not be read: what they recorded is not shown. */
   unreadable_stores: z.array(NonEmptyStringSchema),
 });
@@ -239,7 +240,7 @@ class ReviewPage implements ConversationReviewPage {
   readonly #sources: ConversationReviewSources;
   readonly #storeId: string;
   readonly #snapshot: CanonicalProjectionSnapshot;
-  #isDenied: Promise<(repoId: string) => boolean> | undefined;
+  #isDenied: Promise<((repoId: string) => boolean) | null> | undefined;
   #names: Promise<ReadonlyMap<string, string>> | undefined;
   #others: Promise<OtherStores> | undefined;
   #utterances: Promise<UtteranceLookup> | undefined;
@@ -556,9 +557,11 @@ class ReviewPage implements ConversationReviewPage {
     return rules;
   }
 
-  async #unrecordedConflicts(): Promise<string[]> {
-    this.#isDenied ??= this.#sources.isDenied();
+  /** Only a note, so settings that cannot be read do not end the review. */
+  async #unrecordedConflicts(): Promise<string[] | null> {
+    this.#isDenied ??= this.#sources.isDenied().catch(() => null);
     const isDenied = await this.#isDenied;
+    if (isDenied === null) return null;
     return [...(await this.#storeNames())]
       .filter(
         ([repoId]) =>
@@ -599,7 +602,19 @@ class ReviewPage implements ConversationReviewPage {
       const names = await this.#storeNames();
       const views = new Map<string, StoreView>();
       const unreadable = new Set<string>();
-      for (const store of await this.#sources.stores()) {
+      let stores: readonly StoreReference[];
+      try {
+        stores = await this.#sources.stores();
+      } catch {
+        // One invalid store fails the listing without saying which it is.
+        return {
+          unreadable: new Set(
+            kind === "global" ? [GLOBAL_STORE_ID] : names.keys(),
+          ),
+          views,
+        };
+      }
+      for (const store of stores) {
         if (store.kind !== kind) continue;
         try {
           const [remote] = await readRemoteKnowledge([store], () => []);
