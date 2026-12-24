@@ -665,6 +665,22 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - `global_truncated` は、矛盾で除いた後に残った候補を返しきれなかったときだけ true とする。矛盾で除いた件数は `suppressed_global_count` で分かる
 - テーブルを加えたため `PROJECTION_SCHEMA_VERSION` は `6` になる。古い版へ戻したときの挙動は変わらない
 
+実装（PR4c）では、review と保留について次のように決めた。
+
+- 閾値の判定は `src/conversation-threshold.ts` に一つだけ置き、job 作成と保留の両方が使う。projection はナレッジごとに、判定に要る件数と真偽値（実セッション数、強いセッションの有無、リポジトリのないプロジェクトだけか）を持ち、閾値そのものは持たない。列の内容が変わるため `PROJECTION_SCHEMA_VERSION` は `7` になる
+- 10 分以内の実セッションがある擬似セッションの evidence は、閾値だけでなく、表示するセッション数と `evidence_count` にも数えない
+- 保留の対象は、会話由来で `proposed` のナレッジだけとする。`stale` は inbox に出す。active な PR evidence を持つものも保留にしない。閾値は会話だけの根拠の強さを測るもので、レビューで指摘されたルールを隠す理由にならないためである。会話由来の revision proposal は、閾値を満たした job が作るため保留の対象にしない
+- 閾値は、判定の対象があるときだけ `conversation-distillation.json` から読む。設定ファイルが壊れていて判定できない場合は、既定値で代用せずに設定のエラーを返す
+- グローバルストアのルールを確認する手段がなかったため、`repo-knowledge review --global` を加えた。表示と操作はリポジトリの review と同じである。グローバルストアがなければ空の inbox とし、ストアを作らない
+- 表示は既存の review に合わせて英語とする。「削除済み」は `Deleted`、「期限切れ」は `Expired`、「人の発言の根拠なし」は `No human utterance supports this`、「相手が見つからない」は `Counterpart not found`、「同じクラスタの既存ルール」は `Existing rules of the same cluster` と出す
+- 発言と文脈は先頭の 500 字までを表示し、残りの字数を示す。並べて表示する相手のルールの根拠は、新しい順に 3 件までとする
+- 会話データ領域を読めない場合（purge や `reset-key` の中断中を含む）は、発言の代わりにエラーコードを示し、review の残りは続ける。削除しかけの発言を表示しないためである。相手のストアを読めない場合もその旨を示して続ける
+- active なルールを置き換える revision proposal の根拠は、対象のルールに対する `contradicts` の evidence として保存されている。review では提案を支持する根拠として数えて表示する
+- ストアをまたぐ矛盾も、どちらかが rejected か deprecated になれば解消済みとして表示しない。同じ組の record が複数ある場合は最も新しいものを使う
+- 「リポジトリのルールを deprecate する」操作は、グローバル側が新しい矛盾を表示している項目でだけ選べる（`[d]eprecate`）。対象は active か stale のリポジトリのルールで、表示した世代から変わっていれば拒否して読み直す。proposed のルールは却下すれば足りるため対象にしない。`review --global` から選んだ場合は、そのリポジトリのストアの writer lock だけを取って書く
+- 既に active なリポジトリのルールは inbox の項目ではないため、リポジトリ側の review には出ない。矛盾するグローバルのルールを `review --global` で確認するときに選ぶ
+- `stats` の `conversations` は、会話由来のナレッジか会話 evidence があるストアだけに出し、集計期間の指定によらず現在の状態を返す。`conversations status` は、全ストアの合計を `knowledge` に出す
+
 #### ConversationEvidence
 
 保存先は `events/conversation_evidence.jsonl` とする。
@@ -1679,6 +1695,7 @@ interface ConversationFinalizeJob extends ConversationJobBase {
 | `repo-knowledge always-return add <id>`、`always-return remove <id>`、`always-return list` | 常時返却の付け外しと一覧（最大 3 件、操作した側を表示） | PR1 |
 | `repo-knowledge serve --allow-always-return-changes` | `set_global_always_return` を公開して起動する | PR1 |
 | `repo-knowledge review` | 既存。会話由来の項目を同じ inbox で扱う | PR4c |
+| `repo-knowledge review --global` | グローバルストアの inbox。表示と操作は `review` と同じ | PR4c |
 | `repo-knowledge serve --allow-conversation-distillation` | prepare と submit の会話用 MCP tool を公開して起動する | PR4b |
 | `repo-knowledge serve --allow-conversation-ingest` | `ingest_conversations` を公開して起動する。三つのフラグは併用できる | PR3 |
 | `repo-knowledge setup` | 既存。ソースの有効化（PR3）と送信の同意（PR5）を任意の段階として追加する | PR3、PR5 |
