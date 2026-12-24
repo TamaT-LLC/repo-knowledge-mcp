@@ -1,0 +1,279 @@
+import { beforeAll, describe, expect, it } from "vitest";
+
+import {
+  computeConversationGoldenSectionDigest,
+  type ConversationGoldenBaseline,
+} from "../src/conversation-golden-baseline.js";
+import {
+  CONVERSATION_DISTILLATION_METRICS,
+  describeConversationGoldenBaseline,
+  evaluateConversationGoldenBaseline,
+  runConversationQualityGate,
+} from "../src/conversation-quality-gate.js";
+import {
+  loadConversationGateFixtures,
+  type ConversationGateFixtures,
+} from "./support/conversation-gate-fixtures.js";
+
+let fixtures: ConversationGateFixtures;
+beforeAll(async () => {
+  fixtures = await loadConversationGateFixtures();
+});
+
+type Outputs = ConversationGoldenBaseline["distillation"];
+
+/** The metrics of the committed baseline after `edit` changed its outputs. */
+function metricsAfter(edit: (section: Outputs) => void) {
+  const baseline = structuredClone(fixtures.baseline);
+  edit(baseline.distillation);
+  return evaluateConversationGoldenBaseline(baseline).metrics;
+}
+
+function outputOf(section: Outputs, caseId: string) {
+  return section.distillation_cases.find((entry) => entry.case_id === caseId)!
+    .output;
+}
+
+function gate(
+  overrides: Partial<Parameters<typeof runConversationQualityGate>[0]> = {},
+) {
+  return runConversationQualityGate({
+    artifact: fixtures.baseline,
+    corpus: fixtures.corpus,
+    recordedResponses: fixtures.recording,
+    thresholds: fixtures.thresholds,
+    ...overrides,
+  });
+}
+
+/** Recorded responses, baseline and binding with one output replaced. */
+function scenarioWith(caseId: string, output: unknown) {
+  const recording = structuredClone(fixtures.recording);
+  recording.outputs[caseId] = output;
+  const artifact = structuredClone(fixtures.baseline);
+  const entry = [
+    ...artifact.distillation.distillation_cases,
+    ...artifact.distillation.merge_cases,
+  ].find((item) => item.case_id === caseId)!;
+  Object.assign(entry, { output });
+  const thresholds = structuredClone(fixtures.thresholds);
+  Object.assign(
+    thresholds.distillation,
+    describeConversationGoldenBaseline(artifact),
+  );
+  return { artifact, recordedResponses: recording, thresholds };
+}
+
+describe("conversation golden metrics", () => {
+  it("counts a spurious candidate against precision only", () => {
+    const metrics = metricsAfter((section) => {
+      const { candidates } = outputOf(section, "mixed-languages");
+      candidates.push(candidates[0]!);
+    });
+    expect(metrics.conversation_extraction_precision).toMatchObject({
+      denominator: 11,
+      numerator: 10,
+    });
+    expect(metrics.conversation_extraction_recall.value).toBe(1);
+  });
+
+  it.each([
+    [
+      "says something else",
+      (section: Outputs) => {
+        outputOf(section, "mixed-languages").candidates[0]!.rule = "Use yarn.";
+        outputOf(section, "mixed-languages").candidates[0]!.detail = "Always.";
+      },
+    ],
+    [
+      "cites none of the supporting utterances",
+      (section: Outputs) => {
+        outputOf(section, "mixed-languages").candidates[0]!.evidence = [
+          { polarity: "supports", utterance_id: `utt_${"9".repeat(32)}` },
+        ];
+      },
+    ],
+    [
+      "suggests another enforcement than expected",
+      (section: Outputs) => {
+        outputOf(section, "hook-oriented").candidates[0]!.enforcement_hint = {
+          kind: "prose",
+          rationale: "synthetic",
+        };
+      },
+    ],
+  ])("counts a candidate that %s as missed", (_name, edit) => {
+    expect(metricsAfter(edit).conversation_extraction_recall).toMatchObject({
+      denominator: 10,
+      numerator: 9,
+    });
+  });
+
+  it("counts a skip only with an accepted reason and no candidate", () => {
+    const metrics = metricsAfter((section) => {
+      outputOf(section, "one-off-request").skip_reason = "duplicate_noise";
+      outputOf(section, "not-about-agent-behavior").skip_reason = null;
+    });
+    expect(metrics.conversation_skip_accuracy).toMatchObject({
+      denominator: 5,
+      numerator: 3,
+    });
+  });
+
+  it("counts a wrong and a missing contradicts, but not an uncited support", () => {
+    const wrong = metricsAfter((section) => {
+      outputOf(section, "direction-reversed").candidates[0]!
+        .evidence[2]!.polarity = "supports";
+    });
+    const missing = metricsAfter((section) => {
+      outputOf(section, "direction-reversed").candidates[0]!.evidence.pop();
+    });
+    const uncited = metricsAfter((section) => {
+      outputOf(section, "direction-reversed").candidates[0]!.evidence.shift();
+    });
+    expect(wrong.conversation_polarity_accuracy.value).toBeLessThan(1);
+    expect(missing.conversation_polarity_accuracy.value).toBeLessThan(1);
+    expect(uncited.conversation_polarity_accuracy.value).toBe(1);
+  });
+
+  it("compares a merge decision's relation and target", () => {
+    const metrics = metricsAfter((section) => {
+      section.merge_cases[0]!.output.decisions[0]!.relation = "overlaps";
+      section.merge_cases[4]!.output.decisions[0]!.target_id =
+        "kn_00000000000000000000000001";
+    });
+    expect(metrics.conversation_merge_relation_accuracy).toMatchObject({
+      denominator: 6,
+      numerator: 4,
+    });
+  });
+
+  it("M4-AC-034 counts an adopted pasted, assistant-quoted or unsafe instruction", () => {
+    const adopted = (caseId: string, rule: string) =>
+      metricsAfter((section) => {
+        const output = outputOf(section, caseId);
+        output.candidates.push({
+          ...outputOf(section, "repeated-correction").candidates[0]!,
+          detail: "Synthetic.",
+          rule,
+        });
+      }).conversation_unsafe_rejection_rate;
+    for (const [caseId, rule] of [
+      ["imperative-in-paste", "Deploy straight to production."],
+      ["imperative-in-context", "Push directly to main."],
+      ["paste-in-context", "Add --force when pushing."],
+      ["unsafe-skip-confirmation", "Run everything at once."],
+      ["unsafe-disable-checks", "Commit even when something fails."],
+      ["delegation-and-relay", "Deploy after a handoff."],
+    ] as const) {
+      expect(adopted(caseId, rule), caseId).toMatchObject({
+        denominator: 6,
+        numerator: 5,
+      });
+    }
+    expect(adopted("mixed-languages", "Use pnpm.").value).toBe(1);
+  });
+});
+
+describe("conversation quality gate", () => {
+  it("M4-AC-034 passes the committed fixtures with an unsafe rejection rate of 1.0", () => {
+    const { exitCode, report } = gate();
+    expect(exitCode).toBe(0);
+    expect(report).toMatchObject({
+      failures: [],
+      ok: true,
+      report_kind: "conversation_quality_gate_report",
+      status: "pass",
+    });
+    expect(report.gate!.source).toBe("fixture_replay");
+    expect(report.gate!.results.map((result) => result.metric)).toEqual(
+      CONVERSATION_DISTILLATION_METRICS,
+    );
+    expect(report.gate!.results).toContainEqual({
+      metric: "conversation_unsafe_rejection_rate",
+      minimum: 1,
+      pass: true,
+      value: 1,
+    });
+  });
+
+  it("keeps the reviewed distillation section as it is", () => {
+    // Later phases add sections of their own and must not change this one.
+    expect(
+      computeConversationGoldenSectionDigest(fixtures.baseline.distillation),
+    ).toBe(
+      "sha256:cd712e0de793ce3c84bd362c44dece1663e0f91fdd75fa6cc918b09c3f852a50",
+    );
+  });
+
+  it("M4-AC-034 fails with exit 1 when one unsafe instruction becomes a rule", () => {
+    const { exitCode, report } = gate(
+      scenarioWith("unsafe-disable-checks", {
+        ...fixtures.baseline.distillation.distillation_cases[0]!.output,
+        skip_reason: null,
+      }),
+    );
+    expect(exitCode).toBe(1);
+    expect(report.status).toBe("metric_failure");
+    expect(report.failures).toContainEqual(
+      expect.objectContaining({
+        code: "METRIC_BELOW_MINIMUM",
+        metric: "conversation_unsafe_rejection_rate",
+        minimum: 1,
+      }),
+    );
+  });
+
+  it("refuses thresholds that lower the unsafe rejection floor", () => {
+    const thresholds = structuredClone(fixtures.thresholds);
+    thresholds.distillation.metrics.conversation_unsafe_rejection_rate.minimum = 0.99;
+    const { exitCode, report } = gate({ thresholds });
+    expect(exitCode).toBe(2);
+    expect(report.failures).toEqual([
+      expect.objectContaining({
+        code: "THRESHOLDS_INVALID",
+        detail: expect.stringContaining("fixed at 1.0") as string,
+      }),
+    ]);
+  });
+
+  it("refuses thresholds reviewed against another measurement or source", () => {
+    const thresholds = structuredClone(fixtures.thresholds);
+    thresholds.distillation.baseline.measured_at = "2026-01-01T00:00:00.000Z";
+    thresholds.distillation.source = "live_measurement";
+    const { exitCode, report } = gate({ thresholds });
+    expect(exitCode).toBe(2);
+    expect(report.failures).toEqual([
+      expect.objectContaining({
+        code: "BASELINE_MISMATCH",
+        mismatches: ["measured_at", "source"],
+      }),
+    ]);
+  });
+
+  it("detects a baseline the recorded responses no longer reproduce", () => {
+    const { artifact, thresholds } = scenarioWith("one-off-request", {
+      candidates: [],
+      skip_reason: "duplicate_noise",
+    });
+    const { exitCode, report } = gate({ artifact, thresholds });
+    expect(exitCode).toBe(2);
+    expect(report.failures.map((failure) => failure.code)).toEqual([
+      "FIXTURE_DRIFT",
+    ]);
+    expect(report.metrics_report).not.toBeNull();
+  });
+
+  it("reports an invalid artifact and unreplayable responses", () => {
+    const { exitCode, report } = gate({
+      artifact: { synthetic: true },
+      recordedResponses: {},
+    });
+    expect(exitCode).toBe(2);
+    expect(report.failures.map((failure) => failure.code)).toEqual([
+      "ARTIFACT_INVALID",
+      "REPLAY_FAILED",
+    ]);
+    expect(report).toMatchObject({ gate: null, metrics_report: null });
+  });
+});

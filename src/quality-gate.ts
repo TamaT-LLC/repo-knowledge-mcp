@@ -28,7 +28,8 @@ export const QUALITY_GATE_METRICS = [
 
 export type QualityGateMetricName = (typeof QUALITY_GATE_METRICS)[number];
 
-const MetricThresholdSchema = z
+/** One reviewed floor; the conversation gate uses the same shape. */
+export const MetricThresholdSchema = z
   .strictObject({
     margin: z.number().min(0).max(1),
     measured: z.number().min(0).max(1),

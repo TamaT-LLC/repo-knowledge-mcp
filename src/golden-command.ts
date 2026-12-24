@@ -2,6 +2,15 @@ import type { CommandIo } from "./command-io.js";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
+import { isConversationGoldenBaseline } from "./conversation-golden-baseline.js";
+import {
+  ConversationQualityThresholdsSchema,
+  assertConversationBaselineBinding,
+  describeConversationGoldenBaseline,
+  evaluateConversationGoldenBaseline,
+  evaluateConversationQualityGate,
+  parseConversationGoldenBaseline,
+} from "./conversation-quality-gate.js";
 import {
   computeBaselineIdentityDigest,
   evaluateProviderBaselineArtifact,
@@ -43,6 +52,25 @@ export async function runGoldenCli(
         );
         assertQualityGateBaselineBinding(artifact, thresholds);
         const gate = evaluateQualityGate(report, thresholds);
+        io.stdout.write(
+          `${JSON.stringify({ quality_gate: gate, report }, null, 2)}\n`,
+        );
+        if (!gate.ok) return 1;
+      }
+    } else if (isConversationGoldenBaseline(input)) {
+      const baseline = parseConversationGoldenBaseline(input);
+      const report = evaluateConversationGoldenBaseline(baseline);
+      if (arguments_.thresholdsPath === undefined) {
+        const measurement = describeConversationGoldenBaseline(baseline);
+        io.stdout.write(
+          `${JSON.stringify({ distillation: measurement, report }, null, 2)}\n`,
+        );
+      } else {
+        const thresholds = ConversationQualityThresholdsSchema.parse(
+          JSON.parse(await readFile(arguments_.thresholdsPath, "utf8")),
+        );
+        assertConversationBaselineBinding(baseline, thresholds);
+        const gate = evaluateConversationQualityGate(report, thresholds);
         io.stdout.write(
           `${JSON.stringify({ quality_gate: gate, report }, null, 2)}\n`,
         );

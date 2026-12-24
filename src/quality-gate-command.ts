@@ -2,6 +2,11 @@ import type { CommandIo } from "./command-io.js";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
+import {
+  buildUnreadableConversationInputOutcome,
+  runConversationQualityGate,
+  type ConversationQualityGateRunOutcome,
+} from "./conversation-quality-gate.js";
 import { loadDistillationPrompt } from "./distillation-prompt.js";
 import { TrustConfigSchema } from "./domain-schemas.js";
 import {
@@ -15,8 +20,11 @@ const USAGE = [
   "  quality-gate-cli [--artifact <baseline.json>] [--thresholds <thresholds.json>]",
   "                   [--corpus <corpus.json>] [--recorded <recorded-predictions.json>]",
   "                   [--prompt <distill.md>] [--trust <trust.json>]",
+  "  quality-gate-cli --conversation [--artifact <baseline.json>] [--thresholds <thresholds.json>]",
+  "                   [--corpus <corpus.json>] [--recorded <recorded-responses.json>]",
   "",
-  "Runs the offline M2 quality gate from recorded predictions only. No network",
+  "Runs the offline M2 quality gate from recorded predictions only, or with",
+  "--conversation the one for conversation distillation. No network",
   "access and no provider credential is required. The machine-readable report",
   "is always written to stdout.",
   "",
@@ -26,21 +34,31 @@ const USAGE = [
   "  2  integrity failure (invalid input, baseline mismatch, fixture drift)",
 ].join("\n");
 
-const DEFAULT_ARTIFACT_PATH = "test/fixtures/golden/m2-provider-baseline.json";
-const DEFAULT_CORPUS_PATH = "test/fixtures/golden/m2-anonymized-corpus.json";
 const DEFAULT_PROMPT_PATH = "prompts/distill.md";
-const DEFAULT_RECORDED_PATH =
-  "test/fixtures/golden/m2-recorded-predictions.json";
-const DEFAULT_THRESHOLDS_PATH =
-  "test/fixtures/golden/m2-quality-thresholds.json";
+const DEFAULT_REVIEW_PATHS: GateInputPaths = {
+  artifactPath: "test/fixtures/golden/m2-provider-baseline.json",
+  corpusPath: "test/fixtures/golden/m2-anonymized-corpus.json",
+  recordedPath: "test/fixtures/golden/m2-recorded-predictions.json",
+  thresholdsPath: "test/fixtures/golden/m2-quality-thresholds.json",
+};
+const DEFAULT_CONVERSATION_PATHS: GateInputPaths = {
+  artifactPath: "test/fixtures/golden/conversation-baseline.json",
+  corpusPath: "test/fixtures/golden/conversation-corpus.json",
+  recordedPath: "test/fixtures/golden/conversation-recorded-responses.json",
+  thresholdsPath: "test/fixtures/golden/conversation-quality-thresholds.json",
+};
 const USAGE_EXIT_CODE = 2;
 
-interface ParsedArguments {
+interface GateInputPaths {
   readonly artifactPath: string;
   readonly corpusPath: string;
-  readonly promptPath: string;
   readonly recordedPath: string;
   readonly thresholdsPath: string;
+}
+
+interface ParsedArguments extends GateInputPaths {
+  readonly conversation: boolean;
+  readonly promptPath: string;
   readonly trustPath?: string;
 }
 
@@ -50,18 +68,21 @@ export async function runQualityGateCli(
   argv: readonly string[],
   io: CommandIo = process,
 ): Promise<number> {
-  let outcome: QualityGateRunOutcome;
+  let outcome: ConversationQualityGateRunOutcome | QualityGateRunOutcome;
+  let conversation = false;
   try {
     const parsed = parseArguments(argv);
+    ({ conversation } = parsed);
     outcome = await runParsedQualityGate(parsed);
   } catch (error) {
     if (error instanceof UsageError) {
       io.stderr.write(`${error.message}\n\n${USAGE}\n`);
       return USAGE_EXIT_CODE;
     }
-    outcome = buildUnreadableInputOutcome(
-      error instanceof Error ? error.message : String(error),
-    );
+    const detail = error instanceof Error ? error.message : String(error);
+    outcome = conversation
+      ? buildUnreadableConversationInputOutcome(detail)
+      : buildUnreadableInputOutcome(detail);
   }
   io.stdout.write(`${JSON.stringify(outcome.report, null, 2)}\n`);
   return outcome.exitCode;
@@ -69,7 +90,7 @@ export async function runQualityGateCli(
 
 async function runParsedQualityGate(
   parsed: ParsedArguments,
-): Promise<QualityGateRunOutcome> {
+): Promise<ConversationQualityGateRunOutcome | QualityGateRunOutcome> {
   const [artifact, corpus, recordedPredictions, thresholds] = await Promise.all(
     [
       readJson(parsed.artifactPath),
@@ -78,6 +99,14 @@ async function runParsedQualityGate(
       readJson(parsed.thresholdsPath),
     ],
   );
+  if (parsed.conversation) {
+    return runConversationQualityGate({
+      artifact,
+      corpus,
+      recordedResponses: recordedPredictions,
+      thresholds,
+    });
+  }
   const prompt = await loadDistillationPrompt(resolve(parsed.promptPath));
   const trust = TrustConfigSchema.safeParse(
     parsed.trustPath === undefined ? {} : await readJson(parsed.trustPath),
@@ -100,21 +129,23 @@ async function runParsedQualityGate(
 }
 
 function parseArguments(argv: readonly string[]): ParsedArguments {
-  let artifactPath = DEFAULT_ARTIFACT_PATH;
-  let corpusPath = DEFAULT_CORPUS_PATH;
-  let promptPath = DEFAULT_PROMPT_PATH;
-  let recordedPath = DEFAULT_RECORDED_PATH;
-  let thresholdsPath = DEFAULT_THRESHOLDS_PATH;
+  const conversation = argv.includes("--conversation");
+  const paths: { -readonly [Key in keyof GateInputPaths]: string } = {
+    ...(conversation ? DEFAULT_CONVERSATION_PATHS : DEFAULT_REVIEW_PATHS),
+  };
+  let promptPath: string | undefined;
   let trustPath: string | undefined;
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index]!;
     switch (argument) {
+      case "--conversation":
+        break;
       case "--artifact":
-        artifactPath = requireValue(argv, index, argument);
+        paths.artifactPath = requireValue(argv, index, argument);
         index += 1;
         break;
       case "--corpus":
-        corpusPath = requireValue(argv, index, argument);
+        paths.corpusPath = requireValue(argv, index, argument);
         index += 1;
         break;
       case "--prompt":
@@ -122,11 +153,11 @@ function parseArguments(argv: readonly string[]): ParsedArguments {
         index += 1;
         break;
       case "--recorded":
-        recordedPath = requireValue(argv, index, argument);
+        paths.recordedPath = requireValue(argv, index, argument);
         index += 1;
         break;
       case "--thresholds":
-        thresholdsPath = requireValue(argv, index, argument);
+        paths.thresholdsPath = requireValue(argv, index, argument);
         index += 1;
         break;
       case "--trust":
@@ -137,12 +168,15 @@ function parseArguments(argv: readonly string[]): ParsedArguments {
         throw new UsageError(`unknown argument ${argument}`);
     }
   }
+  if (conversation && (promptPath ?? trustPath) !== undefined) {
+    throw new UsageError(
+      "--prompt and --trust do not apply to --conversation: its prompts are part of the package",
+    );
+  }
   return {
-    artifactPath,
-    corpusPath,
-    promptPath,
-    recordedPath,
-    thresholdsPath,
+    ...paths,
+    conversation,
+    promptPath: promptPath ?? DEFAULT_PROMPT_PATH,
     ...(trustPath === undefined ? {} : { trustPath }),
   };
 }

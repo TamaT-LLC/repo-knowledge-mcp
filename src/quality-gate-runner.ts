@@ -41,11 +41,13 @@ export type QualityGateRunStatus =
   | "metric_failure"
   | "pass";
 
-export interface QualityGateRunFailure {
+export interface QualityGateRunFailure<
+  MetricName extends string = QualityGateMetricName,
+> {
   readonly code: QualityGateRunFailureCode;
   readonly detail: string;
   readonly expected_digest?: string;
-  readonly metric?: QualityGateMetricName;
+  readonly metric?: MetricName;
   readonly minimum?: number;
   readonly mismatches?: readonly string[];
   readonly replayed_digest?: string;
@@ -266,14 +268,9 @@ function buildOutcome(
   metricsReport: GoldenEvaluationReport | null,
   thresholds: QualityGateThresholds | null,
 ): QualityGateRunOutcome {
-  const status = deriveStatus(failures);
+  const { exitCode, status } = qualityGateVerdict(failures);
   return {
-    exitCode:
-      status === "pass"
-        ? QUALITY_GATE_EXIT_PASS
-        : status === "metric_failure"
-          ? QUALITY_GATE_EXIT_METRIC_FAILURE
-          : QUALITY_GATE_EXIT_INTEGRITY_FAILURE,
+    exitCode,
     report: {
       failures,
       gate,
@@ -287,14 +284,19 @@ function buildOutcome(
   };
 }
 
-function deriveStatus(
-  failures: readonly QualityGateRunFailure[],
-): QualityGateRunStatus {
-  if (failures.length === 0) return "pass";
-  const onlyMetricFloors = failures.every(
-    (failure) => failure.code === "METRIC_BELOW_MINIMUM",
-  );
-  return onlyMetricFloors ? "metric_failure" : "integrity_failure";
+/** Status and exit code of a run, from the failures it collected. */
+export function qualityGateVerdict(
+  failures: readonly QualityGateRunFailure<string>[],
+): { readonly exitCode: number; readonly status: QualityGateRunStatus } {
+  if (failures.length === 0) {
+    return { exitCode: QUALITY_GATE_EXIT_PASS, status: "pass" };
+  }
+  return failures.every((failure) => failure.code === "METRIC_BELOW_MINIMUM")
+    ? { exitCode: QUALITY_GATE_EXIT_METRIC_FAILURE, status: "metric_failure" }
+    : {
+        exitCode: QUALITY_GATE_EXIT_INTEGRITY_FAILURE,
+        status: "integrity_failure",
+      };
 }
 
 function errorMessage(error: unknown): string {

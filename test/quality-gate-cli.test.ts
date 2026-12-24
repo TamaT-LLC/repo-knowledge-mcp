@@ -77,6 +77,45 @@ describe.each(["in-process", "subprocess"] as const)(
       expect(result.stdout).toBe("");
     });
 
+    it("runs the conversation gate without changing the review gate", async () => {
+      const conversation = await runCli(["--conversation"]);
+      expect(conversation.exitCode).toBe(0);
+      expect(conversation.report).toMatchObject({
+        ok: true,
+        report_kind: "conversation_quality_gate_report",
+      });
+      const review = await runCli([]);
+      expect(review.report).toMatchObject({
+        ok: true,
+        report_kind: "m2_quality_gate_report",
+      });
+    });
+
+    it("reports an unreadable conversation input in the conversation report", async () => {
+      const { exitCode, report } = await runCli([
+        "--conversation",
+        "--recorded",
+        join(workingDirectory, "absent.json"),
+      ]);
+      expect(exitCode).toBe(2);
+      expect(report).toMatchObject({
+        failures: [{ code: "INPUT_UNREADABLE" }],
+        report_kind: "conversation_quality_gate_report",
+      });
+    });
+
+    it.each(["--prompt", "--trust"])(
+      "rejects %s with --conversation",
+      async (flag) => {
+        const result = await executeCli([CLI, "--conversation", flag, "x"], {
+          cwd: repositoryRoot,
+          reject: false,
+        });
+        expect(result.exitCode).toBe(2);
+        expect(result.stderr).toContain("do not apply to --conversation");
+      },
+    );
+
     it("passes the committed fixtures offline with exit code 0", async () => {
       const first = await executeCli([CLI], {
         cwd: repositoryRoot,
