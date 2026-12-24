@@ -626,7 +626,7 @@ function digestOf(value: unknown): string {
   return `sha256:${sha256Jcs(value)}`;
 }
 
-export interface ConversationFixtureFinding {
+interface ConversationFixtureFinding {
   readonly kind: ConversationRedactionKind;
   readonly path: string;
 }

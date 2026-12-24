@@ -342,6 +342,26 @@ describe("conversation golden recording", () => {
     },
   );
 
+  it("sends nothing when the corpus is not synthetic, even with the consent", async () => {
+    await writeSettings(CONSENT);
+    const corpus = join(directory, "real-corpus.json");
+    await writeFile(
+      corpus,
+      JSON.stringify({ ...fixtures.corpus, synthetic: false }),
+    );
+    const { adapter, sent } = spyAdapter();
+    const { exitCode, stderr } = await record(adapter, {}, [
+      "--record",
+      "--storage-root",
+      directory,
+      "--corpus",
+      corpus,
+    ]);
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain("FIXTURE_NOT_SYNTHETIC");
+    expect(sent).toEqual([]);
+  });
+
   it("refuses to guess the storage root", async () => {
     const { adapter, sent } = spyAdapter();
     const { exitCode, stderr } = await record(adapter, {}, ["--record"]);

@@ -7,7 +7,6 @@ import { createConfiguredProviderAdapter } from "./configured-provider-adapter.j
 import { loadConversationDistillationConfig } from "./conversation-config.js";
 import {
   assertSyntheticConversationFixture,
-  buildConversationGoldenRequests,
   recordConversationGoldenResponses,
   replayConversationGoldenBaseline,
 } from "./conversation-golden-baseline.js";
@@ -107,8 +106,6 @@ async function record(
   }
   const configPath = join(resolve(storageRoot), "config.json");
   const corpus = await readJson(values.get("--corpus") ?? DEFAULT_CORPUS_PATH);
-  // Refuses a corpus that is not synthetic before any setting is read.
-  buildConversationGoldenRequests(corpus);
   const config = await loadRepoKnowledgeConfig(configPath);
   const authorize = async () => {
     const decision = evaluateConversationProviderTransmission(
@@ -126,8 +123,6 @@ async function record(
       throw new UsageError("llm.mode changed during the recording");
     }
   };
-  // Before the adapter exists, so a refusal starts no provider CLI.
-  await authorize();
   const recording = await recordConversationGoldenResponses({
     adapter: dependencies.adapter ?? createConfiguredProviderAdapter(config),
     authorize,
