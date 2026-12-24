@@ -582,12 +582,12 @@ describe("summarizePilotLog", () => {
   it("rejects records outside the declared window and empty logs", () => {
     expect(() =>
       summarizePilotLog({
-        durationDays: 2,
+        durationDays: 3,
         records: [observedRecord("2026-08-09")],
         startDate: "2026-08-01",
       }),
     ).toThrowError(
-      "record date 2026-08-09 is outside the declared pilot window 2026-08-01..2026-08-02",
+      "record date 2026-08-09 is outside the declared pilot window 2026-08-01..2026-08-03",
     );
     expect(() =>
       summarizePilotLog({

@@ -377,6 +377,15 @@ describe("SubmitDistillationService finalize", () => {
       changeJob({ lease_generation: 2 }),
     ],
     [
+      "another process leased the job and the review was edited",
+      "STALE_LEASE",
+      "",
+      (domain) => ({
+        ...changeJob({ lease_generation: 2 })(domain),
+        threads: [],
+      }),
+    ],
+    [
       "the thread is gone",
       "DISTILLATION_SOURCE_CHANGED",
       "the review source changed after the finalize token was issued",

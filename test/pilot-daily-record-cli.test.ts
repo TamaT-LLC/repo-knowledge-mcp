@@ -489,6 +489,27 @@ describe.each(["in-process", "subprocess"] as const)(
       expect(result.stderr).toMatch(/^--start is required/u);
     });
 
+    it("does not take an unreadable log for a new one", async () => {
+      const { exitCode, stderr } = await runCli([
+        "record",
+        "--log",
+        workingDirectory,
+        "--pilot",
+        PILOT_ID,
+        "--date",
+        "2026-08-08",
+        ...RECORD_WINDOW_ARGS,
+        "--missing",
+        "--reason",
+        "directory",
+      ]);
+
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain(
+        "EISDIR: illegal operation on a directory, read",
+      );
+    });
+
     it("follows a link whose target goes back out of another link", async () => {
       const workspace = join(workingDirectory, "links");
       await mkdir(join(workspace, "real", "current"), { recursive: true });

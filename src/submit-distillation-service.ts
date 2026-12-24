@@ -1,6 +1,5 @@
 import {
   currentActiveEvidence,
-  hasActiveEvidenceAfter,
   isAutomaticStaleCandidate,
   staleKnowledgeFileWrites,
 } from "./canonical-finalize-plan.js";
@@ -315,9 +314,6 @@ export class SubmitDistillationService {
     transactionId: string,
   ): ExtractOutcome {
     const { candidates } = createMergeCandidateSearchPlan({
-      ...(this.candidateLimit === undefined
-        ? {}
-        : { candidateLimit: this.candidateLimit }),
       candidates: sortCandidates(extracted).map((candidate) => ({
         candidate,
         candidate_id: this.nextCandidateId(context.operation.timestamp),
@@ -460,17 +456,14 @@ export class SubmitDistillationService {
   private async commitFinalize(
     attempt: FinalizeAttempt,
   ): Promise<FinalizeLockedResult> {
-    const searchPlan = createMergeCandidateSearchPlan({
-      ...(this.candidateLimit === undefined
-        ? {}
-        : { candidateLimit: this.candidateLimit }),
+    const { searchable } = createMergeCandidateSearchPlan({
       candidates: attempt.extractReceipt.stable_response.candidates,
       repoId: this.repoId,
       threadId: attempt.threadId,
     });
     try {
       return await this.repository.runLockedKnowledgeSearchMutation<FinalizeLockedResult>(
-        searchPlan.searchable.map((entry) => entry.request),
+        searchable.map((entry) => entry.request),
         (view) => {
           // Close the miss-to-commit race under the same lock. A concurrent
           // successful finalize wins and is replayed without another write.
@@ -963,12 +956,12 @@ export class SubmitDistillationService {
     );
     const staledKnowledgeIds = affectedKnowledgeIds.filter(
       (knowledgeId) =>
-        !hasActiveEvidenceAfter(
-          knowledgeId,
-          snapshot,
-          this.repoId,
-          context.thread.thread_id,
-          new Set(),
+        !snapshot.domain.evidence.some(
+          (evidence) =>
+            evidence.repo_id === this.repoId &&
+            evidence.knowledge_id === knowledgeId &&
+            evidence.thread_id !== context.thread.thread_id &&
+            evidence.status === "active",
         ) && isAutomaticStaleCandidate(knowledgeId, snapshot),
     );
     return {
