@@ -47,7 +47,7 @@ export function storeSeeing(
   > = {
     readSnapshot: async () =>
       changed(await store.readSnapshot(), changes.onRead),
-    runLockedKnowledgeSearchMutation: async (requests, planner) => {
+    runLockedKnowledgeSearchMutation: async (requests, planner, ...options) => {
       const result = await store.runLockedKnowledgeSearchMutation(
         requests,
         (view, ...rest) =>
@@ -55,6 +55,7 @@ export function storeSeeing(
             { ...view, snapshot: changed(view.snapshot, changes.onSearch) },
             ...rest,
           ),
+        ...options,
       );
       changes.afterSearch?.();
       return result;
