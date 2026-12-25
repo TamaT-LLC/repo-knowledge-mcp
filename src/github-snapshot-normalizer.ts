@@ -25,9 +25,9 @@ import {
   type ThreadObservation,
   type TrustConfig,
 } from "./domain-schemas.js";
-import type {
-  CompleteGitHubPullRequestSnapshot,
-  GitHubReviewActor,
+import {
+  type CompleteGitHubPullRequestSnapshot,
+  type GitHubReviewActor,
 } from "./github-pull-request-client.js";
 import { createDomainId } from "./ids.js";
 import { reviewSummaryThreadId } from "./pull-request-snapshot-view.js";
@@ -178,11 +178,25 @@ interface WorkingComment {
   readonly source: SourceComment;
 }
 
-interface MutableUnknownBotWarning {
-  readonly actorId: string | null;
-  readonly commentIds: string[];
-  readonly login: string | null;
-  readonly threadIds: string[];
+interface UnknownBotComment {
+  readonly commentId: string;
+  readonly identity: ReviewerIdentity;
+  readonly threadId: string;
+}
+
+/** What a thread means for distillation, before any observation ID is issued. */
+interface ThreadNormalization {
+  readonly comments: readonly WorkingComment[];
+  readonly thread: NormalizedDistillationThread;
+  readonly unknownBotComments: readonly UnknownBotComment[];
+}
+
+interface ThreadNormalizationContext {
+  readonly outputSchemaDigest: string;
+  readonly promptDigest: string;
+  readonly repositoryContext: unknown;
+  readonly trust: TrustConfig;
+  readonly trustPolicyDigest: string;
 }
 
 /** Converts a complete GitHub snapshot into raw records and distillation inputs. */
@@ -202,167 +216,30 @@ export function normalizeGitHubPullRequestSnapshot(
 
   const trustPolicyDigest = computeTrustPolicyDigest(trust);
   const observationIds = observationIdAllocator(options.nextObservationId);
-  const pullRequestObservation = PullRequestObservationSchema.parse({
-    base_ref_oid: request.snapshot.pullRequest.baseRefOid,
-    head_ref_oid: request.snapshot.pullRequest.headRefOid,
-    merged_at: request.snapshot.pullRequest.mergedAt,
-    name_with_owner: request.snapshot.repository.nameWithOwner,
-    observation_id: observationIds.next(),
-    observation_type: "pull_request",
-    observed_at: snapshot.observed_at,
-    pr_number: request.snapshot.pullRequest.number,
-    pull_request_id: request.snapshot.pullRequest.id,
-    repo_id: request.snapshot.repository.id,
-    snapshot_id: snapshot.snapshot_id,
-    title: request.snapshot.pullRequest.title,
-  });
+  const pullRequestObservation = observePullRequest(
+    request.snapshot,
+    snapshot,
+    observationIds.next(),
+  );
 
-  const commentRecords: CanonicalJsonlRecord<CommentObservation>[] = [];
-  const threadRecords: CanonicalJsonlRecord<ThreadObservation>[] = [];
-  const normalizedThreads: NormalizedDistillationThread[] = [];
-  const warningMap = new Map<string, MutableUnknownBotWarning>();
-  const seenCommentIds = new Set<string>();
-
-  for (const thread of sourceThreads(request.snapshot)) {
-    const workingComments = normalizeComments(
-      thread.comments.map((comment) => {
-        const identity = buildReviewerIdentity(
-          comment.author,
-          comment.authorAssociation,
-          trust,
-        );
-        const normalized = normalizeDistillationComment(comment);
-        return {
-          createdAt: comment.createdAt,
-          exclusionReason: classifyCommentExclusion(normalized.body, identity),
-          id: comment.id,
-          identity,
-          normalized,
-          source: comment,
-        } satisfies WorkingComment;
-      }),
-    );
-
-    for (const comment of workingComments) {
-      if (seenCommentIds.has(comment.source.id)) {
-        throw inconsistent(`duplicate comment ${comment.source.id}`);
-      }
-      seenCommentIds.add(comment.source.id);
-      const observation = CommentObservationSchema.parse({
-        actor: comment.identity,
-        body: comment.normalized.body,
-        comment_id: comment.source.id,
-        created_at: comment.source.createdAt,
-        ...(comment.normalized.diffHunk === undefined
-          ? {}
-          : { diff_hunk: comment.normalized.diffHunk }),
-        observation_id: observationIds.next(),
-        observation_type: "comment",
-        observed_at: snapshot.observed_at,
-        snapshot_id: snapshot.snapshot_id,
-        thread_id: thread.id,
-        updated_at: comment.source.updatedAt,
-        url: comment.source.url,
-      });
-      commentRecords.push(
-        observationRecord(
-          RAW_COMMENT_RECORD_TYPE,
-          observation,
-          transactionId,
-          snapshot.observed_at,
-        ),
-      );
-    }
-
-    const included = workingComments.filter(
-      (comment) => comment.exclusionReason === null,
-    );
-    const normalizedComments = included.map((comment) => comment.normalized);
-    const normalizedActors = included.map((comment) =>
-      normalizedActor(comment.identity),
-    );
-    const contentFingerprint = computeThreadContentFingerprint(
-      thread.id,
-      thread.path,
-      normalizedComments,
-    );
-    const stateFingerprint = computeThreadStateFingerprint(
-      thread.isResolved,
-      thread.isOutdated,
-    );
-    const distillationInputDigest = computeDistillationInputDigest({
-      normalizedActors,
-      normalizedComments,
-      path: thread.path,
-      repositoryContext: request.repositoryContext,
-      threadId: thread.id,
-    });
-    const distillationKey = computeThreadDistillationKey({
-      distillationInputDigest,
+  const threads = sourceThreads(request.snapshot);
+  assertUniqueCommentIds(threads);
+  const normalizations = threads.map((thread) =>
+    normalizeThread(thread, {
       outputSchemaDigest,
       promptDigest,
+      repositoryContext: request.repositoryContext,
+      trust,
       trustPolicyDigest,
-    });
-    const policy = threadPolicy(included, trust);
-
-    for (const comment of included) {
-      if (rawOnlyReason(comment.identity, trust) !== "unknown-bot") continue;
-      addUnknownBotWarning(
-        warningMap,
-        comment.identity,
-        comment.source.id,
-        thread.id,
-      );
-    }
-
-    const threadObservation = ThreadObservationSchema.parse({
-      comment_ids: workingComments.map((comment) => comment.source.id),
-      content_fingerprint: contentFingerprint,
-      is_outdated: thread.isOutdated,
-      is_resolved: thread.isResolved,
-      observation_id: observationIds.next(),
-      observation_type: "thread",
-      observed_at: snapshot.observed_at,
-      ...(thread.path === null ? {} : { path: thread.path }),
-      pr_number: request.snapshot.pullRequest.number,
-      repo_id: request.snapshot.repository.id,
-      snapshot_id: snapshot.snapshot_id,
-      state_fingerprint: stateFingerprint,
-      thread_id: thread.id,
-    });
-    threadRecords.push(
-      observationRecord(
-        RAW_THREAD_RECORD_TYPE,
-        threadObservation,
-        transactionId,
-        snapshot.observed_at,
-      ),
-    );
-    normalizedThreads.push({
-      contentFingerprint,
-      disposition: policy.disposition,
-      distillationInputDigest,
-      distillationKey,
-      excludedCommentIds: sortAndDedupeStrings(
-        workingComments
-          .filter((comment) => comment.exclusionReason !== null)
-          .map((comment) => comment.source.id),
-      ),
-      initialKnowledgeStatus: policy.initialKnowledgeStatus,
-      isOutdated: thread.isOutdated,
-      isResolved: thread.isResolved,
-      normalizedActors,
-      normalizedComments,
-      path: thread.path,
-      rawOnlyReason: policy.rawOnlyReason,
-      stateFingerprint,
-      threadId: thread.id,
-    });
-  }
+    }),
+  );
+  const threadRecords = normalizations.map((normalization) =>
+    observeThread(normalization, snapshot, transactionId, observationIds.next),
+  );
 
   return {
     records: {
-      comments: commentRecords,
+      comments: threadRecords.flatMap((records) => records.comments),
       pullRequests: [
         observationRecord(
           RAW_PULL_REQUEST_RECORD_TYPE,
@@ -371,22 +248,215 @@ export function normalizeGitHubPullRequestSnapshot(
           snapshot.observed_at,
         ),
       ],
-      threadObservations: threadRecords,
+      threadObservations: threadRecords.map((records) => records.thread),
     },
     snapshot,
-    threads: normalizedThreads,
+    threads: normalizations.map((normalization) => normalization.thread),
     trustPolicyDigest,
-    warnings: [...warningMap.entries()]
-      .sort(([first], [second]) => compareCodeUnits(first, second))
-      .map(([, warning]) => ({
-        actorId: warning.actorId,
-        code: "UNKNOWN_BOT_RAW_ONLY",
-        commentIds: sortAndDedupeStrings(warning.commentIds),
-        configPath: "trust.aiReviewers",
-        login: warning.login,
-        threadIds: sortAndDedupeStrings(warning.threadIds),
+    warnings: unknownBotWarnings(
+      normalizations.flatMap(
+        (normalization) => normalization.unknownBotComments,
+      ),
+    ),
+  };
+}
+
+function observePullRequest(
+  source: CompleteGitHubPullRequestSnapshot,
+  snapshot: PullRequestSnapshot,
+  observationId: string,
+): PullRequestObservation {
+  return PullRequestObservationSchema.parse({
+    base_ref_oid: source.pullRequest.baseRefOid,
+    head_ref_oid: source.pullRequest.headRefOid,
+    merged_at: source.pullRequest.mergedAt,
+    name_with_owner: source.repository.nameWithOwner,
+    observation_id: observationId,
+    observation_type: "pull_request",
+    observed_at: snapshot.observed_at,
+    pr_number: source.pullRequest.number,
+    pull_request_id: source.pullRequest.id,
+    repo_id: source.repository.id,
+    snapshot_id: snapshot.snapshot_id,
+    title: source.pullRequest.title,
+  });
+}
+
+function normalizeThread(
+  thread: SourceThread,
+  context: ThreadNormalizationContext,
+): ThreadNormalization {
+  const { trust } = context;
+  const comments = normalizeComments(
+    thread.comments.map((comment) => workingComment(comment, trust)),
+  );
+  const included = comments.filter(
+    (comment) => comment.exclusionReason === null,
+  );
+  const normalizedComments = included.map((comment) => comment.normalized);
+  const normalizedActors = included.map((comment) =>
+    normalizedActor(comment.identity),
+  );
+  const distillationInputDigest = computeDistillationInputDigest({
+    normalizedActors,
+    normalizedComments,
+    path: thread.path,
+    repositoryContext: context.repositoryContext,
+    threadId: thread.id,
+  });
+  return {
+    comments,
+    thread: {
+      ...threadPolicy(included, trust),
+      contentFingerprint: computeThreadContentFingerprint(
+        thread.id,
+        thread.path,
+        normalizedComments,
+      ),
+      distillationInputDigest,
+      distillationKey: computeThreadDistillationKey({
+        distillationInputDigest,
+        outputSchemaDigest: context.outputSchemaDigest,
+        promptDigest: context.promptDigest,
+        trustPolicyDigest: context.trustPolicyDigest,
+      }),
+      excludedCommentIds: sortAndDedupeStrings(
+        comments
+          .filter((comment) => comment.exclusionReason !== null)
+          .map((comment) => comment.id),
+      ),
+      isOutdated: thread.isOutdated,
+      isResolved: thread.isResolved,
+      normalizedActors,
+      normalizedComments,
+      path: thread.path,
+      stateFingerprint: computeThreadStateFingerprint(
+        thread.isResolved,
+        thread.isOutdated,
+      ),
+      threadId: thread.id,
+    },
+    unknownBotComments: included
+      .filter(
+        (comment) => rawOnlyReason(comment.identity, trust) === "unknown-bot",
+      )
+      .map((comment) => ({
+        commentId: comment.id,
+        identity: comment.identity,
+        threadId: thread.id,
       })),
   };
+}
+
+function workingComment(
+  comment: SourceComment,
+  trust: TrustConfig,
+): WorkingComment {
+  const identity = buildReviewerIdentity(
+    comment.author,
+    comment.authorAssociation,
+    trust,
+  );
+  const normalized = normalizeDistillationComment(comment);
+  return {
+    createdAt: comment.createdAt,
+    exclusionReason: classifyCommentExclusion(normalized.body, identity),
+    id: comment.id,
+    identity,
+    normalized,
+    source: comment,
+  };
+}
+
+/** Issues observation IDs in record order: the comments, then their thread. */
+function observeThread(
+  { comments, thread }: ThreadNormalization,
+  snapshot: PullRequestSnapshot,
+  transactionId: string,
+  nextObservationId: () => string,
+): {
+  readonly comments: readonly CanonicalJsonlRecord<CommentObservation>[];
+  readonly thread: CanonicalJsonlRecord<ThreadObservation>;
+} {
+  const commentRecords = comments.map((comment) =>
+    observationRecord(
+      RAW_COMMENT_RECORD_TYPE,
+      CommentObservationSchema.parse({
+        actor: comment.identity,
+        body: comment.normalized.body,
+        comment_id: comment.id,
+        created_at: comment.source.createdAt,
+        ...(comment.normalized.diffHunk === undefined
+          ? {}
+          : { diff_hunk: comment.normalized.diffHunk }),
+        observation_id: nextObservationId(),
+        observation_type: "comment",
+        observed_at: snapshot.observed_at,
+        snapshot_id: snapshot.snapshot_id,
+        thread_id: thread.threadId,
+        updated_at: comment.source.updatedAt,
+        url: comment.source.url,
+      }),
+      transactionId,
+      snapshot.observed_at,
+    ),
+  );
+  const threadRecord = observationRecord(
+    RAW_THREAD_RECORD_TYPE,
+    ThreadObservationSchema.parse({
+      comment_ids: comments.map((comment) => comment.id),
+      content_fingerprint: thread.contentFingerprint,
+      is_outdated: thread.isOutdated,
+      is_resolved: thread.isResolved,
+      observation_id: nextObservationId(),
+      observation_type: "thread",
+      observed_at: snapshot.observed_at,
+      ...(thread.path === null ? {} : { path: thread.path }),
+      pr_number: snapshot.pr_number,
+      repo_id: snapshot.repo_id,
+      snapshot_id: snapshot.snapshot_id,
+      state_fingerprint: thread.stateFingerprint,
+      thread_id: thread.threadId,
+    }),
+    transactionId,
+    snapshot.observed_at,
+  );
+  return { comments: commentRecords, thread: threadRecord };
+}
+
+/** Groups unknown-bot comments by actor so each bot is reported once. */
+function unknownBotWarnings(
+  comments: readonly UnknownBotComment[],
+): readonly UnknownBotWarning[] {
+  // Only an actor GitHub returned is known to be a bot, so it has an ID.
+  const byActor = Map.groupBy(comments, ({ identity }) => identity.actor_id!);
+  return [...byActor.entries()]
+    .sort(([first], [second]) => compareCodeUnits(first, second))
+    .map(([actorId, actorComments]) => {
+      const { identity } = actorComments[0]!;
+      return {
+        actorId,
+        code: "UNKNOWN_BOT_RAW_ONLY",
+        commentIds: sortAndDedupeStrings(
+          actorComments.map((comment) => comment.commentId),
+        ),
+        configPath: "trust.aiReviewers",
+        login: identity.login,
+        threadIds: sortAndDedupeStrings(
+          actorComments.map((comment) => comment.threadId),
+        ),
+      };
+    });
+}
+
+function assertUniqueCommentIds(threads: readonly SourceThread[]): void {
+  const seen = new Set<string>();
+  for (const comment of threads.flatMap((thread) => thread.comments)) {
+    if (seen.has(comment.id)) {
+      throw inconsistent(`duplicate comment ${comment.id}`);
+    }
+    seen.add(comment.id);
+  }
 }
 
 /** Normalizes CRLF and lone CR line endings without changing other content. */
@@ -580,7 +650,20 @@ function normalizeDistillationComment(
   };
 }
 
-function normalizedActor(
+/** A comment as stored: its line endings were normalized before the save. */
+export function normalizedStoredComment(
+  comment: CommentObservation,
+): NormalizedDistillationComment {
+  return {
+    body: comment.body,
+    createdAt: comment.created_at,
+    ...(comment.diff_hunk === undefined ? {} : { diffHunk: comment.diff_hunk }),
+    id: comment.comment_id,
+    updatedAt: comment.updated_at,
+  };
+}
+
+export function normalizedActor(
   identity: ReviewerIdentity,
 ): NormalizedDistillationActor {
   return {
@@ -686,30 +769,6 @@ const CI_BOILERPLATE =
 const KEYCAP_SEQUENCE = /(?:#|\*|[0-9])(?:\uFE0F)?\u20E3/gu;
 const EMOJI_SEQUENCE_CODE_POINTS =
   /(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|\u200D|\uFE0E|\uFE0F|\s)/gu;
-
-function addUnknownBotWarning(
-  warnings: Map<string, MutableUnknownBotWarning>,
-  identity: ReviewerIdentity,
-  commentId: string,
-  threadId: string,
-): void {
-  const key =
-    identity.actor_id === undefined
-      ? `login:${identity.login ?? "<unknown>"}`
-      : `id:${identity.actor_id}`;
-  const current = warnings.get(key);
-  if (current === undefined) {
-    warnings.set(key, {
-      actorId: identity.actor_id ?? null,
-      commentIds: [commentId],
-      login: identity.login,
-      threadIds: [threadId],
-    });
-    return;
-  }
-  current.commentIds.push(commentId);
-  current.threadIds.push(threadId);
-}
 
 function observationRecord<TPayload>(
   recordType: string,
