@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 
-import { type ConversationGoldenBaseline } from "../src/conversation-golden-baseline.js";
+import type { ConversationGoldenBaseline } from "../src/conversation-golden-baseline.js";
 import {
   CONVERSATION_DISTILLATION_METRICS,
   CONVERSATION_GROUPING_METRICS,
