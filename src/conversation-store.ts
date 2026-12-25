@@ -1,3 +1,4 @@
+import { hasErrorCode } from "./error-code.js";
 import { randomUUID } from "node:crypto";
 import { open, readdir, rename, unlink } from "node:fs/promises";
 import { userInfo } from "node:os";
@@ -563,6 +564,16 @@ const COMPACTION_TARGETS: readonly CompactionTarget[] = [
   },
 ];
 
+interface MatchConditions {
+  readonly copies?: readonly ConversationIdentity[];
+  readonly excludeProjects?: readonly string[];
+  readonly filters?: readonly PurgeCriteria[];
+  /** Records already chosen (a purge's recorded IDs). */
+  readonly ids?: readonly string[];
+  /** Key to match paths with instead of `local.key` (reset-key stage 0). */
+  readonly key?: ConversationKey;
+}
+
 /**
  * The conversation data area (`$REPO_KNOWLEDGE_HOME/conversations/`). It is
  * not a canonical store: files are rewritten by compaction under `.lock`.
@@ -756,46 +767,19 @@ export class ConversationStore {
    * `superseded` link (its own fields did not match), so a purge can keep
    * it from being ingested again once the link is gone.
    */
-  async #matchRecords(conditions: {
-    readonly copies?: readonly ConversationIdentity[];
-    readonly excludeProjects?: readonly string[];
-    readonly filters?: readonly PurgeCriteria[];
-    /** Records already chosen (a purge's recorded IDs). */
-    readonly ids?: readonly string[];
-    /** Key to match paths with instead of `local.key` (reset-key stage 0). */
-    readonly key?: ConversationKey;
-  }): Promise<{
+  async #matchRecords(conditions: MatchConditions): Promise<{
     readonly ids: string[];
     readonly linked: readonly ConversationIdentity[];
   }> {
     if (!(await this.#directoryExists())) return { ids: [], linked: [] };
-    // The key is needed only for a path criterion. Without a usable key,
-    // session, period, source and repository criteria still match, and a
-    // path criterion matches nothing: a new path purge is refused up front
-    // (#assertPathMatchable), and older ones were swept when they were added
-    // and are applied to raw paths at ingest.
-    // It is not even read otherwise, so an unreadable key file (EACCES)
-    // cannot stop a session or period purge.
-    const needsKey =
-      (conditions.filters ?? []).some(
-        (filter) => filter.project_path_prefix !== undefined,
-      ) ||
-      (conditions.excludeProjects ?? []).some((entry) => entry.startsWith("/"));
-    let key: ConversationKey | null = conditions.key ?? null;
-    if (needsKey && key === null) {
-      try {
-        key = await this.readKey();
-      } catch (error) {
-        if (!(error instanceof ConversationStoreError)) throw error;
-      }
-    }
+    const key = await this.#pathMatchKey(conditions);
     const prefixHmac = (prefix: string): string | null =>
       key?.pathPrefixHmac(prefix) ?? null;
     const copies = new Set((conditions.copies ?? []).map(identityKey));
     const chosen = new Set(conditions.ids);
     const direct = new Set<string>();
     const identities = new Map<string, ConversationIdentity>();
-    const links: { duplicate: string; kept: string }[] = [];
+    const links: CopyLink[] = [];
     await this.#forEachRecord((record) => {
       if (record.type === "superseded") {
         links.push({
@@ -823,30 +807,38 @@ export class ConversationStore {
         direct.add(record.utterance_id);
       }
     });
-    // History and transcript copies linked by `superseded` are one
-    // utterance: matching either copy removes both, even when the other's
-    // own fields (a pseudo session, a millisecond apart) do not match.
     // Chosen IDs seed the walk even when their record is already gone (a
     // compaction stopped between files), so their links are still followed.
-    const matched = new Set([...direct, ...chosen]);
-    for (let grew = true; grew; ) {
-      grew = false;
-      for (const { duplicate, kept } of links) {
-        for (const [from, to] of [
-          [kept, duplicate],
-          [duplicate, kept],
-        ] as const) {
-          if (matched.has(from) && !matched.has(to)) {
-            matched.add(to);
-            grew = true;
-          }
-        }
-      }
-    }
+    const matched = withLinkedCopies([...direct, ...chosen], links);
     const linked = [...matched]
       .filter((id) => !direct.has(id))
       .flatMap((id) => identities.get(id) ?? []);
     return { ids: [...matched].sort(compareCodeUnits), linked };
+  }
+
+  async #pathMatchKey(
+    conditions: MatchConditions,
+  ): Promise<ConversationKey | null> {
+    // The key is needed only for a path criterion. Without a usable key,
+    // session, period, source and repository criteria still match, and a
+    // path criterion matches nothing: a new path purge is refused up front
+    // (#assertPathMatchable), and older ones were swept when they were added
+    // and are applied to raw paths at ingest.
+    // It is not even read otherwise, so an unreadable key file (EACCES)
+    // cannot stop a session or period purge.
+    const needsKey =
+      (conditions.filters ?? []).some(
+        (filter) => filter.project_path_prefix !== undefined,
+      ) ||
+      (conditions.excludeProjects ?? []).some((entry) => entry.startsWith("/"));
+    if (conditions.key !== undefined) return conditions.key;
+    if (!needsKey) return null;
+    try {
+      return await this.readKey();
+    } catch (error) {
+      if (!(error instanceof ConversationStoreError)) throw error;
+      return null;
+    }
   }
 
   /**
@@ -953,15 +945,20 @@ export class ConversationStore {
     drafts: readonly UtteranceDraft[],
     config: ConversationDistillationConfig,
     key: ConversationKey,
-    known: Set<string>,
+    known: ReadonlySet<string>,
     cutoff: number | null,
   ): Promise<{
-    readonly lines: string[];
-    readonly outcomes: UtteranceOutcome[];
+    readonly lines: readonly string[];
+    readonly outcomes: readonly UtteranceOutcome[];
     readonly skipped: SaveUtterancesResult["skipped"];
   }> {
     const purge = await this.#effectivePurgeState();
-    const purgedCopies = new Set(purge.copies.map(identityKey));
+    const rules: DraftRules = {
+      cutoff,
+      excludeProjects: config.excludeProjects,
+      purgeFilters: purge.filters,
+      purgedCopies: new Set(purge.copies.map(identityKey)),
+    };
     const maskingVersion = computeConversationMaskingVersion(
       key.bytes,
       config.redactTerms,
@@ -969,13 +966,6 @@ export class ConversationStore {
     const masking: ConversationRedactionOptions = {
       accountNames: this.#accountNames,
       redactTerms: config.redactTerms,
-    };
-    const skipped = {
-      duplicate: 0,
-      excluded_project: 0,
-      expired: 0,
-      invalid: 0,
-      purged: 0,
     };
     // A batch shares a few project paths: mask each and HMAC its prefixes
     // once.
@@ -995,51 +985,14 @@ export class ConversationStore {
     };
     const lines: string[] = [];
     const outcomes: UtteranceOutcome[] = [];
-    const skip = (reason: keyof typeof skipped): void => {
-      skipped[reason] += 1;
-      outcomes.push({ skipped: reason });
-    };
+    const added = new Set<string>();
     for (const input of drafts) {
-      // Fields that feed IDs, HMACs and matching must be well formed; a
-      // bad one is this draft's problem, not the batch's.
-      if (!isWellFormedDraft(input)) {
-        skip("invalid");
+      const admission = admitDraft(input, rules);
+      if ("skipped" in admission) {
+        outcomes.push(admission);
         continue;
       }
-      const draft = withUsablePath(input);
-      // A path that cannot be normalized (relative, `~/`, empty) could
-      // never be matched by a path exclusion or purge, now or later: skip
-      // it rather than store it unmatchable.
-      if (input.project.raw_path !== null && draft.project.raw_path === null) {
-        skip("invalid");
-        continue;
-      }
-      const target = rawMatchTarget({
-        name_with_owner: draft.project.name_with_owner,
-        raw_path: draft.project.raw_path,
-        session_id: draft.session_id,
-        source: draft.source,
-        timestamp: draft.timestamp,
-      });
-      if (
-        config.excludeProjects.some((entry) =>
-          matchesExcludedProject(entry, target),
-        )
-      ) {
-        skip("excluded_project");
-        continue;
-      }
-      if (
-        purgedCopies.has(identityKey(draft)) ||
-        purge.filters.some((filter) => matchesPurgeFilter(filter, target))
-      ) {
-        skip("purged");
-        continue;
-      }
-      if (cutoff !== null && Date.parse(draft.timestamp) < cutoff) {
-        skip("expired");
-        continue;
-      }
+      const { draft } = admission;
       // The ID needs only the masked text: check it before masking the
       // context and path of what may be a re-read duplicate.
       const text = maskToFixpoint(
@@ -1055,8 +1008,8 @@ export class ConversationStore {
         source_message_id: draft.source_message_id,
         timestamp: draft.timestamp,
       });
-      if (known.has(utteranceId)) {
-        skip("duplicate");
+      if (known.has(utteranceId) || added.has(utteranceId)) {
+        outcomes.push({ skipped: "duplicate" });
         continue;
       }
       const record = buildUtteranceRecord(
@@ -1068,14 +1021,14 @@ export class ConversationStore {
         projectPath(draft.project.raw_path),
       );
       if (record === null) {
-        skip("invalid");
+        outcomes.push({ skipped: "invalid" });
         continue;
       }
-      known.add(utteranceId);
+      added.add(utteranceId);
       outcomes.push({ saved: utteranceId });
       lines.push(JSON.stringify(record));
     }
-    return { lines, outcomes, skipped };
+    return { lines, outcomes, skipped: countSkips(outcomes) };
   }
 
   /** Records that each pair's `utterance_id` duplicates its `superseded_by`. */
@@ -1361,7 +1314,7 @@ export class ConversationStore {
       FILES.purgeProgress,
       PurgeProgressSchema,
     );
-    const totals = emptyCompaction();
+    let finished: CompactionResult = emptyCompaction();
     let resumedFilterSaved = false;
     if (resumed?.stage === "filter_saved") {
       // Stopped around saving its filter: save it (if it was not), then
@@ -1372,7 +1325,7 @@ export class ConversationStore {
       }
       resumedFilterSaved = await this.#saveFilter(resumed.filter);
     } else if (resumed !== null) {
-      addCounts(totals, await this.#finishPurge(resumed));
+      finished = await this.#finishPurge(resumed);
     }
 
     // Stage 2: persist the filter before anything is removed. Progress,
@@ -1398,9 +1351,9 @@ export class ConversationStore {
     }
 
     // Stage 3 onwards: sweep every saved filter.
-    addCounts(totals, await this.#finishPurge(null));
+    const swept = await this.#finishPurge(null);
     return {
-      ...totals,
+      ...sumCompactions(finished, swept),
       filter_added: filterAdded || resumedFilterSaved,
       filters: (await this.readPurgeFilters()).length,
       resumed_from: resumed?.stage ?? null,
@@ -2263,7 +2216,7 @@ export class ConversationStore {
       await unlink(this.#path(file));
       return true;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      if (hasErrorCode(error, "ENOENT")) return false;
       throw error;
     }
   }
@@ -2433,6 +2386,70 @@ function buildStatus(
 
 /** In `u` mode a surrogate pair is one code point, so this finds lone ones. */
 const LONE_SURROGATE = /[\uD800-\uDFFF]/u;
+
+/** What a draft is checked against before its text is masked. */
+export interface DraftRules {
+  readonly cutoff: number | null;
+  readonly excludeProjects: readonly string[];
+  readonly purgeFilters: readonly PurgeFilter[];
+  readonly purgedCopies: ReadonlySet<string>;
+}
+
+/** The draft with a path that can be matched later, or why it is not stored. */
+export function admitDraft(
+  input: UtteranceDraft,
+  rules: DraftRules,
+):
+  | { readonly draft: UtteranceDraft }
+  | Extract<UtteranceOutcome, { readonly skipped: unknown }> {
+  // Fields that feed IDs, HMACs and matching must be well formed; a
+  // bad one is this draft's problem, not the batch's.
+  if (!isWellFormedDraft(input)) return { skipped: "invalid" };
+  const draft = withUsablePath(input);
+  // A path that cannot be normalized (relative, `~/`, empty) could
+  // never be matched by a path exclusion or purge, now or later: skip
+  // it rather than store it unmatchable.
+  if (input.project.raw_path !== null && draft.project.raw_path === null) {
+    return { skipped: "invalid" };
+  }
+  const target = rawMatchTarget({
+    name_with_owner: draft.project.name_with_owner,
+    raw_path: draft.project.raw_path,
+    session_id: draft.session_id,
+    source: draft.source,
+    timestamp: draft.timestamp,
+  });
+  if (
+    rules.excludeProjects.some((entry) => matchesExcludedProject(entry, target))
+  ) {
+    return { skipped: "excluded_project" };
+  }
+  if (
+    rules.purgedCopies.has(identityKey(draft)) ||
+    rules.purgeFilters.some((filter) => matchesPurgeFilter(filter, target))
+  ) {
+    return { skipped: "purged" };
+  }
+  return rules.cutoff !== null && Date.parse(draft.timestamp) < rules.cutoff
+    ? { skipped: "expired" }
+    : { draft };
+}
+
+export function countSkips(
+  outcomes: readonly UtteranceOutcome[],
+): SaveUtterancesResult["skipped"] {
+  const count = (reason: keyof SaveUtterancesResult["skipped"]) =>
+    outcomes.filter(
+      (outcome) => "skipped" in outcome && outcome.skipped === reason,
+    ).length;
+  return {
+    duplicate: count("duplicate"),
+    excluded_project: count("excluded_project"),
+    expired: count("expired"),
+    invalid: count("invalid"),
+    purged: count("purged"),
+  };
+}
 
 function isWellFormedDraft(draft: UtteranceDraft): boolean {
   const strings = [
@@ -2776,10 +2793,16 @@ function emptyCompaction(): CompactionCounts {
   };
 }
 
-function addCounts(total: CompactionCounts, add: CompactionResult): void {
-  for (const name of Object.keys(total) as (keyof CompactionCounts)[]) {
-    total[name] += add[name];
-  }
+export function sumCompactions(
+  left: CompactionResult,
+  right: CompactionResult,
+): CompactionResult {
+  return {
+    expired: left.expired + right.expired,
+    removed_episodes: left.removed_episodes + right.removed_episodes,
+    removed_tombstones: left.removed_tombstones + right.removed_tombstones,
+    removed_utterances: left.removed_utterances + right.removed_utterances,
+  };
 }
 
 function unsafePath(message: string): ConversationStoreError {
@@ -2807,4 +2830,30 @@ function missingKeyWithData(): ConversationStoreError {
     "CONVERSATION_KEY_MISSING",
     "stored utterances exist but local.key is missing; run repo-knowledge conversations reset-key",
   );
+}
+
+interface CopyLink {
+  readonly duplicate: string;
+  readonly kept: string;
+}
+
+/**
+ * History and transcript copies linked by `superseded` are one utterance:
+ * matching either copy matches both, even when the other's own fields (a
+ * pseudo session, a millisecond apart) do not match.
+ */
+export function withLinkedCopies(
+  ids: readonly string[],
+  links: readonly CopyLink[],
+): ReadonlySet<string> {
+  const matched = new Set(ids);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const { duplicate, kept } of links) {
+      if (matched.has(duplicate) === matched.has(kept)) continue;
+      matched.add(duplicate).add(kept);
+      grew = true;
+    }
+  }
+  return matched;
 }
