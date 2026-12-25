@@ -502,6 +502,31 @@ describe("SyncRepoService", () => {
     ).resolves.toBeNull();
   });
 
+  it("stops before the checkpoint when an ingest reports another repository", async () => {
+    const repository = await createRepository();
+    const inner = buildIngester(repository);
+    const service = syncService(repository, {
+      ingester: {
+        ingestPullRequest: async (request) => ({
+          ...(await inner.ingestPullRequest(request)),
+          repo_id: "R_other_node",
+        }),
+        repo: inner.repo,
+        resolveBoundRepoId: async () => inner.resolveBoundRepoId(),
+      },
+    });
+
+    await expect(service.sync()).rejects.toMatchObject({
+      code: "SYNC_REPOSITORY_MISMATCH",
+      message: expect.stringMatching(
+        /pull request \d+ was ingested into R_other_node, not /u,
+      ),
+    });
+    await expect(
+      new SyncCheckpointStore(repository).read(),
+    ).resolves.toBeNull();
+  });
+
   it("rejects a stored checkpoint that belongs to a different repository", async () => {
     const repository = await createRepository();
     await new SyncCheckpointStore(repository).write({

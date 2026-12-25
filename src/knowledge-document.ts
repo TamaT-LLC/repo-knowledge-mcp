@@ -153,7 +153,13 @@ function validateFrontmatter(
     );
   }
 
-  return value as KnowledgeFrontmatter;
+  return {
+    ...value,
+    id: value.id,
+    repo_id: value.repo_id,
+    revision: value.revision,
+    schema_version: 1,
+  };
 }
 
 function parseStrictYaml(source: string): object {

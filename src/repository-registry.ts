@@ -19,6 +19,7 @@ import { computeByteSha256 } from "./knowledge-document.js";
 import { withPosixFileLock } from "./posix-file-lock.js";
 import { fsyncDirectory, writeDurable } from "./durable-fs.js";
 import { isRecord } from "./is-record.js";
+import { hasErrorCode } from "./error-code.js";
 
 export interface RepositoryRegistryEntry {
   readonly aliases: readonly string[];
@@ -203,7 +204,7 @@ export class RepositoryRegistry {
     try {
       bytes = await readFile(registryPath);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      if (hasErrorCode(error, "ENOENT")) {
         return {
           bytes: null,
           document: { repositories: Object.create(null) },
@@ -220,7 +221,7 @@ export class RepositoryRegistry {
     try {
       actual = await readFile(registryPath);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      if (!hasErrorCode(error, "ENOENT")) throw error;
       actual = null;
     }
     const expectedHash = expected === null ? null : computeByteSha256(expected);
@@ -388,7 +389,7 @@ async function removeRegularTemporaryFile(path: string): Promise<void> {
     await unlink(path);
     await fsyncDirectory(dirname(path));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if (hasErrorCode(error, "ENOENT")) return;
     throw error;
   }
 }
