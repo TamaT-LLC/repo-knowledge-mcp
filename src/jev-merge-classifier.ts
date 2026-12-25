@@ -91,27 +91,12 @@ export class JevMergeRelationClassifier implements MergeRelationClassifier {
     );
     const state = buildJevMergeState(context);
     const evaluated = buildJevQuestions(context.possible_matches);
-    const localDecisions = context.candidates.flatMap((candidate, index) =>
-      context.possible_matches[index]!.possible_matches.length === 0
-        ? [
-            {
-              candidate_id: candidate.candidate_id,
-              relation: "different" as const,
-            },
-          ]
-        : [],
-    );
+    const local = decideWithoutMatches(context);
     if (evaluated.length === 0) {
       return {
-        decision_metadata: localDecisions.map((decision) => ({
-          candidate_id: decision.candidate_id,
-          confidence: 1,
-          probabilities: { different: 1 },
-          selected_probability: 1,
-          source: "local-no-match",
-        })),
+        decision_metadata: local.metadata,
         decisions: validateMergeDecisions(
-          localDecisions,
+          local.decisions,
           context.candidates,
           context.possible_matches,
         ),
@@ -121,16 +106,42 @@ export class JevMergeRelationClassifier implements MergeRelationClassifier {
     }
 
     assertNoSensitiveContent(state, "jev_merge_payload");
-    const client = this.client ?? createClient(this.apiKey, access.model);
-    let response: JevClientResponse;
-    try {
-      response = await client.classify({
+    const response = await this.requestAnswers(
+      {
         questions: Object.fromEntries(
           evaluated.map((item) => [item.questionName, item.question]),
         ),
         ...(request.signal === undefined ? {} : { signal: request.signal }),
         state,
-      });
+      },
+      access.model,
+    );
+    const remote = parseJevResponse(response, evaluated, context);
+    return {
+      decision_metadata: [...local.metadata, ...remote.metadata].sort(
+        (left, right) =>
+          compareCodeUnits(left.candidate_id, right.candidate_id),
+      ),
+      decisions: validateMergeDecisions(
+        [...local.decisions, ...remote.decisions],
+        context.candidates,
+        context.possible_matches,
+      ),
+      model: response.model,
+      provider: "typesafe",
+      ...(response.requestId === undefined
+        ? {}
+        : { response_id: response.requestId }),
+    };
+  }
+
+  private async requestAnswers(
+    request: Parameters<JevClient["classify"]>[0],
+    model: string,
+  ): Promise<JevClientResponse> {
+    const client = this.client ?? createClient(this.apiKey, model);
+    try {
+      return await client.classify(request);
     } catch (error) {
       if (request.signal?.aborted === true) throw error;
       throw new MergeClassifierError(
@@ -139,35 +150,35 @@ export class JevMergeRelationClassifier implements MergeRelationClassifier {
         { cause: error },
       );
     }
-
-    const remote = parseJevResponse(response, evaluated, context);
-    const decisions = validateMergeDecisions(
-      [...localDecisions, ...remote.decisions],
-      context.candidates,
-      context.possible_matches,
-    );
-    const localMetadata: MergeDecisionMetadata[] = localDecisions.map(
-      (decision) => ({
-        candidate_id: decision.candidate_id,
-        confidence: 1,
-        probabilities: { different: 1 },
-        selected_probability: 1,
-        source: "local-no-match",
-      }),
-    );
-    return {
-      decision_metadata: [...localMetadata, ...remote.metadata].sort(
-        (left, right) =>
-          compareCodeUnits(left.candidate_id, right.candidate_id),
-      ),
-      decisions,
-      model: response.model,
-      provider: "typesafe",
-      ...(response.requestId === undefined
-        ? {}
-        : { response_id: response.requestId }),
-    };
   }
+}
+
+interface MergeDecisionBatch {
+  readonly decisions: readonly MergeDecision[];
+  readonly metadata: readonly MergeDecisionMetadata[];
+}
+
+/** A candidate with nothing to compare against is new; Jev is not asked. */
+function decideWithoutMatches(
+  context: JevClassificationContext,
+): MergeDecisionBatch {
+  const unmatched = context.candidates.filter(
+    (_, index) =>
+      context.possible_matches[index]!.possible_matches.length === 0,
+  );
+  return {
+    decisions: unmatched.map(({ candidate_id }) => ({
+      candidate_id,
+      relation: "different",
+    })),
+    metadata: unmatched.map(({ candidate_id }) => ({
+      candidate_id,
+      confidence: 1,
+      probabilities: { different: 1 },
+      selected_probability: 1,
+      source: "local-no-match",
+    })),
+  };
 }
 
 function createClient(apiKey: string | undefined, model: string): JevClient {
@@ -244,70 +255,69 @@ function parseJevResponse(
   response: JevClientResponse,
   evaluated: readonly EvaluatedCandidate[],
   context: JevClassificationContext,
-): {
-  readonly decisions: readonly MergeDecision[];
-  readonly metadata: readonly MergeDecisionMetadata[];
-} {
+): MergeDecisionBatch {
   if (!NonEmptyStringSchema.validate(response.model)) {
     throw invalidJevResponse("response model is invalid");
   }
-  const expectedQuestions = evaluated
-    .map((item) => item.questionName)
-    .sort(compareCodeUnits);
-  const submittedQuestions = Object.keys(response.answers).sort(
-    compareCodeUnits,
-  );
   if (
-    expectedQuestions.length !== submittedQuestions.length ||
-    expectedQuestions.some((name, index) => name !== submittedQuestions[index])
+    !hasSameNames(
+      evaluated.map((item) => item.questionName),
+      Object.keys(response.answers),
+    )
   ) {
     throw invalidJevResponse("answer keys must exactly match question keys");
   }
-
-  const decisions: MergeDecision[] = [];
-  const metadata: MergeDecisionMetadata[] = [];
-  for (const item of evaluated) {
-    const parsed = JevChoiceResponseSchema.safeParse(
-      response.answers[item.questionName],
-    );
-    if (!parsed.success) {
-      throw invalidJevResponse(
-        `answer ${item.questionName} is invalid: ${parsed.error.issues[0]?.message ?? "invalid value"}`,
-      );
-    }
-    const expectedOptions = Object.keys(item.question.criteria).sort(
-      compareCodeUnits,
-    );
-    const probabilityOptions = Object.keys(parsed.data.probabilities).sort(
-      compareCodeUnits,
-    );
-    if (
-      expectedOptions.length !== probabilityOptions.length ||
-      expectedOptions.some(
-        (option, index) => option !== probabilityOptions[index],
-      ) ||
-      !expectedOptions.includes(parsed.data.choice)
-    ) {
-      throw invalidJevResponse(
-        `answer ${item.questionName} options do not match its criteria`,
-      );
-    }
-    const candidate = context.candidates[item.candidateIndex]!;
-    const decision = decisionFromChoice(
-      candidate.candidate_id,
-      parsed.data.choice,
-      context.possible_matches[item.candidateIndex]!.possible_matches,
-    );
-    decisions.push(decision);
-    metadata.push({
-      candidate_id: candidate.candidate_id,
-      confidence: parsed.data.confidence,
-      probabilities: parsed.data.probabilities,
-      selected_probability: parsed.data.probabilities[parsed.data.choice]!,
+  const answers = evaluated.map((item) => ({
+    answer: parseJevAnswer(item, response.answers[item.questionName]),
+    candidateId: context.candidates[item.candidateIndex]!.candidate_id,
+    matches: context.possible_matches[item.candidateIndex]!.possible_matches,
+  }));
+  return {
+    decisions: answers.map(({ answer, candidateId, matches }) =>
+      decisionFromChoice(candidateId, answer.choice, matches),
+    ),
+    metadata: answers.map(({ answer, candidateId }) => ({
+      candidate_id: candidateId,
+      confidence: answer.confidence,
+      probabilities: answer.probabilities,
+      selected_probability: answer.probabilities[answer.choice]!,
       source: "jev",
-    });
+    })),
+  };
+}
+
+function parseJevAnswer(
+  { question, questionName }: EvaluatedCandidate,
+  value: unknown,
+): z.infer<typeof JevChoiceResponseSchema> {
+  const parsed = JevChoiceResponseSchema.safeParse(value);
+  if (!parsed.success) {
+    throw invalidJevResponse(
+      `answer ${questionName} is invalid: ${parsed.error.issues[0]!.message}`,
+    );
   }
-  return { decisions, metadata };
+  const options = Object.keys(question.criteria);
+  if (
+    !hasSameNames(options, Object.keys(parsed.data.probabilities)) ||
+    !options.includes(parsed.data.choice)
+  ) {
+    throw invalidJevResponse(
+      `answer ${questionName} options do not match its criteria`,
+    );
+  }
+  return parsed.data;
+}
+
+/** Both lists hold object keys or generated names, so neither repeats one. */
+function hasSameNames(
+  expected: readonly string[],
+  actual: readonly string[],
+): boolean {
+  const names = new Set(actual);
+  return (
+    expected.length === actual.length &&
+    expected.every((name) => names.has(name))
+  );
 }
 
 function decisionFromChoice(

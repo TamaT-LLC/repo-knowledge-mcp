@@ -9,6 +9,7 @@ import {
   parseRepoKnowledgeConfig,
   resolveTypeSafeApiKey,
   resolveTypeSafeCredential,
+  validateMergeDecisions,
   type ExtractCandidate,
   type JevClient,
   type JevClientRequest,
@@ -28,6 +29,7 @@ const CANDIDATE_B = "cand_01ARZ3NDEKTSV4RRFFQ69G5FAW";
 const CANDIDATE_C = "cand_01ARZ3NDEKTSV4RRFFQ69G5FAX";
 const KNOWLEDGE_A = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const KNOWLEDGE_B = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAW";
+const OPTIONS = ["different", "same_0", "overlaps_0"];
 const KNOWLEDGE_C = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAX";
 
 describe("JevMergeRelationClassifier", () => {
@@ -118,6 +120,15 @@ describe("JevMergeRelationClassifier", () => {
         possible_matches: [matchSet(CANDIDATE_A, [])],
       }),
     ).resolves.toMatchObject({
+      decision_metadata: [
+        {
+          candidate_id: CANDIDATE_A,
+          confidence: 1,
+          probabilities: { different: 1 },
+          selected_probability: 1,
+          source: "local-no-match",
+        },
+      ],
       decisions: [{ candidate_id: CANDIDATE_A, relation: "different" }],
       provider: "typesafe",
     });
@@ -252,6 +263,97 @@ describe("JevMergeRelationClassifier", () => {
       ],
     });
     expect(client.requests).toEqual([]);
+  });
+
+  it("wraps a failed request, but passes a cancelled one through", async () => {
+    const failure = new Error("connection reset");
+    const classifier = new JevMergeRelationClassifier({
+      client: { classify: async () => Promise.reject(failure) },
+      config: enabledConfig(),
+      repository: { currentName: REPOSITORY },
+    });
+    const request = {
+      candidates: [candidate(CANDIDATE_A, "Rule A")],
+      possible_matches: [matchSet(CANDIDATE_A, [KNOWLEDGE_A])],
+    };
+
+    for (const attempt of [
+      request,
+      { ...request, signal: new AbortController().signal },
+    ]) {
+      await expect(classifier.classify(attempt)).rejects.toMatchObject({
+        cause: failure,
+        code: "JEV_REQUEST_FAILED",
+        message: expect.stringContaining("TypeSafe Jev request failed"),
+      });
+    }
+    await expect(
+      classifier.classify({ ...request, signal: AbortSignal.abort() }),
+    ).rejects.toBe(failure);
+  });
+
+  it.each<readonly [string, string, object]>([
+    ["an empty model name", "response model is invalid", { model: "" }],
+    [
+      "an answer to a question that was not asked",
+      "answer keys must exactly match question keys",
+      {
+        answers: {
+          candidate_0: choiceAnswer("same_0", OPTIONS),
+          candidate_1: choiceAnswer("same_0", OPTIONS),
+        },
+      },
+    ],
+    [
+      "no answer",
+      "answer keys must exactly match question keys",
+      { answers: {} },
+    ],
+    [
+      "an answer of another shape",
+      "answer candidate_0 is invalid: Invalid input",
+      { answers: { candidate_0: "same_0" } },
+    ],
+    ...(
+      [
+        ["an extra option", choiceAnswer("same_0", [...OPTIONS, "same_1"])],
+        [
+          "one option renamed",
+          choiceAnswer("same_0", ["different", "same_0", "same_1"]),
+        ],
+        [
+          "a choice that is not an option",
+          { ...choiceAnswer("same_0", OPTIONS), choice: "same_1" },
+        ],
+      ] as const
+    ).map(
+      ([name, answer]) =>
+        [
+          name,
+          "answer candidate_0 options do not match its criteria",
+          { answers: { candidate_0: answer } },
+        ] as const,
+    ),
+  ])("rejects a response with %s", async (_, message, response) => {
+    const classifier = new JevMergeRelationClassifier({
+      client: new FakeJevClient({
+        answers: { candidate_0: choiceAnswer("same_0", OPTIONS) },
+        model: "jev-latest",
+        ...response,
+      } as JevClientResponse),
+      config: enabledConfig(),
+      repository: { currentName: REPOSITORY },
+    });
+
+    await expect(
+      classifier.classify({
+        candidates: [candidate(CANDIDATE_A, "Rule A")],
+        possible_matches: [matchSet(CANDIDATE_A, [KNOWLEDGE_A])],
+      }),
+    ).rejects.toMatchObject({
+      code: "JEV_RESPONSE_INVALID",
+      message: expect.stringContaining(message),
+    });
   });
 
   it("rejects answers whose probability options do not match the question", async () => {
@@ -534,6 +636,138 @@ describe("Jev client and fallback", () => {
       }),
     ).resolves.toBe(expected);
     expect(fallback).toHaveBeenCalledOnce();
+  });
+
+  it("records a generic reason for a failure without a code", async () => {
+    const classifier = new FallbackMergeRelationClassifier({
+      fallback: {
+        classify: async () => ({ decisions: [], model: "m", provider: "p" }),
+      },
+      primary: { classify: async () => Promise.reject(new Error("offline")) },
+      primaryProvider: "typesafe",
+    });
+
+    await expect(
+      classifier.classify({ candidates: [], possible_matches: [] }),
+    ).resolves.toMatchObject({
+      fallback: { reason: "PRIMARY_CLASSIFIER_FAILED" },
+    });
+  });
+
+  describe.each(["the primary", "the confidence gate's"] as const)(
+    "when %s request ends the classification",
+    (stage) => {
+      const fallbackAfter = (error: Error) => {
+        const lowConfidence: MergeRelationClassifier = {
+          classify: async () => ({
+            decision_metadata: [
+              {
+                candidate_id: CANDIDATE_A,
+                confidence: 0.1,
+                probabilities: { different: 0.2, same_0: 0.8 },
+                selected_probability: 0.8,
+                source: "jev",
+              },
+            ],
+            decisions: [
+              {
+                candidate_id: CANDIDATE_A,
+                relation: "same",
+                target_id: KNOWLEDGE_A,
+              },
+            ],
+            model: "jev",
+            provider: "typesafe",
+          }),
+        };
+        const failing: MergeRelationClassifier = {
+          classify: async () => Promise.reject(error),
+        };
+        return new FallbackMergeRelationClassifier({
+          minimumSameConfidence: 0.9,
+          primaryProvider: "typesafe",
+          ...(stage === "the primary"
+            ? { fallback: lowConfidence, primary: failing }
+            : { fallback: failing, primary: lowConfidence }),
+        });
+      };
+      const request = {
+        candidates: [candidate(CANDIDATE_A, "Rule A")],
+        possible_matches: [matchSet(CANDIDATE_A, [KNOWLEDGE_A])],
+      };
+
+      it("passes a cancellation through", async () => {
+        const cancelled = new Error("cancelled");
+
+        await expect(
+          fallbackAfter(cancelled).classify({
+            ...request,
+            signal: AbortSignal.abort(),
+          }),
+        ).rejects.toBe(cancelled);
+      });
+
+      it("passes blocked sensitive content through", async () => {
+        const sensitive = new SensitiveContentTransmissionError(
+          "jev_merge_payload",
+          [{ kind: "email_address", path: "$.candidate.detail" }],
+        );
+
+        await expect(fallbackAfter(sensitive).classify(request)).rejects.toBe(
+          sensitive,
+        );
+      });
+
+      it("recovers from any other failure", async () => {
+        await expect(
+          fallbackAfter(new Error("offline")).classify(request),
+        ).resolves.toMatchObject({ provider: "typesafe" });
+      });
+    },
+  );
+
+  it.each([
+    [
+      "one is not a decision",
+      "decision 0 is invalid: Invalid input",
+      [null, { candidate_id: CANDIDATE_B, relation: "different" }],
+    ],
+    [
+      "one names a target it must not have",
+      "decision 1 has an inconsistent relation and target",
+      [
+        { candidate_id: CANDIDATE_A, relation: "different" },
+        {
+          candidate_id: CANDIDATE_B,
+          relation: "different",
+          target_id: KNOWLEDGE_A,
+        },
+      ],
+    ],
+    [
+      "one is for another candidate",
+      "must exactly equal the extracted candidate IDs",
+      [
+        { candidate_id: CANDIDATE_A, relation: "different" },
+        { candidate_id: CANDIDATE_C, relation: "different" },
+      ],
+    ],
+    [
+      "one is missing",
+      "must exactly equal the extracted candidate IDs",
+      [{ candidate_id: CANDIDATE_A, relation: "different" }],
+    ],
+  ])("refuses decisions when %s", (_, message, decisions) => {
+    expect(() =>
+      validateMergeDecisions(
+        decisions,
+        [candidate(CANDIDATE_A, "Rule A"), candidate(CANDIDATE_B, "Rule B")],
+        [
+          matchSet(CANDIDATE_A, [KNOWLEDGE_A]),
+          matchSet(CANDIDATE_B, [KNOWLEDGE_A]),
+        ],
+      ),
+    ).toThrow(message);
   });
 
   it("does not fall back after sensitive content is detected", async () => {

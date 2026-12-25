@@ -20,6 +20,7 @@ import {
   type CanonicalProjectionSnapshot,
   parseDistillationPrompt,
   type CompleteGitHubPullRequestSnapshot,
+  type DistillJob,
   type LlmProviderAdapter,
   type RepositoryResolution,
 } from "../src/experimental.js";
@@ -309,6 +310,72 @@ describe("CanonicalProviderPostIngestRunner", () => {
     );
   });
 
+  it("runs only this pull request's unfinished jobs, in ID order", async () => {
+    const other = (index: number) => `job_01ARZ3NDEKTSV4RRFFQ69G5FB${index}`;
+    const stored = snapshot([
+      job(OBSOLETE_JOB_ID, "pending"),
+      job(JOB_ID, "pending"),
+      { ...job(other(0), "pending"), repo_id: "R_other" },
+      { ...job(other(1), "pending"), thread_id: "thread-2" },
+      job(other(2), "skipped"),
+      { ...job(other(3), "pending"), state: "done" },
+    ]);
+    const [ingested] = stored.domain.pullRequestSnapshots;
+    const decoys = [
+      { repo_id: "R_other" },
+      { snapshot_id: "snap_01ARZ3NDEKTSV4RRFFQ69G5FAW" },
+      { pr_number: 43 },
+    ].map((change) => ({ ...ingested!, thread_ids: ["thread-2"], ...change }));
+    const run = vi.fn<ProviderDistillationPipeline["run"]>(
+      async () => ({ state: "retry_scheduled" }) as never,
+    );
+
+    await expect(
+      postIngestRunner(
+        {
+          ...stored,
+          domain: {
+            ...stored.domain,
+            pullRequestSnapshots: [...decoys, ingested!],
+          },
+        },
+        run,
+      ).run({ ingest: ingestResult(), pr_number: 42 }),
+    ).resolves.toEqual({ distilled: 0, pending: 2 });
+
+    expect(run.mock.calls.map(([request]) => request.job_id)).toEqual([
+      JOB_ID,
+      OBSOLETE_JOB_ID,
+    ]);
+  });
+
+  it("refuses an ingest whose snapshot is not stored", async () => {
+    await expect(
+      postIngestRunner(snapshot([]), vi.fn()).run({
+        ingest: ingestResult(),
+        pr_number: 43,
+      }),
+    ).rejects.toMatchObject({
+      code: "INGEST_SNAPSHOT_UNAVAILABLE",
+      message: expect.stringContaining(
+        `snapshot ${SNAPSHOT_ID} is not canonical for pull request 43`,
+      ),
+    });
+  });
+
+  it("does not take every source failure for an obsolete job", async () => {
+    const failure = new HostAssistedDistillationError(
+      "DISTILLATION_SOURCE_UNAVAILABLE",
+      "comments are missing",
+    );
+
+    await expect(
+      postIngestRunner(snapshot([job(JOB_ID, "pending")]), vi.fn(), () => {
+        throw failure;
+      }).run({ ingest: ingestResult(), pr_number: 42 }),
+    ).rejects.toBe(failure);
+  });
+
   it("rejects results for a different repository before provider work", async () => {
     const readSnapshot = vi.fn(async () => snapshot([]));
     const runner = new CanonicalProviderPostIngestRunner({
@@ -332,8 +399,39 @@ describe("CanonicalProviderPostIngestRunner", () => {
   });
 });
 
+function postIngestRunner(
+  stored: CanonicalProjectionSnapshot,
+  run: ProviderDistillationPipeline["run"],
+  sourceResolver: NonNullable<
+    ConstructorParameters<
+      typeof CanonicalProviderPostIngestRunner
+    >[0]["sourceResolver"]
+  > = () => ({
+    contentFingerprint: HASH,
+    distillationKey: HASH,
+    normalizedActors: [],
+    normalizedComments: [],
+    path: null,
+    snapshotId: SNAPSHOT_ID,
+  }),
+) {
+  return new CanonicalProviderPostIngestRunner({
+    config: RepoKnowledgeConfigSchema.parse({}),
+    pipeline: { run },
+    promptDigest: HASH,
+    repoId: REPOSITORY_ID,
+    repository: { readSnapshot: async () => stored },
+    repositoryContext: {},
+    sourceResolver,
+  });
+}
+
 function snapshot(
-  jobs: readonly ReturnType<typeof job>[],
+  jobs: readonly (Omit<
+    ReturnType<typeof job>,
+    "repo_id" | "state" | "thread_id"
+  > &
+    Pick<DistillJob, "repo_id" | "state" | "thread_id">)[],
 ): CanonicalProjectionSnapshot {
   return {
     domain: {

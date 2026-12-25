@@ -148,6 +148,25 @@ describe("distillation prompt and output boundary", () => {
     ).toThrow(expect.objectContaining({ code: "DISTILLATION_OUTPUT_INVALID" }));
   });
 
+  it("rejects evidence that is only partly from the thread", () => {
+    const mixed = ["comment-1", "other-thread"];
+    const parse = (value: Record<string, unknown>) =>
+      parseDistillationOutput(
+        JSON.stringify({ candidates: [value], skip_reason: null }),
+        groundedSourceComments(),
+      );
+
+    expect(() => parse(candidate("Rule", mixed))).toThrow(
+      "evidence_comment_ids must be a subset",
+    );
+    expect(() =>
+      parse({
+        ...candidate("Rule", ["comment-1"]),
+        code_example: codeExample(mixed),
+      }),
+    ).toThrow("code_example evidence_comment_ids must be a subset");
+  });
+
   it("rejects evidence IDs outside the current complete thread", () => {
     expect(() =>
       parseDistillationOutput(
@@ -692,6 +711,164 @@ describe("ProviderDistillationService", () => {
     expect(adapter.requests[1]!.input).not.toContain(
       "not-json-and-never-echoed",
     );
+  });
+
+  it.each([
+    ["another thread's job", { thread_id: "thread-other" }],
+    [
+      "a job for an earlier version of the thread",
+      { distillation_key: `sha256:${"e".repeat(64)}` },
+    ],
+  ])("never sends a review for %s", async (_, override) => {
+    const repositoryRoot = await createRepository();
+    const configured = enabledConfig();
+    const thread = threadFor(configured);
+    const created = await createCoordinator(repositoryRoot).createJob({
+      distillation_key: thread.distillationKey,
+      repo_id: REPO_ID,
+      thread_id: thread.threadId,
+      ...override,
+    });
+    const adapter = new FakeProvider([]);
+
+    await expect(
+      service(repositoryRoot, configured, adapter).run(
+        runRequest(created.job.job_id, thread),
+      ),
+    ).resolves.toMatchObject({
+      failure_kind: "system",
+      job: {
+        last_error: "distillation context no longer matches the leased job",
+      },
+      state: "failed",
+    });
+    expect(adapter.requests).toEqual([]);
+  });
+
+  it("counts attempts, and explains a retry only after a failed one", async () => {
+    const repositoryRoot = await createRepository();
+    const configured = enabledConfig();
+    const thread = threadFor(configured);
+    let now = NOW;
+    const coordinator = {
+      jsonValidationRetryDelayMs: 1,
+      now: () => new Date(now),
+    };
+    const created = await createCoordinator(
+      repositoryRoot,
+      coordinator,
+    ).createJob({
+      distillation_key: thread.distillationKey,
+      repo_id: REPO_ID,
+      thread_id: thread.threadId,
+    });
+    const adapter = new FakeProvider(["{}", "{}"]);
+    const diagnostics: ProviderDistillationDiagnostic[] = [];
+    const runner = service(repositoryRoot, configured, adapter, diagnostics, {
+      coordinator,
+    });
+
+    await runner.run(runRequest(created.job.job_id, thread));
+    now += 1;
+    await runner.run(runRequest(created.job.job_id, thread));
+
+    expect(diagnostics.map(({ attempt, event }) => [attempt, event])).toEqual([
+      [1, "provider_call_started"],
+      [1, "provider_output_invalid"],
+      [2, "provider_call_started"],
+      [2, "provider_output_invalid"],
+    ]);
+    expect(diagnostics[1]).toMatchObject({
+      validation_issue_count: expect.any(Number),
+    });
+    expect(
+      adapter.requests.map(({ input }) =>
+        input.includes("<previous_output_validation_error>"),
+      ),
+    ).toEqual([false, true]);
+  });
+
+  it("omits the response ID that a provider did not report", async () => {
+    const repositoryRoot = await createRepository();
+    const configured = enabledConfig();
+    const thread = threadFor(configured);
+    const created = await createCoordinator(repositoryRoot).createJob({
+      distillation_key: thread.distillationKey,
+      repo_id: REPO_ID,
+      thread_id: thread.threadId,
+    });
+    const adapter = new FakeProvider([], async () => ({
+      model: "claude-fake-resolved",
+      outputText: JSON.stringify({
+        candidates: [],
+        skip_reason: "pr_specific",
+      }),
+      provider: "anthropic",
+    }));
+
+    const result = await service(repositoryRoot, configured, adapter).run(
+      runRequest(created.job.job_id, thread),
+    );
+
+    if (result.state !== "extracted") throw new Error("expected extraction");
+    expect(result.provenance).not.toHaveProperty("response_id");
+  });
+
+  it("passes the caller's cancellation to the provider", async () => {
+    const repositoryRoot = await createRepository();
+    const configured = enabledConfig();
+    const thread = threadFor(configured);
+    const created = await createCoordinator(repositoryRoot).createJob({
+      distillation_key: thread.distillationKey,
+      repo_id: REPO_ID,
+      thread_id: thread.threadId,
+    });
+    const caller = new AbortController();
+    let cancelled: boolean | undefined;
+    const adapter = new FakeProvider([], async ({ signal }) => {
+      caller.abort();
+      cancelled = signal?.aborted;
+      throw new Error("cancelled");
+    });
+
+    await service(repositoryRoot, configured, adapter).run({
+      ...runRequest(created.job.job_id, thread),
+      signal: caller.signal,
+    });
+
+    expect(cancelled).toBe(true);
+  });
+
+  it("stops the provider call and reports a lease it could not renew", async () => {
+    const repositoryRoot = await createRepository();
+    const configured = enabledConfig();
+    const thread = threadFor(configured);
+    let now = NOW;
+    const coordinator = {
+      leaseDurationMs: LEASE_DURATION_MS,
+      now: () => new Date(now),
+    };
+    const created = await createCoordinator(
+      repositoryRoot,
+      coordinator,
+    ).createJob({
+      distillation_key: thread.distillationKey,
+      repo_id: REPO_ID,
+      thread_id: thread.threadId,
+    });
+    const adapter = new FakeProvider([], async ({ signal }) => {
+      now += LEASE_DURATION_MS;
+      return new Promise((_, reject) => {
+        signal!.addEventListener("abort", () => reject(new Error("aborted")));
+      });
+    });
+
+    await expect(
+      service(repositoryRoot, configured, adapter, [], {
+        coordinator,
+        leaseHeartbeatIntervalMs: 1,
+      }).run(runRequest(created.job.job_id, thread)),
+    ).rejects.toMatchObject({ code: "PROVIDER_LEASE_HEARTBEAT_FAILED" });
   });
 
   it("fails safely when an adapter returns mismatched provenance", async () => {

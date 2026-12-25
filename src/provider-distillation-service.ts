@@ -28,6 +28,7 @@ import {
   DEFAULT_DISTILL_JOB_LEASE_DURATION_MS,
   DistillJobCoordinator,
   type DistillJobCoordinatorOptions,
+  type DistillJobLease,
   type DistillJobLeaseCredentials,
 } from "./distill-job-coordinator.js";
 import {
@@ -103,22 +104,29 @@ export type ProviderDistillationRunResult =
   | ProviderDistillationFailedResult
   | ProviderDistillationPendingResult;
 
-export type ProviderDistillationDiagnosticEvent =
-  | "provider_call_completed"
-  | "provider_call_failed"
-  | "provider_call_started"
-  | "provider_output_invalid";
-
-/** Whitelisted diagnostic fields intentionally cannot carry review content. */
-export interface ProviderDistillationDiagnostic {
+interface ProviderDistillationDiagnosticBase {
   readonly attempt: number;
-  readonly candidate_count?: number;
-  readonly event: ProviderDistillationDiagnosticEvent;
   readonly job_id: string;
   readonly model: string | null;
   readonly provider: string;
-  readonly validation_issue_count?: number;
 }
+
+/** Whitelisted diagnostic fields intentionally cannot carry review content. */
+export type ProviderDistillationDiagnostic =
+  | (ProviderDistillationDiagnosticBase & {
+      readonly candidate_count: number;
+      readonly event: "provider_call_completed";
+    })
+  | (ProviderDistillationDiagnosticBase & {
+      readonly event: "provider_call_failed" | "provider_call_started";
+    })
+  | (ProviderDistillationDiagnosticBase & {
+      readonly event: "provider_output_invalid";
+      readonly validation_issue_count: number;
+    });
+
+export type ProviderDistillationDiagnosticEvent =
+  ProviderDistillationDiagnostic["event"];
 
 export type ProviderDistillationDiagnosticSink = (
   diagnostic: ProviderDistillationDiagnostic,
@@ -233,16 +241,12 @@ export class ProviderDistillationService {
     }
     const thread = validateThread(request.thread);
     assertThreadInputBinding(thread, request.repositoryContext);
-    const baseInput = buildDistillationUserInput({
-      repositoryContext: request.repositoryContext,
+    // Content that may not be sent has to fail before a lease is taken.
+    const firstInput = distillationAttemptInput(
+      request.repositoryContext,
       thread,
-    });
-    const expectedKey = computeThreadDistillationKey({
-      distillationInputDigest: thread.distillationInputDigest,
-      outputSchemaDigest: this.outputSchemaDigest,
-      promptDigest: this.prompt.promptDigest,
-      trustPolicyDigest: this.trustPolicyDigest,
-    });
+      null,
+    );
     const lease = await this.coordinator.acquireLease({
       extraction_only: true,
       job_id: jobId,
@@ -252,23 +256,20 @@ export class ProviderDistillationService {
       return { reason: "job_unavailable", state: "pending" };
     }
     const attempt = lease.job.validation_failures + 1;
-    if (
-      lease.job.thread_id !== thread.threadId ||
-      lease.job.distillation_key !== thread.distillationKey ||
-      thread.distillationKey !== expectedKey
-    ) {
-      return this.failContextMismatch(lease, access.model, attempt);
+    if (!this.isCurrentContext(lease.job, thread)) {
+      return this.failLease(lease, access.model, attempt, {
+        failureKind: "system",
+        lastError: "distillation context no longer matches the leased job",
+      });
     }
-
     const input =
       lease.job.validation_failures === 0
-        ? baseInput
-        : buildDistillationUserInput({
-            repositoryContext: request.repositoryContext,
-            retryValidationError:
-              lease.job.last_error ?? "previous output failed validation",
+        ? firstInput
+        : distillationAttemptInput(
+            request.repositoryContext,
             thread,
-          });
+            lease.job.last_error ?? "previous output failed validation",
+          );
     this.diagnosticSink({
       attempt,
       event: "provider_call_started",
@@ -276,12 +277,78 @@ export class ProviderDistillationService {
       model: access.model,
       provider: this.adapter.provider,
     });
+    const call = await this.callProvider(
+      lease,
+      input,
+      access.model,
+      request.signal,
+    );
+    return call.kind === "failed"
+      ? this.failLease(lease, access.model, attempt, call)
+      : this.recordResponse(lease, thread, attempt, call.response);
+  }
 
+  /** Whether the thread, the job, and this service's prompt still agree. */
+  private isCurrentContext(
+    job: DistillJob,
+    thread: ProviderDistillationThread,
+  ): boolean {
+    return (
+      job.thread_id === thread.threadId &&
+      job.distillation_key === thread.distillationKey &&
+      thread.distillationKey ===
+        computeThreadDistillationKey({
+          distillationInputDigest: thread.distillationInputDigest,
+          outputSchemaDigest: this.outputSchemaDigest,
+          promptDigest: this.prompt.promptDigest,
+          trustPolicyDigest: this.trustPolicyDigest,
+        })
+    );
+  }
+
+  /** Accepts a response that passes validation; otherwise rejects its output. */
+  private async recordResponse(
+    lease: DistillJobLease,
+    thread: ProviderDistillationThread,
+    attempt: number,
+    response: StructuredCompletionResponse,
+  ): Promise<ProviderDistillationRunResult> {
+    let output: DistillationOutput;
+    try {
+      output = parseDistillationOutput(
+        response.outputText,
+        thread.normalizedComments,
+      );
+    } catch (error) {
+      if (!(error instanceof DistillationOutputValidationError)) throw error;
+      return this.rejectOutput(lease, response, attempt, error);
+    }
+    const job = await this.coordinator.markAwaitingFinalize(lease);
+    this.diagnosticSink({
+      attempt,
+      candidate_count: output.candidates.length,
+      event: "provider_call_completed",
+      job_id: lease.job_id,
+      model: response.model,
+      provider: response.provider,
+    });
+    return {
+      job,
+      lease: leaseCredentials(lease),
+      output,
+      provenance: this.provenance(response, thread.distillationKey),
+      state: "extracted",
+    };
+  }
+
+  /** Runs the call while a heartbeat renews the lease; it records nothing. */
+  private async callProvider(
+    lease: DistillJobLeaseCredentials,
+    input: string,
+    model: string | null,
+    signal: AbortSignal | undefined,
+  ): Promise<ProviderCallResult> {
     const providerAbort = new AbortController();
-    const providerSignal =
-      request.signal === undefined
-        ? providerAbort.signal
-        : AbortSignal.any([request.signal, providerAbort.signal]);
     const heartbeat = startProviderLeaseHeartbeat(
       this.coordinator,
       lease,
@@ -295,8 +362,11 @@ export class ProviderDistillationService {
           this.adapter.completeStructured({
             input,
             jsonSchema: DISTILLATION_OUTPUT_JSON_SCHEMA,
-            ...(access.model === null ? {} : { model: access.model }),
-            signal: providerSignal,
+            ...(model === null ? {} : { model }),
+            signal:
+              signal === undefined
+                ? providerAbort.signal
+                : AbortSignal.any([signal, providerAbort.signal]),
             system: this.prompt.instructions,
           }),
           heartbeat.failure,
@@ -306,90 +376,68 @@ export class ProviderDistillationService {
     } catch (error) {
       await heartbeat.stop();
       if (error instanceof ProviderLeaseHeartbeatError) throw error;
-      const failureKind =
-        error instanceof LlmProviderError ? error.failureKind : "system";
-      const failureCode =
-        error instanceof LlmProviderError
-          ? error.code
-          : "UNEXPECTED_PROVIDER_ERROR";
-      this.diagnosticSink({
-        attempt,
-        event: "provider_call_failed",
-        job_id: jobId,
-        model: access.model,
-        provider: this.adapter.provider,
-      });
-      const job = await this.coordinator.fail({
-        ...lease,
-        failure_kind: failureKind,
-        last_error: `provider request failed (${failureCode})`,
-      });
-      return { failure_kind: failureKind, job, state: "failed" };
-    }
-    await heartbeat.stop();
-
-    let output: DistillationOutput;
-    try {
-      output = parseDistillationOutput(
-        response.outputText,
-        thread.normalizedComments,
-      );
-    } catch (error) {
-      if (!(error instanceof DistillationOutputValidationError)) throw error;
-      this.diagnosticSink({
-        attempt,
-        event: "provider_output_invalid",
-        job_id: jobId,
-        model: response.model,
-        provider: response.provider,
-        validation_issue_count: error.issueCount,
-      });
-      const job = await this.coordinator.fail({
-        ...lease,
-        failure_kind: "json_validation",
-        last_error: error.validationSummary,
-      });
+      const known = error instanceof LlmProviderError ? error : null;
       return {
-        failure_kind: "json_validation",
-        job,
-        state: job.state === "pending" ? "retry_scheduled" : "failed",
+        failureKind: known?.failureKind ?? "system",
+        kind: "failed",
+        lastError: `provider request failed (${known?.code ?? "UNEXPECTED_PROVIDER_ERROR"})`,
       };
     }
+    await heartbeat.stop();
+    return { kind: "completed", response };
+  }
 
-    const job = await this.coordinator.markAwaitingFinalize(lease);
-    this.diagnosticSink({
-      attempt,
-      candidate_count: output.candidates.length,
-      event: "provider_call_completed",
-      job_id: jobId,
-      model: response.model,
-      provider: response.provider,
-    });
+  private provenance(
+    response: StructuredCompletionResponse,
+    distillationKey: string,
+  ): DistillationProvenance {
     return {
-      job,
-      lease: leaseCredentials(lease),
-      output,
-      provenance: {
-        distillation_key: thread.distillationKey,
-        model: NonEmptyStringSchema.parse(response.model),
-        output_schema_digest: this.outputSchemaDigest,
-        output_schema_version: DISTILLATION_OUTPUT_SCHEMA_VERSION,
-        prompt_digest: this.prompt.promptDigest,
-        prompt_version: this.prompt.promptVersion,
-        provider: NonEmptyStringSchema.parse(response.provider),
-        ...(response.responseId === undefined
-          ? {}
-          : { response_id: response.responseId }),
-        trust_policy_digest: this.trustPolicyDigest,
-      },
-      state: "extracted",
+      distillation_key: distillationKey,
+      model: NonEmptyStringSchema.parse(response.model),
+      output_schema_digest: this.outputSchemaDigest,
+      output_schema_version: DISTILLATION_OUTPUT_SCHEMA_VERSION,
+      prompt_digest: this.prompt.promptDigest,
+      prompt_version: this.prompt.promptVersion,
+      provider: NonEmptyStringSchema.parse(response.provider),
+      ...(response.responseId === undefined
+        ? {}
+        : { response_id: response.responseId }),
+      trust_policy_digest: this.trustPolicyDigest,
     };
   }
 
-  private async failContextMismatch(
+  /** Invalid output goes back to pending until its retries run out. */
+  private async rejectOutput(
+    lease: DistillJobLeaseCredentials,
+    response: StructuredCompletionResponse,
+    attempt: number,
+    error: DistillationOutputValidationError,
+  ): Promise<ProviderDistillationFailedResult> {
+    this.diagnosticSink({
+      attempt,
+      event: "provider_output_invalid",
+      job_id: lease.job_id,
+      model: response.model,
+      provider: response.provider,
+      validation_issue_count: error.issueCount,
+    });
+    const job = await this.coordinator.fail({
+      ...lease,
+      failure_kind: "json_validation",
+      last_error: error.validationSummary,
+    });
+    return {
+      failure_kind: "json_validation",
+      job,
+      state: job.state === "pending" ? "retry_scheduled" : "failed",
+    };
+  }
+
+  private async failLease(
     lease: DistillJobLeaseCredentials,
     model: string | null,
     attempt: number,
+    failure: Omit<ProviderCallFailure, "kind">,
   ): Promise<ProviderDistillationFailedResult> {
     this.diagnosticSink({
       attempt,
@@ -400,12 +448,37 @@ export class ProviderDistillationService {
     });
     const job = await this.coordinator.fail({
       ...lease,
-      failure_kind: "system",
-      last_error: "distillation context no longer matches the leased job",
+      failure_kind: failure.failureKind,
+      last_error: failure.lastError,
     });
-    return { failure_kind: "system", job, state: "failed" };
+    return { failure_kind: failure.failureKind, job, state: "failed" };
   }
 }
+
+function distillationAttemptInput(
+  repositoryContext: unknown,
+  thread: ProviderDistillationThread,
+  retryValidationError: string | null,
+): string {
+  return buildDistillationUserInput({
+    repositoryContext,
+    ...(retryValidationError === null ? {} : { retryValidationError }),
+    thread,
+  });
+}
+
+interface ProviderCallFailure {
+  readonly failureKind: LlmProviderFailureKind;
+  readonly kind: "failed";
+  readonly lastError: string;
+}
+
+type ProviderCallResult =
+  | ProviderCallFailure
+  | {
+      readonly kind: "completed";
+      readonly response: StructuredCompletionResponse;
+    };
 
 export interface DistillationSourceComment {
   readonly body: string;
@@ -421,6 +494,13 @@ export function parseDistillationOutput(
   outputText: string,
   sourceComments: readonly DistillationSourceComment[],
 ): DistillationOutput {
+  const output = parseOutputShape(outputText);
+  assertEvidenceFromThread(output, sourceComments);
+  assertGroundedCodeExamples(output, sourceComments);
+  return output;
+}
+
+function parseOutputShape(outputText: string): DistillationOutput {
   let value: unknown;
   try {
     value = JSON.parse(outputText) as unknown;
@@ -438,11 +518,19 @@ export function parseDistillationOutput(
       issues.length,
     );
   }
+  return parsed.data;
+}
+
+function assertEvidenceFromThread(
+  { candidates }: DistillationOutput,
+  sourceComments: readonly DistillationSourceComment[],
+): void {
   const allowed = new Set(
     sourceComments.map((comment) => NonEmptyStringSchema.parse(comment.id)),
   );
-  const invalidEvidence = parsed.data.candidates.filter((candidate) =>
-    candidate.evidence_comment_ids.some((id) => !allowed.has(id)),
+  const isForeign = (id: string): boolean => !allowed.has(id);
+  const invalidEvidence = candidates.filter((candidate) =>
+    candidate.evidence_comment_ids.some(isForeign),
   ).length;
   if (invalidEvidence > 0) {
     throw new DistillationOutputValidationError(
@@ -450,8 +538,8 @@ export function parseDistillationOutput(
       invalidEvidence,
     );
   }
-  const invalidExampleEvidence = parsed.data.candidates.filter((candidate) =>
-    candidate.code_example?.evidence_comment_ids.some((id) => !allowed.has(id)),
+  const invalidExampleEvidence = candidates.filter((candidate) =>
+    candidate.code_example?.evidence_comment_ids.some(isForeign),
   ).length;
   if (invalidExampleEvidence > 0) {
     throw new DistillationOutputValidationError(
@@ -459,7 +547,13 @@ export function parseDistillationOutput(
       invalidExampleEvidence,
     );
   }
-  for (const candidate of parsed.data.candidates) {
+}
+
+function assertGroundedCodeExamples(
+  { candidates }: DistillationOutput,
+  sourceComments: readonly DistillationSourceComment[],
+): void {
+  for (const candidate of candidates) {
     if (candidate.code_example === undefined) continue;
     const grounding = evaluateCodeExampleGrounding(
       candidate.code_example,
@@ -476,7 +570,6 @@ export function parseDistillationOutput(
       );
     }
   }
-  return parsed.data;
 }
 
 /** Default logger: one structured JSON object per stderr line, never stdout. */
