@@ -619,6 +619,6 @@ function compileAlternatives(patterns: readonly string[]): RegExp {
   );
 }
 
-function escapeRegExp(value: string): string {
+export function escapeRegExp(value: string): string {
   return value.normalize("NFKC").replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
