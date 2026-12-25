@@ -25,6 +25,7 @@ import {
 } from "../src/conversation-merge-classifier.js";
 import type { UtteranceRecord } from "../src/conversation-records.js";
 import { sha256Jcs } from "../src/canonical.js";
+import { CanonicalTransactionStore } from "../src/canonical-transaction-store.js";
 import { runDefaultRepoKnowledgeCli } from "../src/cli-runtime.js";
 import type { ProjectedKnowledge } from "../src/domain-projection.js";
 import type { GlobalStore } from "../src/global-store.js";
@@ -119,12 +120,25 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await rm(root, { force: true, recursive: true });
 });
 
 function resetLockSpy() {
   locks.taken.length = 0;
   locks.maxWriterLocksHeld = 0;
+}
+
+/** Runs after the next submit's reads outside its lock, before it has the lock. */
+function whileSubmitWaits(change: () => Promise<void>) {
+  const store = CanonicalTransactionStore.prototype;
+  const submit = store.runLockedKnowledgeSearchMutation;
+  vi.spyOn(store, "runLockedKnowledgeSearchMutation").mockImplementationOnce(
+    async function (this: CanonicalTransactionStore, ...args) {
+      await change();
+      return submit.apply(this, args);
+    },
+  );
 }
 
 async function relations(storeId: string) {
@@ -331,6 +345,108 @@ describe("M4-AC-040: recording contradictions across stores", () => {
     const material = await harness.extract(job as ConversationExtractJob);
     expect(JSON.stringify(material.possible_matches)).toContain(own);
     expect(JSON.stringify(material.possible_matches)).not.toContain(global);
+  });
+
+  it("returns no rule of a repository denied while an extract waits for the lock", async () => {
+    const allowed = await harness.writeRule("R_app");
+    const denied = await harness.writeRule("R_lib");
+    await harness.plan([{}, {}, {}, { project: LIB }]);
+    const [job] = (await harness.prepare(GLOBAL)).jobs;
+    whileSubmitWaits(async () => {
+      harness.denied.add("R_lib");
+    });
+    // It cites only what the policies still allow.
+    const extractJob = job as ConversationExtractJob;
+    const cited = (await harness.conversations.readRecords()).flatMap(
+      (record) =>
+        record.type === "utterance" && record.project.repo_id === "R_app"
+          ? [record.utterance_id]
+          : [],
+    );
+    expect(cited).toHaveLength(3);
+    const material = await harness.extract(extractJob, {
+      evidence: cited.map((id) => ({
+        polarity: "supports",
+        utterance_id: id,
+      })),
+    });
+    expect(JSON.stringify(material.possible_matches)).toContain(allowed);
+    expect(JSON.stringify(material.possible_matches)).not.toContain(denied);
+  });
+
+  it("refuses an extract whose cited utterance is denied while it waits, and takes it again", async () => {
+    await harness.writeRule("R_app");
+    await harness.plan([{ project: LIB }, {}, {}, {}]);
+    const [prepared] = (await harness.prepare(GLOBAL)).jobs;
+    const job = prepared as ConversationExtractJob;
+    const request = {
+      job_id: job.job_id,
+      lease_generation: job.lease_generation,
+      lease_token: job.lease_token,
+      output: distillationOutput(job),
+      phase: "extract" as const,
+      submission_id: "denied-while-waiting",
+    };
+    whileSubmitWaits(async () => {
+      harness.denied.add("R_app");
+      harness.denied.add("R_lib");
+    });
+    await expect(harness.service.submit(request)).rejects.toMatchObject({
+      code: "CONVERSATION_TRANSMISSION_DISABLED",
+    });
+    // Nothing was recorded, so the local checks now reject the candidate.
+    await expect(harness.service.submit(request)).rejects.toMatchObject({
+      code: "CONVERSATION_OUTPUT_INVALID",
+    });
+  });
+
+  it("refuses a finalize whose offered rule changed while it waits for the lock", async () => {
+    const target = await harness.writeRule("R_app");
+    await expect(
+      harness.mergeRound({
+        beforeFinalize: async () => {
+          whileSubmitWaits(async () => {
+            await harness.writeRule("R_app", { revision: 2 }, target);
+          });
+        },
+        decision: { relation: "contradicts", target_id: target },
+        drafts: GLOBAL_DRAFTS,
+        storeId: GLOBAL,
+      }),
+    ).rejects.toMatchObject({ code: "CONVERSATION_MATCH_SET_CHANGED" });
+    expect(await relations(GLOBAL)).toEqual([]);
+  });
+
+  it("replays past another store's damaged job log, and tells it from a missing job", async () => {
+    await harness.plan(GLOBAL_DRAFTS);
+    const [prepared] = (await harness.prepare(GLOBAL)).jobs;
+    const job = prepared as ConversationExtractJob;
+    const request = {
+      job_id: job.job_id,
+      lease_generation: job.lease_generation,
+      lease_token: job.lease_token,
+      output: distillationOutput(job),
+      phase: "extract" as const,
+      submission_id: "extract-once",
+    };
+    await harness.service.submit(request);
+    await writeFile(
+      join(
+        harness.storeRoot("R_app"),
+        "events/conversation_distillation.jsonl",
+      ),
+      "{half a line",
+      { mode: 0o600 },
+    );
+    await expect(harness.service.submit(request)).resolves.toMatchObject({
+      state: "merge_decision_required",
+    });
+    await expect(
+      harness.service.submit({ ...request, job_id: "distill_missing" }),
+    ).rejects.toMatchObject({
+      code: "CONVERSATION_JOB_STORE_UNREADABLE",
+      message: expect.not.stringContaining("R_app"),
+    });
   });
 
   it("takes no writer lock but the job store's, over extract and finalize", async () => {
