@@ -123,6 +123,7 @@ export interface ConversationProjectResolverOptions {
 export class ConversationProjectResolver {
   readonly #options: ConversationProjectResolverOptions;
   readonly #cache: RouteCacheFile;
+  readonly #held = new Set<string>();
   readonly #memo = new Map<string, Promise<ResolvedConversationProject>>();
 
   constructor(options: ConversationProjectResolverOptions) {
@@ -130,9 +131,22 @@ export class ConversationProjectResolver {
     this.#cache = structuredClone(options.cache ?? emptyRouteCache());
   }
 
-  /** The route cache with this run's resolutions. */
+  /** The route cache with this run's resolutions, but for the held cwds. */
   get cache(): RouteCacheFile {
-    return this.#cache;
+    const original = this.#options.cache?.entries ?? {};
+    const entries = Object.entries(this.#cache.entries).map(
+      ([cwd, entry]) =>
+        [cwd, this.#held.has(cwd) ? original[cwd]! : entry] as const,
+    );
+    return { ...this.#cache, entries: Object.fromEntries(entries) };
+  }
+
+  /**
+   * Keeps cached cwds pending in the cache even when a turn of this run
+   * resolves them: their stored utterances are still to be relabelled.
+   */
+  holdPending(cwds: readonly string[]): void {
+    for (const cwd of cwds) this.#held.add(cwd);
   }
 
   /** Cached cwds whose kind a later ingest may still change. */

@@ -2,6 +2,7 @@ import { join } from "node:path";
 
 import { DEFAULT_CONFIG_FILE_NAME, loadRepoKnowledgeConfig } from "./config.js";
 import { ConversationIngestService } from "./conversation-ingest-service.js";
+import { hasErrorCode } from "./error-code.js";
 import { RepositoryRegistry } from "./repository-registry.js";
 
 /**
@@ -25,14 +26,11 @@ export function createDefaultConversationIngestService(
           )
         ).workspaceMappings;
       } catch (error) {
-        if (isMissingFile(error)) return {};
+        if (error instanceof Error && hasErrorCode(error.cause, "ENOENT")) {
+          return {};
+        }
         throw error;
       }
     },
   });
-}
-
-function isMissingFile(error: unknown): boolean {
-  const cause = (error as { cause?: { code?: unknown } }).cause;
-  return cause?.code === "ENOENT";
 }

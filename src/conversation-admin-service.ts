@@ -32,6 +32,7 @@ import {
   type ResetKeyResult,
 } from "./conversation-store.js";
 import type { ResolvedRepository } from "./repository-registry.js";
+import { errorCodeOf } from "./error-code.js";
 
 /** Which store's jobs could not be read; the message is left out. */
 export interface ConversationJobsError {
@@ -166,8 +167,8 @@ export class ConversationAdminService implements ConversationAdminOperations {
       .then((status) => this.#withEvidenceKeyWarnings(status))
       .catch((error: unknown) => {
         // Store errors and filesystem errors (EACCES, ...) alike.
-        const code = (error as { code?: unknown }).code;
-        if (typeof code !== "string" || !(error instanceof Error)) throw error;
+        const code = errorCodeOf(error);
+        if (code === undefined || !(error instanceof Error)) throw error;
         return {
           data_error: {
             code,
