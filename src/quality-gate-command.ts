@@ -1,5 +1,4 @@
 import type { CommandIo } from "./command-io.js";
-import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import {
@@ -14,6 +13,7 @@ import {
   runQualityGate,
   type QualityGateRunOutcome,
 } from "./quality-gate-runner.js";
+import { readJsonInput } from "./read-json-input.js";
 
 const USAGE = [
   "Usage:",
@@ -93,10 +93,10 @@ async function runParsedQualityGate(
 ): Promise<ConversationQualityGateRunOutcome | QualityGateRunOutcome> {
   const [artifact, corpus, recordedPredictions, thresholds] = await Promise.all(
     [
-      readJson(parsed.artifactPath),
-      readJson(parsed.corpusPath),
-      readJson(parsed.recordedPath),
-      readJson(parsed.thresholdsPath),
+      readJsonInput(parsed.artifactPath),
+      readJsonInput(parsed.corpusPath),
+      readJsonInput(parsed.recordedPath),
+      readJsonInput(parsed.thresholdsPath),
     ],
   );
   if (parsed.conversation) {
@@ -109,7 +109,7 @@ async function runParsedQualityGate(
   }
   const prompt = await loadDistillationPrompt(resolve(parsed.promptPath));
   const trust = TrustConfigSchema.safeParse(
-    parsed.trustPath === undefined ? {} : await readJson(parsed.trustPath),
+    parsed.trustPath === undefined ? {} : await readJsonInput(parsed.trustPath),
   );
   if (!trust.success) {
     const detail = trust.error.issues
@@ -191,16 +191,4 @@ function requireValue(
     throw new UsageError(`${argument} requires a value`);
   }
   return value;
-}
-
-async function readJson(path: string): Promise<unknown> {
-  const resolvedPath = resolve(path);
-  const content = await readFile(resolvedPath, "utf8");
-  try {
-    return JSON.parse(content) as unknown;
-  } catch (cause) {
-    throw new Error(`Invalid JSON in ${resolvedPath}: ${String(cause)}`, {
-      cause,
-    });
-  }
 }

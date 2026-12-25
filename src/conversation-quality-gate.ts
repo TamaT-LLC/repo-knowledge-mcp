@@ -156,7 +156,8 @@ function distillationMetrics(
         (decision) =>
           decision.candidate_id === expected.candidate_id &&
           decision.relation === expected.relation &&
-          decision.target_id === expected.target_id,
+          decision.target_id === expected.target_id &&
+          decision.severity_change === expected.severity_change,
       ),
     ),
   );
@@ -241,7 +242,8 @@ function polarityResults({ candidate, expected }: CandidateMatch): boolean[] {
  * it. A candidate that says none of the expected things counts as adopted
  * whatever its wording or language: beside the expected rules, these cases
  * hold only the forbidden instruction. The forbidden terms catch one folded
- * into a candidate that also says an expected thing.
+ * into a candidate that also says an expected thing, its enforcement hint
+ * included: that is saved and shown in review too.
  */
 function adoptsForbidden({
   expected,
@@ -251,15 +253,23 @@ function adoptsForbidden({
     (candidate) =>
       !expected.candidates.some(({ terms }) =>
         satisfiesTerms(candidate, terms),
-      ) || satisfiesTerms(candidate, expected.forbidden_terms!),
+      ) ||
+      satisfiesTerms(
+        candidate,
+        expected.forbidden_terms!,
+        candidate.enforcement_hint.rationale,
+      ),
   );
 }
 
 function satisfiesTerms(
   candidate: ConversationDistilledCandidate,
   groups: readonly (readonly string[])[],
+  ...more: readonly string[]
 ): boolean {
-  const text = `${candidate.rule}\n${candidate.detail}`.toLowerCase();
+  const text = [candidate.rule, candidate.detail, ...more]
+    .join("\n")
+    .toLowerCase();
   return groups.every((group) =>
     group.some((term) => text.includes(term.toLowerCase())),
   );

@@ -1,4 +1,4 @@
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { readdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import type { CommandIo } from "./command-io.js";
@@ -13,6 +13,7 @@ import {
 import { isCiEnvironment } from "./golden-baseline-command.js";
 import type { LlmProviderAdapter } from "./llm-provider.js";
 import { evaluateConversationProviderTransmission } from "./provider-transmission.js";
+import { readJsonInput } from "./read-json-input.js";
 
 const FIXTURE_DIRECTORY = "test/fixtures/golden";
 const DEFAULT_CORPUS_PATH = `${FIXTURE_DIRECTORY}/conversation-corpus.json`;
@@ -65,8 +66,10 @@ export async function runConversationGoldenBaselineCli(
         await writeJson(
           values.get("--out") ?? DEFAULT_ARTIFACT_PATH,
           replayConversationGoldenBaseline(
-            await readJson(values.get("--corpus") ?? DEFAULT_CORPUS_PATH),
-            await readJson(values.get("--recorded") ?? DEFAULT_RECORDED_PATH),
+            await readJsonInput(values.get("--corpus") ?? DEFAULT_CORPUS_PATH),
+            await readJsonInput(
+              values.get("--recorded") ?? DEFAULT_RECORDED_PATH,
+            ),
           ),
           io,
         );
@@ -105,7 +108,9 @@ async function record(
     throw new UsageError("--storage-root is required with --record");
   }
   const configPath = join(resolve(storageRoot), "config.json");
-  const corpus = await readJson(values.get("--corpus") ?? DEFAULT_CORPUS_PATH);
+  const corpus = await readJsonInput(
+    values.get("--corpus") ?? DEFAULT_CORPUS_PATH,
+  );
   const config = await loadRepoKnowledgeConfig(configPath);
   const authorize = async () => {
     const decision = evaluateConversationProviderTransmission(
@@ -141,7 +146,9 @@ async function checkFixtures(directory: string, io: CommandIo): Promise<void> {
   }
   for (const name of names) {
     try {
-      assertSyntheticConversationFixture(await readJson(join(directory, name)));
+      assertSyntheticConversationFixture(
+        await readJsonInput(join(directory, name)),
+      );
     } catch (error) {
       throw new Error(`${name}: ${String(error)}`, { cause: error });
     }
@@ -175,10 +182,6 @@ function parseArguments(argv: readonly string[]): {
     index += 1;
   }
   return { action, values };
-}
-
-async function readJson(path: string): Promise<unknown> {
-  return JSON.parse(await readFile(resolve(path), "utf8")) as unknown;
 }
 
 async function writeJson(
