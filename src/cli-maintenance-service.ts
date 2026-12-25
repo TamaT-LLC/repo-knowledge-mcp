@@ -328,7 +328,6 @@ export class CanonicalCliRepositoryService
       );
       const countJobs = (kind: RedistillJobChange["kind"]) =>
         plans.filter((plan) => plan.jobChange.kind === kind).length;
-      const supersededJobs = countJobs("superseded");
       const value = {
         created_jobs: countJobs("create"),
         reclassified_comments: plans.reduce(
@@ -337,7 +336,6 @@ export class CanonicalCliRepositoryService
         ),
         reset_jobs: countJobs("reset"),
         selected_threads: selected.length,
-        ...(supersededJobs === 0 ? {} : { superseded_jobs: supersededJobs }),
         unchanged: countJobs("none"),
       };
       return appendRecords.length === 0
@@ -406,7 +404,7 @@ export class CanonicalCliRepositoryService
       ),
       targetPath: RAW_COMMENT_PATH,
     }));
-    if (jobChange.kind === "none" || jobChange.kind === "superseded") {
+    if (jobChange.kind === "none") {
       return commentRecords;
     }
     const event = {
@@ -569,8 +567,7 @@ type NewJobTarget = Pick<
 type RedistillJobChange =
   | { readonly job: NewJobTarget; readonly kind: "create" }
   | { readonly job: DistillJob; readonly kind: "reset" }
-  | { readonly kind: "none" }
-  | { readonly kind: "superseded" };
+  | { readonly kind: "none" };
 
 interface ThreadRedistillPlan {
   readonly identityChanges: CurrentThreadSource["identityChanges"];
@@ -593,7 +590,6 @@ function redistillJobChange(
   // M2 prompt/schema/trust digest already produced a job is up to date
   // and must never be re-queued by this selector.
   if (selector === "outdated" || !isTerminal(existing)) return { kind: "none" };
-  if (wasEndedByIngest(existing)) return { kind: "superseded" };
   return { job: existing, kind: "reset" };
 }
 
@@ -909,18 +905,6 @@ function hasDerivedMetadata(
 function isTerminal(job: DistillJob): boolean {
   return (
     job.state === "done" || job.state === "failed" || job.state === "skipped"
-  );
-}
-
-/**
- * The event that ends a job this way names no lease generation, so replay
- * orders it after every other one. A reset recorded behind it would be
- * replayed before it and leave the store unreadable.
- */
-function wasEndedByIngest(job: DistillJob): boolean {
-  return (
-    job.skip_reason === "superseded_context" ||
-    job.skip_reason === "source_removed"
   );
 }
 

@@ -277,7 +277,7 @@ describe("CanonicalCliRepositoryService", () => {
     ["was leased", true],
     ["was never leased", false],
   ])(
-    "keeps the store readable when a restored text's superseded job %s",
+    "queues the job of a restored text again when it %s",
     async (_, leaseFirst) => {
       const root = await createRoot();
       const config = RepoKnowledgeConfigSchema.parse({
@@ -309,19 +309,28 @@ describe("CanonicalCliRepositoryService", () => {
 
       expect(result).toMatchObject({
         created_jobs: 0,
-        reset_jobs: 0,
-        superseded_jobs: 1,
+        reset_jobs: 1,
         unchanged: 0,
       });
       expect(before.map((job) => job.skip_reason)).toEqual([
         "superseded_context",
         "superseded_context",
       ]);
-      expect((await store.readSnapshot()).domain.distillJobs).toEqual(before);
+      const current = (await store.readSnapshot()).domain;
+      const [restored, edited] = before;
+      expect(current.distillJobs).toEqual([
+        expect.objectContaining({
+          distillation_key: restored!.distillation_key,
+          job_id: restored!.job_id,
+          skip_reason: null,
+          state: "pending",
+        }),
+        edited,
+      ]);
     },
   );
 
-  it("leaves the job of a thread that was removed and came back", async () => {
+  it("queues the job of a thread that was removed and came back", async () => {
     const { config, root, store } = await createIngestedThread();
     const ingest = (snapshot: CompleteGitHubPullRequestSnapshot) =>
       new GitHubIngestService({
@@ -342,9 +351,9 @@ describe("CanonicalCliRepositoryService", () => {
 
     await expect(
       maintenance(store, config).redistill({ selector: "all" }),
-    ).resolves.toMatchObject({ reset_jobs: 0, superseded_jobs: 1 });
+    ).resolves.toMatchObject({ reset_jobs: 1 });
     expect((await store.readSnapshot()).domain.distillJobs).toMatchObject([
-      { skip_reason: "source_removed", state: "skipped" },
+      { skip_reason: null, state: "pending" },
     ]);
   });
 
