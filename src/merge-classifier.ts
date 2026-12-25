@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { canonicalizeJson, compareCodeUnits } from "./canonical.js";
+import { deepFreezeJson } from "./deep-freeze.js";
 import {
   CandidateIdSchema,
   ExtractCandidateSchema,
@@ -12,6 +13,7 @@ import {
   type MergeDecision,
   type RepoKnowledgeConfig,
 } from "./domain-schemas.js";
+import { errorCodeOf } from "./error-code.js";
 import type {
   LlmProviderAdapter,
   StructuredCompletionResponse,
@@ -175,7 +177,7 @@ export class FallbackMergeRelationClassifier
     } catch (error) {
       if (
         request.signal?.aborted === true ||
-        errorCode(error) === "SENSITIVE_CONTENT_DETECTED"
+        errorCodeOf(error) === "SENSITIVE_CONTENT_DETECTED"
       ) {
         throw error;
       }
@@ -184,7 +186,7 @@ export class FallbackMergeRelationClassifier
         ...result,
         fallback: {
           from_provider: this.primaryProvider,
-          reason: errorCode(error) ?? "PRIMARY_CLASSIFIER_FAILED",
+          reason: errorCodeOf(error) ?? "PRIMARY_CLASSIFIER_FAILED",
         },
       };
     }
@@ -219,7 +221,7 @@ export class FallbackMergeRelationClassifier
     } catch (error) {
       if (
         request.signal?.aborted === true ||
-        errorCode(error) === "SENSITIVE_CONTENT_DETECTED"
+        errorCodeOf(error) === "SENSITIVE_CONTENT_DETECTED"
       ) {
         throw error;
       }
@@ -333,55 +335,67 @@ export function validateMergeDecisions(
   possibleMatches: readonly PossibleMatchSet[],
 ): MergeDecision[] {
   const context = normalizeClassificationContext(candidates, possibleMatches);
-  const parsed = values.map((value, index) => {
-    const wire = MergeDecisionInputSchema.safeParse(value);
-    if (!wire.success) {
-      throw invalidDecisions(
-        `decision ${String(index)} is invalid: ${wire.error.issues[0]?.message ?? "invalid value"}`,
-      );
-    }
-    const normalized = {
-      candidate_id: wire.data.candidate_id,
-      relation: wire.data.relation,
-      ...(wire.data.target_id == null
-        ? {}
-        : { target_id: wire.data.target_id }),
-    };
-    const decision = MergeDecisionSchema.safeParse(normalized);
-    if (!decision.success) {
-      throw invalidDecisions(
-        `decision ${String(index)} has an inconsistent relation and target`,
-      );
-    }
-    return decision.data;
-  });
+  const decisions = values.map(parseMergeDecision);
+  assertExactCandidateCoverage(decisions, context.candidates);
+  assertTargetsArePossibleMatches(decisions, context.possible_matches);
+  return decisions.sort((left, right) =>
+    compareCodeUnits(left.candidate_id, right.candidate_id),
+  );
+}
 
+function parseMergeDecision(value: unknown, index: number): MergeDecision {
+  const wire = MergeDecisionInputSchema.safeParse(value);
+  if (!wire.success) {
+    throw invalidDecisions(
+      `decision ${String(index)} is invalid: ${wire.error.issues[0]!.message}`,
+    );
+  }
+  const { candidate_id, relation, target_id } = wire.data;
+  const decision = MergeDecisionSchema.safeParse({
+    candidate_id,
+    relation,
+    ...(target_id == null ? {} : { target_id }),
+  });
+  if (!decision.success) {
+    throw invalidDecisions(
+      `decision ${String(index)} has an inconsistent relation and target`,
+    );
+  }
+  return decision.data;
+}
+
+function assertExactCandidateCoverage(
+  decisions: readonly MergeDecision[],
+  candidates: readonly ExtractCandidate[],
+): void {
   const submittedIds = new Set<string>();
-  for (const decision of parsed) {
+  for (const decision of decisions) {
     if (submittedIds.has(decision.candidate_id)) {
       throw invalidDecisions(`duplicate decision for ${decision.candidate_id}`);
     }
     submittedIds.add(decision.candidate_id);
   }
-  const expectedIds = context.candidates.map(
-    (candidate) => candidate.candidate_id,
-  );
   if (
-    submittedIds.size !== expectedIds.length ||
-    expectedIds.some((candidateId) => !submittedIds.has(candidateId))
+    submittedIds.size !== candidates.length ||
+    candidates.some(({ candidate_id }) => !submittedIds.has(candidate_id))
   ) {
     throw invalidDecisions(
       "submitted candidate IDs must exactly equal the extracted candidate IDs",
     );
   }
+}
 
+function assertTargetsArePossibleMatches(
+  decisions: readonly MergeDecision[],
+  possibleMatches: readonly PossibleMatchSet[],
+): void {
   const matchesByCandidate = new Map(
-    context.possible_matches.map((set) => [
+    possibleMatches.map((set) => [
       set.candidate_id,
       new Set(set.possible_matches.map((match) => match.knowledge_id)),
     ]),
   );
-  for (const decision of parsed) {
+  for (const decision of decisions) {
     if (
       decision.target_id !== undefined &&
       !matchesByCandidate.get(decision.candidate_id)!.has(decision.target_id)
@@ -391,9 +405,6 @@ export function validateMergeDecisions(
       );
     }
   }
-  return parsed.sort((left, right) =>
-    compareCodeUnits(left.candidate_id, right.candidate_id),
-  );
 }
 
 export function parseProviderMergeDecisions(
@@ -486,18 +497,6 @@ export function normalizeClassificationContext<
   return { candidates, possible_matches: possibleMatches };
 }
 
-function errorCode(error: unknown): string | undefined {
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    typeof error.code === "string"
-  ) {
-    return error.code;
-  }
-  return undefined;
-}
-
 function lowConfidenceSameCandidateIds(
   result: MergeClassificationResult,
   minimumConfidence: number | undefined,
@@ -563,12 +562,4 @@ function escapeTagCharacters(value: string): string {
     .replaceAll("&", "\\u0026")
     .replaceAll("<", "\\u003c")
     .replaceAll(">", "\\u003e");
-}
-
-function deepFreezeJson<T>(value: T): T {
-  if (value === null || typeof value !== "object" || Object.isFrozen(value)) {
-    return value;
-  }
-  for (const item of Object.values(value)) deepFreezeJson(item);
-  return Object.freeze(value) as T;
 }

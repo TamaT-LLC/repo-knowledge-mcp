@@ -6,11 +6,14 @@ import {
   CliLlmSubscriptionInspector,
   DISTILLATION_OUTPUT_JSON_SCHEMA,
   OpenAiProviderAdapter,
+  SubscriptionCliProviderAdapter,
   XaiProviderAdapter,
   subscriptionOnlyEnvironment,
   type BufferedCommandExecutor,
   type BufferedCommandRequest,
   type BufferedCommandResult,
+  type SubscriptionCliInvocation,
+  type SubscriptionCliParsedOutput,
 } from "../src/experimental.js";
 
 describe("OpenAiProviderAdapter", () => {
@@ -118,6 +121,22 @@ describe("OpenAiProviderAdapter", () => {
     });
   });
 
+  it("says why Codex left no structured result", async () => {
+    const complete = async (executor: BufferedCommandExecutor) =>
+      new OpenAiProviderAdapter({
+        defaultModel: "gpt-test",
+        executor,
+      }).completeStructured({
+        input: "untrusted review data",
+        jsonSchema: DISTILLATION_OUTPUT_JSON_SCHEMA,
+        system: "system prompt",
+      });
+
+    await expect(complete(async () => succeeded(""))).rejects.toThrow(
+      "Codex did not write its structured result (ENOENT)",
+    );
+  });
+
   it("preserves the provider error when temporary cleanup also fails", async () => {
     const adapter = new OpenAiProviderAdapter({
       defaultModel: "gpt-test",
@@ -136,6 +155,125 @@ describe("OpenAiProviderAdapter", () => {
       }),
     ).rejects.toMatchObject({ code: "AUTHENTICATION_MISSING" });
   });
+});
+
+describe("SubscriptionCliProviderAdapter", () => {
+  const request = {
+    input: "untrusted review data",
+    jsonSchema: DISTILLATION_OUTPUT_JSON_SCHEMA,
+    system: "system prompt",
+  };
+  const adapterWith = (
+    invocation: Partial<SubscriptionCliInvocation> & {
+      readonly output?: SubscriptionCliParsedOutput;
+    },
+    executor: BufferedCommandExecutor = async () => succeeded(""),
+  ) =>
+    new SubscriptionCliProviderAdapter(
+      {
+        cliExecutable: "fake-cli",
+        createInvocation: async () => ({
+          args: [],
+          parseOutput: async () => invocation.output ?? { outputText: "{}" },
+          ...invocation,
+        }),
+        displayName: "Fake",
+        provider: "xai",
+      },
+      { defaultModel: "configured", executor },
+    );
+
+  it("trims the output, and reports the model and response ID it was given", async () => {
+    await expect(
+      adapterWith({
+        output: { model: "resolved", outputText: " {} \n", responseId: "id" },
+      }).completeStructured(request),
+    ).resolves.toEqual({
+      model: "resolved",
+      outputText: "{}",
+      provider: "xai",
+      responseId: "id",
+    });
+  });
+
+  it.each([
+    [
+      "empty output",
+      "Fake CLI returned empty structured output",
+      { outputText: " \n" },
+    ],
+    ["a blank model", "response model", { model: " ", outputText: "{}" }],
+    ["a blank response ID", "responseId", { outputText: "{}", responseId: "" }],
+  ])("refuses %s", async (_, message, output) => {
+    await expect(
+      adapterWith({ output }).completeStructured(request),
+    ).rejects.toThrow(message);
+  });
+
+  it("wraps a failure to prepare or to parse", async () => {
+    const cause = new Error("disk full");
+    const definition = {
+      cliExecutable: "fake-cli",
+      displayName: "Fake",
+      provider: "xai" as const,
+    };
+
+    await expect(
+      new SubscriptionCliProviderAdapter(
+        { ...definition, createInvocation: async () => Promise.reject(cause) },
+        { defaultModel: "configured" },
+      ).completeStructured(request),
+    ).rejects.toMatchObject({
+      cause,
+      code: "PROVIDER_REQUEST_FAILED",
+      message: expect.stringContaining("input could not be prepared"),
+    });
+    await expect(
+      adapterWith({
+        parseOutput: async () => Promise.reject(cause),
+      }).completeStructured(request),
+    ).rejects.toMatchObject({
+      cause,
+      code: "PROVIDER_RESPONSE_INVALID",
+      message: expect.stringContaining("returned invalid structured output"),
+    });
+  });
+
+  it("hands the caller's cancellation to the CLI", async () => {
+    const requests: BufferedCommandRequest[] = [];
+    const adapter = adapterWith({}, async (command) => {
+      requests.push(command);
+      return succeeded("");
+    });
+    const { signal } = new AbortController();
+
+    await adapter.completeStructured({ ...request, signal });
+    await adapter.completeStructured(request);
+
+    expect(requests[0]!.signal).toBe(signal);
+    expect(requests[1]).not.toHaveProperty("signal");
+  });
+
+  it.each([
+    ["reports", async () => ({ ...failed(""), code: "ENOENT" })],
+    [
+      "throws",
+      async () =>
+        Promise.reject(Object.assign(new Error("spawn"), { code: "ENOENT" })),
+    ],
+  ] as const)(
+    "says that the CLI is not installed when the runner %s it",
+    async (_, executor) => {
+      await expect(
+        adapterWith({}, executor).completeStructured(request),
+      ).rejects.toMatchObject({
+        code: "INVALID_CONFIGURATION",
+        message: expect.stringContaining(
+          "Fake CLI (fake-cli) is not installed or executable",
+        ),
+      });
+    },
+  );
 });
 
 describe("XaiProviderAdapter", () => {
@@ -214,6 +352,7 @@ describe("CliLlmSubscriptionInspector", () => {
   it.each([
     {
       executable: "claude",
+      method: "claude.ai",
       mode: "anthropic" as const,
       stdout: JSON.stringify({
         apiProvider: "firstParty",
@@ -224,11 +363,13 @@ describe("CliLlmSubscriptionInspector", () => {
     },
     {
       executable: "codex",
+      method: "ChatGPT",
       mode: "openai" as const,
       stdout: "Logged in using ChatGPT\n",
     },
     {
       executable: "grok",
+      method: "grok.com",
       mode: "xai" as const,
       stdout: "You are logged in with grok.com.\n",
     },
@@ -251,9 +392,10 @@ describe("CliLlmSubscriptionInspector", () => {
       },
     });
 
-    await expect(inspector.inspect(fixture.mode)).resolves.toMatchObject({
+    await expect(inspector.inspect(fixture.mode)).resolves.toEqual({
       authenticated: true,
       cliAvailable: true,
+      method: fixture.method,
     });
     expect(captured!.executable).toBe(fixture.executable);
     expect(captured!.environment).not.toHaveProperty("ANTHROPIC_API_KEY");
@@ -262,6 +404,43 @@ describe("CliLlmSubscriptionInspector", () => {
     expect(captured!.environment).not.toHaveProperty("AWS_SECRET_ACCESS_KEY");
     expect(captured!.environment).not.toHaveProperty("GH_TOKEN");
     expect(captured!.environment).not.toHaveProperty("GITHUB_TOKEN");
+  });
+
+  it.each([
+    ["an API key", { authMethod: "api_key" }],
+    ["another API provider", { apiProvider: "bedrock" }],
+    ["nobody logged in", { loggedIn: false }],
+    ["a free plan", { subscriptionType: "free" }],
+    ["no plan", { subscriptionType: "" }],
+  ])("does not take %s for a Claude subscription", async (_, change) => {
+    const inspector = new CliLlmSubscriptionInspector({
+      executor: async () =>
+        succeeded(
+          JSON.stringify({
+            apiProvider: "firstParty",
+            authMethod: "claude.ai",
+            loggedIn: true,
+            subscriptionType: "pro",
+            ...change,
+          }),
+        ),
+    });
+
+    await expect(inspector.inspect("anthropic")).resolves.toEqual({
+      authenticated: false,
+      cliAvailable: true,
+    });
+  });
+
+  it("does not take a status that is not JSON for a login", async () => {
+    const inspector = new CliLlmSubscriptionInspector({
+      executor: async () => succeeded("Welcome to Claude Code!"),
+    });
+
+    await expect(inspector.inspect("anthropic")).resolves.toEqual({
+      authenticated: false,
+      cliAvailable: true,
+    });
   });
 
   it("rejects API-key Codex login status", async () => {

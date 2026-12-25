@@ -93,45 +93,10 @@ export class CanonicalProviderPostIngestRunner
       );
     }
     const initial = await this.repository.readSnapshot();
-    const sourceSnapshot = initial.domain.pullRequestSnapshots.find(
-      (snapshot) =>
-        snapshot.repo_id === this.repoId &&
-        snapshot.snapshot_id === request.ingest.snapshot_id &&
-        snapshot.pr_number === request.pr_number,
+    const relevant = this.unfinishedJobs(
+      initial,
+      ingestedThreadIds(initial, request),
     );
-    if (sourceSnapshot === undefined) {
-      throw new ProviderPostIngestError(
-        "INGEST_SNAPSHOT_UNAVAILABLE",
-        `snapshot ${request.ingest.snapshot_id} is not canonical for pull request ${request.pr_number}`,
-      );
-    }
-    const threadIds = new Set([
-      ...sourceSnapshot.thread_ids,
-      ...sourceSnapshot.review_summary_ids,
-    ]);
-    const relevant: Array<{
-      readonly job: DistillJob;
-      readonly source: CurrentHostAssistedDistillationSource;
-    }> = [];
-    for (const job of initial.domain.distillJobs
-      .filter(
-        (candidate) =>
-          candidate.repo_id === this.repoId &&
-          threadIds.has(candidate.thread_id) &&
-          candidate.state !== "done" &&
-          candidate.state !== "skipped",
-      )
-      .sort((left, right) => compareCodeUnits(left.job_id, right.job_id))) {
-      try {
-        relevant.push({
-          job,
-          source: this.sourceResolver(initial, job, this.sourceInput),
-        });
-      } catch (error) {
-        if (isObsoleteContext(error)) continue;
-        throw error;
-      }
-    }
 
     let distilled = 0;
     for (const { job, source } of relevant) {
@@ -139,25 +104,9 @@ export class CanonicalProviderPostIngestRunner
       // atomically fences its old generation before another provider attempt.
       // Awaiting-finalize work belongs to its existing finalization route.
       if (job.state !== "pending" && job.state !== "processing") continue;
-      const result = await this.pipeline.run({
-        job_id: job.job_id,
-        repositoryContext: this.repositoryContext,
-        thread: {
-          contentFingerprint: source.contentFingerprint,
-          distillationInputDigest: computeDistillationInputDigest({
-            normalizedActors: source.normalizedActors,
-            normalizedComments: source.normalizedComments,
-            path: source.path,
-            repositoryContext: this.repositoryContext,
-            threadId: job.thread_id,
-          }),
-          distillationKey: source.distillationKey,
-          normalizedActors: source.normalizedActors,
-          normalizedComments: source.normalizedComments,
-          path: source.path,
-          threadId: job.thread_id,
-        },
-      });
+      const result = await this.pipeline.run(
+        this.pipelineRequest({ job, source }),
+      );
       if (result.state === "finalized" || result.state === "skipped") {
         distilled += 1;
       }
@@ -166,13 +115,92 @@ export class CanonicalProviderPostIngestRunner
     const relevantIds = new Set(relevant.map(({ job }) => job.job_id));
     const current = await this.repository.readSnapshot();
     const pending = current.domain.distillJobs.filter(
-      (job) =>
-        relevantIds.has(job.job_id) &&
-        job.state !== "done" &&
-        job.state !== "skipped",
+      (job) => relevantIds.has(job.job_id) && isUnfinished(job),
     ).length;
     return { distilled, pending };
   }
+
+  /** Jobs whose review context has since changed belong to a newer ingest. */
+  private unfinishedJobs(
+    snapshot: CanonicalProjectionSnapshot,
+    threadIds: ReadonlySet<string>,
+  ): readonly SourcedJob[] {
+    return snapshot.domain.distillJobs
+      .filter(
+        (job) =>
+          job.repo_id === this.repoId &&
+          threadIds.has(job.thread_id) &&
+          isUnfinished(job),
+      )
+      .sort((left, right) => compareCodeUnits(left.job_id, right.job_id))
+      .flatMap((job) => {
+        try {
+          return [
+            {
+              job,
+              source: this.sourceResolver(snapshot, job, this.sourceInput),
+            },
+          ];
+        } catch (error) {
+          if (isObsoleteContext(error)) return [];
+          throw error;
+        }
+      });
+  }
+
+  private pipelineRequest({
+    job,
+    source,
+  }: SourcedJob): Parameters<ProviderDistillationPipeline["run"]>[0] {
+    return {
+      job_id: job.job_id,
+      repositoryContext: this.repositoryContext,
+      thread: {
+        contentFingerprint: source.contentFingerprint,
+        distillationInputDigest: computeDistillationInputDigest({
+          normalizedActors: source.normalizedActors,
+          normalizedComments: source.normalizedComments,
+          path: source.path,
+          repositoryContext: this.repositoryContext,
+          threadId: job.thread_id,
+        }),
+        distillationKey: source.distillationKey,
+        normalizedActors: source.normalizedActors,
+        normalizedComments: source.normalizedComments,
+        path: source.path,
+        threadId: job.thread_id,
+      },
+    };
+  }
+}
+
+interface SourcedJob {
+  readonly job: DistillJob;
+  readonly source: CurrentHostAssistedDistillationSource;
+}
+
+/** Threads and review summaries of the snapshot this ingest just stored. */
+function ingestedThreadIds(
+  snapshot: CanonicalProjectionSnapshot,
+  request: ProviderPostIngestRequest,
+): ReadonlySet<string> {
+  const ingested = snapshot.domain.pullRequestSnapshots.find(
+    (candidate) =>
+      candidate.repo_id === request.ingest.repo_id &&
+      candidate.snapshot_id === request.ingest.snapshot_id &&
+      candidate.pr_number === request.pr_number,
+  );
+  if (ingested === undefined) {
+    throw new ProviderPostIngestError(
+      "INGEST_SNAPSHOT_UNAVAILABLE",
+      `snapshot ${request.ingest.snapshot_id} is not canonical for pull request ${request.pr_number}`,
+    );
+  }
+  return new Set([...ingested.thread_ids, ...ingested.review_summary_ids]);
+}
+
+function isUnfinished(job: DistillJob): boolean {
+  return job.state !== "done" && job.state !== "skipped";
 }
 
 function isObsoleteContext(error: unknown): boolean {

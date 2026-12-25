@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { errorCodeOf } from "./error-code.js";
 import {
   SubscriptionCliOutputError,
   SubscriptionCliProviderAdapter,
@@ -85,7 +86,7 @@ const DEFINITION: SubscriptionCliProviderDefinition = {
         } catch (error) {
           throw new SubscriptionCliOutputError(
             "PROVIDER_RESPONSE_INVALID",
-            `Codex did not write its structured result (${errorCode(error)})`,
+            `Codex did not write its structured result (${errorCodeOf(error) ?? "UNKNOWN"})`,
           );
         }
         if (outputText.trim().length === 0) {
@@ -107,8 +108,4 @@ export class OpenAiProviderAdapter extends SubscriptionCliProviderAdapter {
   constructor(options: OpenAiProviderAdapterOptions = {}) {
     super(DEFINITION, options);
   }
-}
-
-function errorCode(error: unknown): string {
-  return (error as NodeJS.ErrnoException | null | undefined)?.code ?? "UNKNOWN";
 }
