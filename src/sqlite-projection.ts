@@ -9,6 +9,7 @@ import {
   canonicalJsonlLineSha256,
   parseCanonicalJsonlLine,
 } from "./canonical-jsonl.js";
+import type { ConversationCrossStoreRelation } from "./conversation-evidence.js";
 import type { JobLifecycle } from "./distill-job-state.js";
 import {
   buildDomainProjectionSnapshot,
@@ -21,7 +22,7 @@ import {
   RepositoryIdSchema,
   SeveritySchema,
 } from "./domain-schemas.js";
-import { openRegularFileNoFollow } from "./durable-fs.js";
+import { openRegularFileNoFollow, pathExists } from "./durable-fs.js";
 import {
   type AlwaysReturnChange,
   GLOBAL_STORE_ID,
@@ -117,11 +118,12 @@ interface ProjectionMetaRow {
 }
 
 /** Bump whenever derived table shapes change so stale files rebuild cleanly. */
-export const PROJECTION_SCHEMA_VERSION = "5";
+export const PROJECTION_SCHEMA_VERSION = "6";
 
 const PROJECTION_TABLES = [
   "canonical_records",
   "conversation_conflicts",
+  "conversation_cross_store_relations",
   "conversation_evidence",
   "conversation_jobs",
   "conversation_knowledge_counts",
@@ -198,6 +200,7 @@ export class SqliteCanonicalProjection {
     canonicalDigest: string;
     active: ProjectedKnowledge[];
     byId: Map<string, ProjectedKnowledge>;
+    conflicts: ConversationCrossStoreRelation[];
     settings: Map<string, AlwaysReturnChange>;
   };
   constructor(
@@ -333,11 +336,16 @@ export class SqliteCanonicalProjection {
             "SELECT payload_json FROM global_always_return WHERE enabled = 1",
           ).map((e) => [e.knowledge_id, e]),
         );
+        const conflicts = readPayloads<ConversationCrossStoreRelation>(
+          database,
+          "SELECT payload_json FROM conversation_cross_store_relations WHERE kind = 'conflict' ORDER BY relation_id",
+        );
         this.globalCache = {
           signature,
           canonicalDigest: capture.canonicalDigest,
           active,
           byId: new Map(active.map((k) => [k.id, k])),
+          conflicts,
           settings,
         };
       }
@@ -358,6 +366,7 @@ export class SqliteCanonicalProjection {
       }
       return {
         active: this.globalCache.active,
+        conflicts: this.globalCache.conflicts,
         settings: this.globalCache.settings,
         scores,
       };
@@ -398,6 +407,75 @@ export async function captureCanonicalStateReadOnly(
       targetPath: entry.targetPath,
     })),
   };
+}
+
+/**
+ * Searches a store without its writer lock: the projection is built in
+ * memory from one capture, so neither the store nor its `index.sqlite` is
+ * written. A capture taken during a commit fails: it could hold a rule
+ * without its evidence and still parse.
+ */
+export async function searchCanonicalStateReadOnly(
+  repositoryRoot: string,
+  searchRequests: readonly ExhaustiveKnowledgeSearchRequest[],
+): Promise<CanonicalKnowledgeSearchView> {
+  const root = resolve(repositoryRoot);
+  const journal = await settledTransactionJournal(root);
+  const capture = await captureCanonicalState(root);
+  if ((await settledTransactionJournal(root)) !== journal) {
+    throw new KnowledgeStoreInvalidError(
+      "transactions",
+      "a transaction ran while the store was read",
+    );
+  }
+  const database = new Database(":memory:");
+  try {
+    rebuildDatabase(database, capture, null);
+    return {
+      searchResults: searchRequests.map((request) =>
+        searchKnowledgeDatabase(database, request, true),
+      ),
+      snapshot: readSnapshot(database),
+    };
+  } finally {
+    database.close();
+  }
+}
+
+/**
+ * Identifies the state of `transactions/`, or fails while a transaction in
+ * it may be partly applied. A directory with neither a manifest nor a
+ * COMMITTED marker was never applied (a rejected commit leaves one). Its
+ * modification time is part of the state, as is that of `transactions/`, so
+ * a commit that starts and ends between two calls is seen as well.
+ */
+async function settledTransactionJournal(root: string): Promise<string> {
+  const directory = join(root, "transactions");
+  let entries: Dirent[];
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw error;
+  }
+  const modified = async (path: string) =>
+    String((await stat(path, { bigint: true })).mtimeNs);
+  const state = [await modified(directory)];
+  for (const entry of entries) {
+    const path = join(directory, entry.name);
+    if (
+      !entry.isDirectory() ||
+      (await pathExists(join(path, "manifest.json"))) ||
+      (await pathExists(join(path, "COMMITTED")))
+    ) {
+      throw new KnowledgeStoreInvalidError(
+        `transactions/${entry.name}`,
+        "the transaction is unfinished",
+      );
+    }
+    state.push(entry.name, await modified(path));
+  }
+  return state.join("/");
 }
 
 /**
@@ -622,6 +700,17 @@ function prepareProjectionSchema(database: Database.Database): void {
       recorded_at TEXT NOT NULL,
       payload_json TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS conversation_cross_store_relations (
+      relation_id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      local_knowledge_id TEXT NOT NULL,
+      remote_store_id TEXT NOT NULL,
+      remote_knowledge_id TEXT NOT NULL,
+      newer_side TEXT,
+      job_id TEXT NOT NULL,
+      recorded_at TEXT NOT NULL,
+      payload_json TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS conversation_revision_evidence (
       proposal_id TEXT NOT NULL,
       evidence_id TEXT NOT NULL,
@@ -822,6 +911,7 @@ function replaceExistingProjection(database: Database.Database): void {
     DELETE FROM conversation_jobs;
     DELETE FROM conversation_evidence;
     DELETE FROM conversation_conflicts;
+    DELETE FROM conversation_cross_store_relations;
     DELETE FROM conversation_revision_evidence;
     DELETE FROM conversation_submission_receipts;
     DELETE FROM conversation_knowledge_counts;
@@ -1194,6 +1284,22 @@ function writeConversationRecords(
       JSON.stringify(value),
     );
   }
+  const relation = database.prepare(
+    "INSERT INTO conversation_cross_store_relations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  );
+  for (const value of domain.conversationCrossStoreRelations) {
+    relation.run(
+      value.relation_id,
+      value.kind,
+      value.local_knowledge_id,
+      value.remote.store_id,
+      value.remote.knowledge_id,
+      value.kind === "conflict" ? value.newer_side : null,
+      value.job_id,
+      value.recorded_at,
+      JSON.stringify(value),
+    );
+  }
   const link = database.prepare(
     "INSERT OR IGNORE INTO conversation_revision_evidence VALUES (?, ?)",
   );
@@ -1429,6 +1535,10 @@ function readDomainProjection(
     conversationCounts: readPayloads(
       database,
       "SELECT payload_json FROM conversation_knowledge_counts ORDER BY knowledge_id",
+    ),
+    conversationCrossStoreRelations: readPayloads(
+      database,
+      "SELECT payload_json FROM conversation_cross_store_relations ORDER BY relation_id",
     ),
     conversationEvidence: readPayloads(
       database,

@@ -16,6 +16,7 @@ import {
   KnowledgeIdSchema,
   NonEmptyStringSchema,
   ReceiptIdSchema,
+  RepositoryIdSchema,
   Sha256DigestSchema,
 } from "./domain-schemas.js";
 
@@ -28,6 +29,8 @@ export const CONVERSATION_SUBMISSIONS_EVENTS_FILE =
 
 export const CONVERSATION_RECORD_TYPES = {
   conflictRecorded: "ConversationConflictRecorded",
+  crossStoreConflictRecorded: "ConversationCrossStoreConflictRecorded",
+  crossStoreLinkRecorded: "ConversationCrossStoreLinkRecorded",
   evidenceCreated: "ConversationEvidenceCreated",
   evidenceSuperseded: "ConversationEvidenceSuperseded",
   evidenceWithdrawn: "ConversationEvidenceWithdrawn",
@@ -82,6 +85,38 @@ export const ConversationConflictSchema = z.strictObject({
   recorded_at: IsoDateTimeSchema,
 });
 export type ConversationConflict = z.infer<typeof ConversationConflictSchema>;
+
+/**
+ * A rule of this store that says the same as, or overlaps, a rule of another
+ * store. Written only to the store that finalized; the remote rule's status
+ * is not recorded, so readers look it up in the remote store.
+ */
+export const ConversationCrossStoreLinkSchema = z.strictObject({
+  relation_id: NonEmptyStringSchema,
+  local_knowledge_id: KnowledgeIdSchema,
+  remote: z.strictObject({
+    /** The repository's `repo_id`, or `rk:global`. */
+    store_id: RepositoryIdSchema,
+    knowledge_id: KnowledgeIdSchema,
+  }),
+  job_id: JobIdSchema,
+  recorded_at: IsoDateTimeSchema,
+});
+
+/** The same reference for two rules that ask for the opposite. */
+export const ConversationCrossStoreConflictSchema =
+  ConversationCrossStoreLinkSchema.extend({
+    /** By newest supporting evidence; shown in review, never used to filter. */
+    newer_side: z.enum(["local", "remote"]),
+  });
+
+export type ConversationCrossStoreRelation =
+  | ({ readonly kind: "conflict" } & z.infer<
+      typeof ConversationCrossStoreConflictSchema
+    >)
+  | ({ readonly kind: "link" } & z.infer<
+      typeof ConversationCrossStoreLinkSchema
+    >);
 
 /**
  * Conversation evidence behind a revision proposal. The proposal's own
@@ -209,6 +244,9 @@ export const ConversationFinalizeStableResponseSchema = z.strictObject({
   merged_evidence: sortedIds(EvidenceIdSchema),
   revision_proposals: sortedIds(NonEmptyStringSchema),
   conflicts: sortedIds(NonEmptyStringSchema),
+  /** `relation_id`s, present only when the finalize recorded some. */
+  cross_store_conflicts: sortedIds(NonEmptyStringSchema).min(1).optional(),
+  cross_store_links: sortedIds(NonEmptyStringSchema).min(1).optional(),
 });
 
 const ReceiptBaseShape = {
@@ -244,6 +282,7 @@ export type ConversationSubmissionReceipt = z.infer<
 
 export interface ReducedConversationRecords {
   readonly conversationConflicts: readonly ConversationConflict[];
+  readonly conversationCrossStoreRelations: readonly ConversationCrossStoreRelation[];
   readonly conversationEvidence: readonly ConversationEvidence[];
   readonly conversationRevisionLinks: readonly ConversationRevisionEvidenceLink[];
   readonly conversationSubmissionReceipts: readonly ConversationSubmissionReceipt[];
@@ -282,6 +321,7 @@ export function reduceConversationRecords(
 ): ReducedConversationRecords {
   const evidence = new Map<string, ConversationEvidence>();
   const conflicts = new Map<string, ConversationConflict>();
+  const relations = new Map<string, ConversationCrossStoreRelation>();
   const links = new Map<string, ConversationRevisionEvidenceLink>();
   const receipts = new Map<string, ConversationSubmissionReceipt>();
   for (const record of records) {
@@ -313,6 +353,16 @@ export function reduceConversationRecords(
         conflicts.set(value.conflict_id, value);
         break;
       }
+      case CONVERSATION_RECORD_TYPES.crossStoreConflictRecorded: {
+        const value = parse(record, ConversationCrossStoreConflictSchema);
+        relations.set(value.relation_id, { kind: "conflict", ...value });
+        break;
+      }
+      case CONVERSATION_RECORD_TYPES.crossStoreLinkRecorded: {
+        const value = parse(record, ConversationCrossStoreLinkSchema);
+        relations.set(value.relation_id, { kind: "link", ...value });
+        break;
+      }
       case CONVERSATION_RECORD_TYPES.revisionEvidenceLinked: {
         const value = parse(record, ConversationRevisionEvidenceLinkSchema);
         links.set(value.proposal_id, {
@@ -336,6 +386,7 @@ export function reduceConversationRecords(
       .map(([, value]) => value);
   return {
     conversationConflicts: sorted(conflicts),
+    conversationCrossStoreRelations: sorted(relations),
     conversationEvidence: sorted(evidence),
     conversationRevisionLinks: sorted(links),
     conversationSubmissionReceipts: sorted(receipts),

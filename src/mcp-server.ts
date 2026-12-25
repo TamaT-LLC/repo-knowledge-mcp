@@ -130,6 +130,10 @@ export const GetRulesOutputSchema = compileWhenHot(
     global_matched_count: z.number().int().nonnegative().optional(),
     global_truncated: z.boolean().optional(),
     global_read_failed: z.literal(true).optional(),
+    suppressed_global_count: z.number().int().positive().optional().meta({
+      description:
+        "Global rules left out because they contradict a returned repository rule.",
+    }),
     readiness: RepositoryReadinessSchema.meta({
       description:
         "Repository initialization and learning state with an executable next step.",
@@ -641,7 +645,11 @@ function summarizeRules(output: z.infer<typeof GetRulesOutputSchema>): string {
     const fromGlobal = output.rules.filter((rule) =>
       rule.match_reasons.some((r) => r.type === "global_store"),
     ).length;
-    return `### Repository rules\n\nReturned ${output.rules.length - fromGlobal} of ${output.matched_count} repository and ${fromGlobal} of ${output.global_matched_count} global rules for \`${output.repo}\`.\n\nReadiness: **${output.readiness.state}**. ${output.readiness.next_action}`;
+    const suppressed =
+      output.suppressed_global_count === undefined
+        ? ""
+        : ` Left out **${output.suppressed_global_count}** global rule(s) that contradict a returned repository rule.`;
+    return `### Repository rules\n\nReturned ${output.rules.length - fromGlobal} of ${output.matched_count} repository and ${fromGlobal} of ${output.global_matched_count} global rules for \`${output.repo}\`.${suppressed}\n\nReadiness: **${output.readiness.state}**. ${output.readiness.next_action}`;
   }
   const warning = output.global_read_failed
     ? "\n\nGlobal rules could not be read. Run `repo-knowledge doctor` for details."

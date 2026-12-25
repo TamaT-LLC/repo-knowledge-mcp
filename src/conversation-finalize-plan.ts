@@ -2,10 +2,13 @@ import { compareCodeUnits, sortAndDedupeStrings } from "./canonical.js";
 import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import { REVISION_PROPOSAL_EVENT_PATH } from "./canonical-finalize-types.js";
 import type { CanonicalFileWriteRequest } from "./canonical-transaction-store.js";
+import type { RemoteKnowledgeView } from "./conversation-cross-store.js";
 import {
   CONVERSATION_EVIDENCE_EVENTS_FILE,
   CONVERSATION_RECORD_TYPES,
   ConversationConflictSchema,
+  ConversationCrossStoreConflictSchema,
+  ConversationCrossStoreLinkSchema,
   ConversationEvidenceSchema,
   ConversationRevisionEvidenceLinkSchema,
   type ConversationEvidence,
@@ -38,6 +41,8 @@ export interface ConversationFinalizePlan {
   readonly response: {
     readonly conflicts: string[];
     readonly created_proposed: string[];
+    readonly cross_store_conflicts?: string[];
+    readonly cross_store_links?: string[];
     readonly merged_evidence: string[];
     readonly revision_proposals: string[];
   };
@@ -53,6 +58,7 @@ export interface ConversationFinalizeInput {
     readonly evidence: () => string;
     readonly knowledge: () => string;
     readonly proposal: () => string;
+    readonly relation: () => string;
   };
   readonly job: ConversationDistillJob;
   readonly key: ConversationKey;
@@ -60,6 +66,8 @@ export interface ConversationFinalizeInput {
   readonly recordedAt: string;
   /** Stored utterances by ID, as read under the store lock. */
   readonly records: ReadonlyMap<string, UtteranceRecord>;
+  /** Offered rules of other stores, by ID; these stores are never written. */
+  readonly remoteById: ReadonlyMap<string, RemoteKnowledgeView>;
   readonly snapshot: CanonicalProjectionSnapshot;
   /** `superseded` links: duplicate ID to the ID kept. */
   readonly superseded: ReadonlyMap<string, string>;
@@ -103,6 +111,8 @@ export function planConversationFinalize(
   const merged: string[] = [];
   const proposals: string[] = [];
   const conflicts: string[] = [];
+  const crossStoreConflicts: string[] = [];
+  const crossStoreLinks: string[] = [];
   const domain = input.snapshot.domain;
   const evidence = [...domain.conversationEvidence];
 
@@ -287,6 +297,96 @@ export function planConversationFinalize(
   const supportsOf = (entry: ConversationExtractCandidate) =>
     entry.candidate.evidence.filter((item) => item.polarity === "supports");
 
+  /**
+   * Whether a candidate's newest support is newer than its target's. A target
+   * without evidence dates from `writtenAt`; without that, it is older.
+   */
+  const isNewerThan = (
+    entry: ConversationExtractCandidate,
+    targetId: string,
+    target: Pick<
+      CanonicalProjectionSnapshot["domain"],
+      "conversationEvidence" | "evidence"
+    >,
+    writtenAt?: string,
+  ): boolean => {
+    const candidateLatest = latest(
+      supportsOf(entry).flatMap((item) => {
+        const record = input.records.get(
+          resolveUtteranceId(item.utterance_id, input.superseded),
+        );
+        return record === undefined ? [] : [record.timestamp];
+      }),
+    );
+    const supportedAt = [
+      ...target.conversationEvidence
+        .filter(
+          (item) =>
+            item.knowledge_id === targetId &&
+            item.status === "active" &&
+            item.polarity === "supports",
+        )
+        .map((item) => item.observed_at),
+      ...target.evidence
+        .filter(
+          (item) => item.knowledge_id === targetId && item.status === "active",
+        )
+        .map((item) => item.observed_at),
+    ];
+    const targetLatest = latest(
+      supportedAt.length === 0 && writtenAt !== undefined
+        ? [writtenAt]
+        : supportedAt,
+    );
+    return (
+      targetLatest === null ||
+      (candidateLatest !== null && candidateLatest > targetLatest)
+    );
+  };
+
+  /**
+   * A rule of another store is never written to, whatever the relation: the
+   * candidate becomes a proposed rule here, and the pair is recorded here
+   * (design: ストアをまたぐ矛盾). A `severity_change` has nothing to raise.
+   */
+  const relateRemote = (
+    entry: ConversationExtractCandidate,
+    relation: ConversationMergeDecision["relation"],
+    targetId: string,
+    remote: RemoteKnowledgeView,
+  ) => {
+    const relationId = input.ids.relation();
+    const link = {
+      job_id: input.job.job_id,
+      local_knowledge_id: createKnowledge(entry, []),
+      recorded_at: input.recordedAt,
+      relation_id: relationId,
+      remote: { knowledge_id: targetId, store_id: remote.storeId },
+    };
+    if (relation !== "contradicts") {
+      appendEvidence(
+        CONVERSATION_RECORD_TYPES.crossStoreLinkRecorded,
+        ConversationCrossStoreLinkSchema.parse(link),
+      );
+      crossStoreLinks.push(relationId);
+      return;
+    }
+    const { domain: remoteDomain } = remote.view.snapshot;
+    const target = remoteDomain.knowledge.find(
+      (knowledge) => knowledge.id === targetId,
+    )!;
+    appendEvidence(
+      CONVERSATION_RECORD_TYPES.crossStoreConflictRecorded,
+      ConversationCrossStoreConflictSchema.parse({
+        ...link,
+        newer_side: isNewerThan(entry, targetId, remoteDomain, target.updatedAt)
+          ? "local"
+          : "remote",
+      }),
+    );
+    crossStoreConflicts.push(relationId);
+  };
+
   input.decisions.forEach((decision) => {
     const entry = input.candidates.find(
       (candidate) => candidate.candidate_id === decision.candidate_id,
@@ -307,6 +407,11 @@ export function planConversationFinalize(
       return;
     }
     const targetId = decision.target_id!;
+    const remote = input.remoteById.get(targetId);
+    if (remote !== undefined) {
+      relateRemote(entry, decision.relation, targetId, remote);
+      return;
+    }
     const target = domain.knowledge.find(
       (knowledge) => knowledge.id === targetId,
     )!;
@@ -323,32 +428,10 @@ export function planConversationFinalize(
       return;
     }
     // contradicts (design 9): compare the newest supporting timestamps.
-    const candidateLatest = latest(
-      supportsOf(entry).flatMap((item) => {
-        const record = input.records.get(
-          resolveUtteranceId(item.utterance_id, input.superseded),
-        );
-        return record === undefined ? [] : [record.timestamp];
-      }),
-    );
-    const targetLatest = latest([
-      ...evidence
-        .filter(
-          (item) =>
-            item.knowledge_id === targetId &&
-            item.status === "active" &&
-            item.polarity === "supports",
-        )
-        .map((item) => item.observed_at),
-      ...domain.evidence
-        .filter(
-          (item) => item.knowledge_id === targetId && item.status === "active",
-        )
-        .map((item) => item.observed_at),
-    ]);
-    const candidateIsNewer =
-      targetLatest === null ||
-      (candidateLatest !== null && candidateLatest > targetLatest);
+    const candidateIsNewer = isNewerThan(entry, targetId, {
+      conversationEvidence: evidence,
+      evidence: domain.evidence,
+    });
     const opposing = supportsOf(entry).map((item) => ({
       polarity: "contradicts" as const,
       utterance_id: item.utterance_id,
@@ -391,6 +474,12 @@ export function planConversationFinalize(
     response: {
       conflicts: sortAndDedupeStrings(conflicts),
       created_proposed: sortAndDedupeStrings(created),
+      ...(crossStoreConflicts.length === 0
+        ? {}
+        : { cross_store_conflicts: sortAndDedupeStrings(crossStoreConflicts) }),
+      ...(crossStoreLinks.length === 0
+        ? {}
+        : { cross_store_links: sortAndDedupeStrings(crossStoreLinks) }),
       merged_evidence: sortAndDedupeStrings(merged),
       revision_proposals: sortAndDedupeStrings(proposals),
     },
