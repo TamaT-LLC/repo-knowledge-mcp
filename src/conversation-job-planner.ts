@@ -16,10 +16,11 @@ import {
   storedMatchTarget,
   type UtteranceRecord,
 } from "./conversation-records.js";
+import {
+  type ThresholdEntry,
+  withoutPseudoSessionCopies,
+} from "./conversation-threshold.js";
 import { GLOBAL_STORE_ID } from "./global-always-return.js";
-
-/** A pseudo-session utterance this close (inclusive) to a real one is not counted. */
-const PSEUDO_SESSION_OVERLAP_MS = 10 * 60 * 1_000;
 
 /** Reasons a job's `last_error` takes when purge or reset-key ended it. */
 const ABANDON_REASONS: ReadonlySet<string> = new Set([
@@ -101,10 +102,13 @@ export interface PlanContext {
   readonly key: ConversationKey;
 }
 
+/** Starts the key of a project that is not a repository. */
+export const PATH_PROJECT_KEY_PREFIX = "prj_";
+
 /** `repo_id` for a repository, else a hash of the path prefix HMACs. */
 export function projectKeyOf(record: UtteranceRecord): string {
   if (record.project.kind === "repository") return record.project.repo_id!;
-  return `prj_${createHash("sha256")
+  return `${PATH_PROJECT_KEY_PREFIX}${createHash("sha256")
     .update(
       `repo-knowledge/project\0${record.project.path_prefix_hmacs.join(",")}`,
       "utf8",
@@ -165,64 +169,27 @@ export function exclusionReason(
   return null;
 }
 
-interface CountedMember {
-  readonly project: string;
-  readonly real: boolean;
+interface CountedMember extends ThresholdEntry {
   readonly record: UtteranceRecord;
-  readonly session: string;
 }
 
 /**
- * Members the thresholds count: a pseudo-session utterance within
- * {@link PSEUDO_SESSION_OVERLAP_MS} of a real-session utterance of the same
- * project is the same message seen twice (history and transcript), so it is
- * left out of the count. It stays a job member.
+ * Members the thresholds count: without the pseudo-session copies of real
+ * sessions. A copy left out of the count stays a job member.
  */
 export function countedMembers(
   members: readonly UtteranceRecord[],
   key: ConversationKey,
 ): CountedMember[] {
-  const all = members.map((record) => ({
-    project: projectKeyOf(record),
-    real: record.session_kind === "real",
-    record,
-    session: key.sessionKey(record.source, record.session_id),
-  }));
-  // Sorted real-session times per project, so each pseudo-session member
-  // is a binary search rather than a scan of every member.
-  const realTimes = new Map<string, number[]>();
-  for (const member of all) {
-    if (!member.real) continue;
-    const time = Date.parse(member.record.timestamp);
-    if (Number.isNaN(time)) continue;
-    const times = realTimes.get(member.project) ?? [];
-    times.push(time);
-    realTimes.set(member.project, times);
-  }
-  for (const times of realTimes.values()) times.sort((a, b) => a - b);
-  return all.filter((member) => {
-    if (member.real) return true;
-    const times = realTimes.get(member.project);
-    const time = Date.parse(member.record.timestamp);
-    if (times === undefined || Number.isNaN(time)) return true;
-    return !hasTimeWithin(times, time, PSEUDO_SESSION_OVERLAP_MS);
-  });
-}
-
-/** True when sorted `times` holds a value within `window` of `time`. */
-function hasTimeWithin(
-  times: readonly number[],
-  time: number,
-  window: number,
-): boolean {
-  let low = 0;
-  let high = times.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if ((times[middle] as number) < time - window) low = middle + 1;
-    else high = middle;
-  }
-  return low < times.length && (times[low] as number) <= time + window;
+  return withoutPseudoSessionCopies(
+    members.map((record) => ({
+      project: projectKeyOf(record),
+      real: record.session_kind === "real",
+      record,
+      session: key.sessionKey(record.source, record.session_id),
+      time: Date.parse(record.timestamp),
+    })),
+  );
 }
 
 /** True when one session carries an explicit, repeated or post-reject ask. */

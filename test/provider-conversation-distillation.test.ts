@@ -205,6 +205,8 @@ describe("consent for conversation content", () => {
       harness.configureConversations({ provider: {} }).then(() => undefined);
     const report = await harness.distill();
     expect(harness.sent).toHaveLength(1);
+    // Saving the answer already received sends nothing, so it is kept.
+    expect(jobsOf(report)).toMatchObject([{ state: "completed" }]);
     expect(report.provider).toMatchObject({
       state: "stopped",
       stopped_by: {
