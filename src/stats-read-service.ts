@@ -19,7 +19,7 @@ import {
 import {
   type ConversationKnowledgeStats,
   conversationKnowledgeStats,
-  hasProposedConversationKnowledge,
+  hasHoldableKnowledge,
   isConversationKnowledge,
 } from "./conversation-knowledge-summary.js";
 import type { ConversationThresholds } from "./conversation-threshold.js";
@@ -360,7 +360,7 @@ export class StatsReadService {
     }
     return conversationKnowledgeStats(
       [{ snapshot, storeId: this.repoId }],
-      hasProposedConversationKnowledge(snapshot)
+      hasHoldableKnowledge(snapshot)
         ? await this.conversationThresholds()
         : null,
     );
