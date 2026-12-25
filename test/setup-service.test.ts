@@ -203,14 +203,18 @@ describe("guided setup service", () => {
       const reports: DoctorReport[] = [];
       current.runDoctor.mockImplementation(async () => {
         const report = new DoctorReportBuilder();
-        await checkTransmissionConfiguration(
-          report,
-          await loadRepoKnowledgeConfig(current.configPath),
-          {
-            inspect: async () => ({ authenticated: true, cliAvailable: true }),
-          },
-          { apiKey: "fixture-only", source: "environment" },
-          REPOSITORY,
+        report.add(
+          ...(await checkTransmissionConfiguration(
+            await loadRepoKnowledgeConfig(current.configPath),
+            {
+              inspect: async () => ({
+                authenticated: true,
+                cliAvailable: true,
+              }),
+            },
+            { apiKey: "fixture-only", source: "environment" },
+            REPOSITORY,
+          )),
         );
         const result = report.build();
         reports.push(result);

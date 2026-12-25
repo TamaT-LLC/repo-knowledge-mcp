@@ -1,4 +1,9 @@
+import type { Stats } from "node:fs";
+
+import { z } from "zod";
+
 import { GhCommandError } from "../gh-runner.js";
+import { isRecord } from "../is-record.js";
 
 export function isSupportedNodeVersion(value: string): boolean {
   const match = /^(\d+)\.(\d+)\.(\d+)/u.exec(value);
@@ -10,6 +15,21 @@ export function isSupportedNodeVersion(value: string): boolean {
 
 export function unsignedFilesystemType(value: bigint | number): number {
   return Number(BigInt.asUintN(32, BigInt(value)));
+}
+
+/** The permission bits of an `lstat` result. */
+export function permissionBits(metadata: Stats): number {
+  return metadata.mode & 0o777;
+}
+
+/** Whether `lstat` found a regular file that only its owner can use. */
+export function isPrivateFile(metadata: Stats): boolean {
+  return metadata.isFile() && permissionBits(metadata) === 0o600;
+}
+
+/** Whether `lstat` found a directory that only its owner can use. */
+export function isPrivateDirectory(metadata: Stats): boolean {
+  return metadata.isDirectory() && permissionBits(metadata) === 0o700;
 }
 
 export function octal(value: number): string {
@@ -42,18 +62,21 @@ export function parseJsonObject(value: string): Record<string, unknown> {
 }
 
 export function asObject(value: unknown): Record<string, unknown> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new TypeError("expected an object");
-  }
-  return value as Record<string, unknown>;
+  if (!isRecord(value)) throw new TypeError("expected an object");
+  return value;
 }
 
 export function asOptionalObject(
   value: unknown,
 ): Record<string, unknown> | null {
-  return value === null || typeof value !== "object" || Array.isArray(value)
-    ? null
-    : (value as Record<string, unknown>);
+  return isRecord(value) ? value : null;
+}
+
+const CountRowSchema = z.object({ count: z.number() });
+
+/** Reads the `count` column of a `SELECT count(*) AS count` row. */
+export function countFromRow(row: unknown): number {
+  return CountRowSchema.parse(row).count;
 }
 
 export function objectProperty(
