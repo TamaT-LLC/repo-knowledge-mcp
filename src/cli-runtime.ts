@@ -25,15 +25,9 @@ import { createDefaultConversationIngestService } from "./conversation-ingest-ru
 import { createConversationDistillationTools } from "./host-assisted-conversation-runtime.js";
 import { loadDistillationPrompt } from "./distillation-prompt.js";
 import { reduceDomainRecords } from "./domain-projection.js";
-import type { RepoKnowledgeConfig } from "./domain-schemas.js";
 import { RepoKnowledgeDoctor } from "./doctor-service.js";
 import { GhRunner, type GhRunnerLike } from "./gh-runner.js";
-import {
-  ExecaGitRemoteReader,
-  GitRemoteError,
-  parseGitHubRemoteUrl,
-  type GitRemoteReader,
-} from "./git-remote.js";
+import { ExecaGitRemoteReader, type GitRemoteReader } from "./git-remote.js";
 import {
   CanonicalKnowledgeMutationServiceResolver,
   type KnowledgeMutationServiceResolver,
@@ -44,21 +38,13 @@ import {
   type KnowledgeReadServiceResolver,
 } from "./mcp-server.js";
 import { DefaultRepositoryApplicationFactory } from "./repository-application.js";
-import {
-  RepositoryRegistry,
-  repositoryStorageId,
-} from "./repository-registry.js";
-import {
-  RepositoryResolver,
-  resolveAllowedWorkspacePath,
-  type RepositoryResolution,
-} from "./repository-resolver.js";
+import { RepositoryRegistry } from "./repository-registry.js";
+import { RepositoryResolver } from "./repository-resolver.js";
+import { resolveSetupRepository } from "./setup-repository.js";
 import {
   collectSetupTrustCandidates,
-  GuidedSetupError,
   GuidedSetupService,
   type GuidedSetupDependencies,
-  type GuidedSetupRequest,
 } from "./setup-service.js";
 import { SetupStateStore } from "./setup-state-store.js";
 import { captureCanonicalStateReadOnly } from "./sqlite-projection.js";
@@ -444,9 +430,16 @@ function createGuidedSetupService(
       return operations.redistill({ selector: "outdated" });
     },
     resolveRepository: (request, config) =>
-      resolveSetupRepository(request, config, {
+      resolveSetupRepository(request, {
+        createResolver: (registry) =>
+          new RepositoryResolver({
+            config,
+            cwd,
+            ghRunner: options.ghRunner,
+            gitRemoteReader,
+            registry,
+          }),
         cwd,
-        ghRunner: options.ghRunner,
         gitRemoteReader,
         storageRoot: options.storageRoot,
       }),
@@ -469,94 +462,4 @@ function createGuidedSetupService(
       updateRepoKnowledgeConfig(configPath, update),
   };
   return new GuidedSetupService(dependencies);
-}
-
-async function resolveSetupRepository(
-  request: GuidedSetupRequest,
-  config: RepoKnowledgeConfig,
-  options: {
-    readonly cwd: string;
-    readonly ghRunner: GhRunnerLike;
-    readonly gitRemoteReader: GitRemoteReader;
-    readonly storageRoot: string;
-  },
-): Promise<RepositoryResolution> {
-  const registry = new RepositoryRegistry(options.storageRoot);
-  const candidateWorkspace = request.workspacePath ?? options.cwd;
-  let workspacePath: string | undefined;
-  let remoteRepository: string | undefined;
-  try {
-    workspacePath = await resolveAllowedWorkspacePath(candidateWorkspace, [
-      candidateWorkspace,
-    ]);
-    remoteRepository = parseGitHubRemoteUrl(
-      await options.gitRemoteReader.readOrigin(workspacePath),
-    );
-  } catch (error) {
-    const implicitWorkspaceWithoutRemote =
-      request.workspacePath === undefined &&
-      request.repo !== undefined &&
-      error instanceof GitRemoteError;
-    if (!implicitWorkspaceWithoutRemote) throw error;
-    workspacePath = undefined;
-  }
-
-  const resolver = new RepositoryResolver({
-    allowedWorkspaceRoots: workspacePath === undefined ? [] : [workspacePath],
-    config,
-    cwd: options.cwd,
-    ghRunner: options.ghRunner,
-    gitRemoteReader: options.gitRemoteReader,
-    registry: {
-      async register(discovered) {
-        const path = `repos/${repositoryStorageId(discovered.repoId)}`;
-        return {
-          absolutePath: join(options.storageRoot, path),
-          aliases: [...(discovered.aliases ?? [])],
-          currentName: discovered.currentName,
-          path,
-          repoId: discovered.repoId,
-        };
-      },
-    },
-  });
-  const explicit =
-    request.repo === undefined
-      ? null
-      : await resolver.resolve({ repo: request.repo });
-  const remote =
-    remoteRepository === undefined
-      ? null
-      : await resolver.resolve({ repo: remoteRepository });
-  if (
-    explicit !== null &&
-    remote !== null &&
-    explicit.repoId !== remote.repoId
-  ) {
-    throw new GuidedSetupError(
-      "SETUP_REPOSITORY_MISMATCH",
-      `requested repository ${explicit.currentName} does not match workspace remote ${remote.currentName}`,
-      {
-        requested_repo_id: explicit.repoId,
-        workspace_repo_id: remote.repoId,
-      },
-    );
-  }
-  const resolved = explicit ?? remote;
-  if (resolved === null) {
-    throw new GuidedSetupError(
-      "SETUP_REPOSITORY_MISMATCH",
-      "setup requires an owner/name repository or a workspace with a GitHub origin",
-    );
-  }
-  const registered = await registry.register({
-    aliases: resolved.aliases,
-    currentName: resolved.currentName,
-    repoId: resolved.repoId,
-  });
-  return {
-    ...registered,
-    source: explicit === null ? "tool-workspace" : resolved.source,
-    ...(workspacePath === undefined ? {} : { workspacePath }),
-  };
 }
