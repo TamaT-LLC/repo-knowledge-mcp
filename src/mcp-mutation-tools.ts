@@ -6,6 +6,7 @@ import { z } from "zod";
 import { AlwaysReturnResultSchema } from "./global-always-return.js";
 import { KnowledgeIdSchema } from "./domain-schemas.js";
 
+import type { ConversationIngestService } from "./conversation-ingest-service.js";
 import { mapMutationError } from "./mcp-mutation-error-mapping.js";
 import { RepositoryResolutionError } from "./repository-resolver.js";
 import {
@@ -16,6 +17,9 @@ import {
   AddKnowledgeInputSchema,
   AddKnowledgeOutputSchema,
   AddKnowledgeResultSchema,
+  INGEST_CONVERSATIONS_ANNOTATIONS,
+  IngestConversationsInputSchema,
+  IngestConversationsOutputSchema,
   IngestPrInputSchema,
   IngestPrOutputSchema,
   IngestPrResultSchema,
@@ -48,6 +52,7 @@ import {
   summarizeUpdate,
   type MutationToolPresentation,
 } from "./mcp-mutation-summaries.js";
+import { compileWhenHot } from "./zod-compile-when-hot.js";
 
 export type { MutationToolErrorPayload } from "./mcp-mutation-error-mapping.js";
 export { mapMutationError } from "./mcp-mutation-error-mapping.js";
@@ -90,10 +95,22 @@ export {
 
 export interface RegisterMutationToolsOptions {
   readonly allowAlwaysReturnChanges?: boolean;
+  /** Registers `ingest_conversations` (`serve --allow-conversation-ingest`). */
+  readonly conversationIngest?: Pick<
+    ConversationIngestService,
+    "ingestFromMcp"
+  >;
   readonly mutationServiceResolver: KnowledgeMutationServiceResolver;
   readonly startupRepo?: string;
   readonly startupWorkspace?: string;
 }
+
+const SetGlobalAlwaysReturnInputSchema = compileWhenHot(
+  z.strictObject({
+    knowledge_id: KnowledgeIdSchema,
+    enabled: z.boolean(),
+  }),
+);
 
 /** Registers model-plane tools; all authorization remains in application services. */
 export function registerMutationTools(
@@ -106,10 +123,7 @@ export function registerMutationTools(
       {
         description:
           "Set or clear always-return on an existing active personal rule.",
-        inputSchema: z.strictObject({
-          knowledge_id: KnowledgeIdSchema,
-          enabled: z.boolean(),
-        }),
+        inputSchema: SetGlobalAlwaysReturnInputSchema,
         outputSchema: AlwaysReturnResultSchema,
         annotations: {
           readOnlyHint: false,
@@ -164,6 +178,9 @@ export function registerMutationTools(
         }
       },
     );
+  }
+  if (options.conversationIngest !== undefined) {
+    registerIngestConversations(server, options.conversationIngest);
   }
   server.registerTool(
     "ingest_pr",
@@ -386,5 +403,71 @@ async function executeMutation<T extends z.ZodType>(
       isError: true,
       structuredContent: { error: mapped, ok: false, summary },
     };
+  }
+}
+
+/**
+ * Starts a local ingest of the configured conversation sources and returns
+ * counts only (M4-FR-023). Errors are reported by code, never with a path,
+ * so this does not go through `executeMutation`, which echoes messages.
+ */
+function registerIngestConversations(
+  server: McpServer,
+  service: Pick<ConversationIngestService, "ingestFromMcp">,
+): void {
+  server.registerTool(
+    "ingest_conversations",
+    {
+      annotations: INGEST_CONVERSATIONS_ANNOTATIONS,
+      description:
+        "Ingest the locally configured Claude Code and Codex conversation logs and return counts only. Takes no source, path, or period; runs at most once per 15 minutes, dry_run included; never distills.",
+      inputSchema: IngestConversationsInputSchema,
+      outputSchema: IngestConversationsOutputSchema,
+      title: "Ingest conversation logs",
+    },
+    async (input) => {
+      try {
+        const output = IngestConversationsOutputSchema.parse(
+          await service.ingestFromMcp({ dryRun: input.dry_run === true }),
+        );
+        return {
+          content: [
+            { type: "text", text: summarizeIngestConversations(output) },
+          ],
+          structuredContent: output,
+        };
+      } catch (error) {
+        const code =
+          typeof error === "object" &&
+          error !== null &&
+          typeof (error as { code?: unknown }).code === "string"
+            ? (error as { code: string }).code
+            : "CONVERSATION_INGEST_FAILED";
+        return {
+          content: [
+            {
+              type: "text",
+              text: `### ${code}\n\nConversation ingest failed. Run repo-knowledge conversations status or doctor in a terminal for details.`,
+            },
+          ],
+          isError: true,
+        };
+      }
+    },
+  );
+}
+
+function summarizeIngestConversations(
+  output: z.infer<typeof IngestConversationsOutputSchema>,
+): string {
+  switch (output.state) {
+    case "completed":
+      return `Ingested conversations: ${String(output.counts?.stored ?? 0)} stored from ${String(output.counts?.files_read ?? 0)} files${output.dry_run ? " (dry run; nothing written)" : ""}.`;
+    case "rate_limited":
+      return `Rate limited; retry after ${output.retry_after ?? "15 minutes"}.`;
+    case "disabled":
+      return "Conversation ingest is not enabled in conversation-distillation.json.";
+    case "reset_pending":
+      return "A conversation key reset is unfinished; run repo-knowledge conversations reset-key in a terminal.";
   }
 }

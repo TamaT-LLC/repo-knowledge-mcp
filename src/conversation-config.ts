@@ -1,12 +1,17 @@
-import { join } from "node:path";
+import { link, rename, unlink } from "node:fs/promises";
+import { join, resolve, sep } from "node:path";
 
 import { z } from "zod";
 
 import { RepositoryNameSchema } from "./domain-schemas.js";
-import { formatConfigIssues } from "./config.js";
+import { formatConfigIssues, resolveStorageRoot } from "./config.js";
 import { ProjectPathSchema } from "./conversation-paths.js";
 import { MAX_UTTERANCE_TEXT_CHARACTERS } from "./conversation-records.js";
-import { openRegularFileNoFollow } from "./durable-fs.js";
+import {
+  fsyncDirectory,
+  openRegularFileNoFollow,
+  writeDurable,
+} from "./durable-fs.js";
 
 /** Separate from `config.json`, which old versions validate strictly. */
 export const CONVERSATION_CONFIG_FILE_NAME = "conversation-distillation.json";
@@ -246,4 +251,122 @@ export async function loadConversationDistillationConfig(
     present: true,
     private: isPrivate,
   };
+}
+
+export interface ConversationSourceSelection {
+  readonly claudeCode: boolean;
+  readonly codex: boolean;
+}
+
+/**
+ * Turns conversation ingest on for the chosen sources (setup's optional
+ * stage). Other settings in an existing file are kept as written; the
+ * result is validated before it replaces the file, at `0600`. With
+ * `createOnly`, a file that exists (or appears meanwhile) is left as it
+ * is; returns whether the selection was written.
+ */
+export async function enableConversationSources(
+  storageRoot: string,
+  selection: ConversationSourceSelection,
+  options: { readonly createOnly?: boolean } = {},
+): Promise<boolean> {
+  // Refuses a blank or broad root before anything is written under it.
+  const root = resolveStorageRoot(storageRoot);
+  const path = insideRoot(root, CONVERSATION_CONFIG_FILE_NAME);
+  const existing = await readRawConfig(path);
+  if (existing !== null && options.createOnly === true) return false;
+  const raw = existing ?? { schemaVersion: 1 };
+  // What is there must already be valid: never rewrite a broken file.
+  parseConversationDistillationConfig(raw, path);
+  const sources = { ...asObject(raw.sources) };
+  for (const [key, enabled] of Object.entries(selection)) {
+    sources[key] = { ...asObject(sources[key]), enabled };
+  }
+  const next = {
+    ...raw,
+    enabled: selection.claudeCode || selection.codex,
+    sources,
+  };
+  parseConversationDistillationConfig(next, path);
+  const temporary = insideRoot(
+    root,
+    `${CONVERSATION_CONFIG_FILE_NAME}.${String(process.pid)}.${String(Date.now())}.tmp`,
+  );
+  try {
+    await writeDurable(
+      temporary,
+      Buffer.from(`${JSON.stringify(next, null, 2)}\n`),
+      "wx",
+    );
+    if (options.createOnly === true) {
+      // link() never replaces: a file created meanwhile wins.
+      try {
+        await link(temporary, path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+        throw error;
+      } finally {
+        await unlink(temporary).catch(() => undefined);
+      }
+    } else {
+      await rename(temporary, path);
+    }
+  } catch (error) {
+    await unlink(temporary).catch(() => undefined);
+    throw error;
+  }
+  await fsyncDirectory(root);
+  return true;
+}
+
+/** `name` resolved under `root`; refused if it would land anywhere else. */
+function insideRoot(root: string, name: string): string {
+  const path = resolve(root, name);
+  if (!path.startsWith(root.endsWith(sep) ? root : root + sep)) {
+    throw new ConversationConfigError(
+      "CONVERSATION_CONFIG_PATH_UNSAFE",
+      path,
+      "must stay inside the storage root",
+    );
+  }
+  return path;
+}
+
+/** The file's JSON object, read through one no-follow handle, or null. */
+async function readRawConfig(
+  path: string,
+): Promise<Record<string, unknown> | null> {
+  const opened = await openRegularFileNoFollow(
+    path,
+    () =>
+      new ConversationConfigError(
+        "CONVERSATION_CONFIG_PATH_UNSAFE",
+        path,
+        "must be a regular file, not a symlink",
+      ),
+  );
+  if (opened === null) return null;
+  let bytes: Buffer;
+  try {
+    bytes = await opened.handle.readFile();
+  } finally {
+    await opened.handle.close();
+  }
+  try {
+    return asObject(
+      JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
+    );
+  } catch {
+    throw new ConversationConfigError(
+      "CONVERSATION_CONFIG_INVALID",
+      path,
+      "file is not valid UTF-8 JSON",
+    );
+  }
+}
+
+function asObject(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
 }

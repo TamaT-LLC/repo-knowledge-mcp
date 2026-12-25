@@ -549,6 +549,65 @@ describe("user dictionary (redactTerms)", () => {
     expect(performance.now() - started).toBeLessThan(1_000);
   });
 
+  it("masks a known account name with `-` or `.` whole in encoded directories", () => {
+    const options = { accountNames: ["john.doe"] };
+
+    expect(
+      redactConversationText(
+        "x/-Users-john-doe-repos-app/y C--Users-John-Doe-x -home-john-doe2-x",
+        options,
+      ),
+    ).toEqual({
+      redactions: [{ count: 3, kind: "home_directory_path" }],
+      text: "x/-Users-[REDACTED]-repos-app/y C--Users-[REDACTED]-x -home-[REDACTED]-doe2-x",
+    });
+    // An unknown name keeps its later part, as before.
+    expect(redactConversationText("x/-Users-jane-roe-app", options).text).toBe(
+      "x/-Users-[REDACTED]-roe-app",
+    );
+  });
+
+  it("takes account names from home paths in the same text", () => {
+    expect(
+      redactConversationText(
+        "cd /Users/john.doe/app; ls ~/.claude/projects/-Users-john-doe-app and C:\\Users\\Jane Q. Roe\\x -Users-Jane-Q--Roe-x",
+      ).text,
+    ).toBe(
+      "cd ~/app; ls ~/.claude/projects/-Users-[REDACTED]-app and ~\\x -Users-[REDACTED]-x",
+    );
+  });
+
+  it("prefers the longest known account name", () => {
+    expect(
+      redactConversationText("-Users-john-doe-jr-app -Users-john-doe-app", {
+        accountNames: ["john.doe", "john-doe.jr"],
+      }).text,
+    ).toBe("-Users-[REDACTED]-app -Users-[REDACTED]-app");
+  });
+
+  it.each([
+    ["an empty name", ""],
+    ["a name without `-` or `.`", "alice"],
+    ["a name with no ASCII letter or digit", "山田.太郎"],
+    ["an overlong name", `a.${"b".repeat(200)}`],
+  ])("ignores %s as a known account name", (_name, accountName) => {
+    expect(
+      redactConversationText("-Users-alice-app", {
+        accountNames: [accountName],
+      }).text,
+    ).toBe("-Users-[REDACTED]-app");
+  });
+
+  it("masks many known account names in linear time", () => {
+    const names = Array.from({ length: 40 }, (_, index) => `/home/n-${index}`);
+    const text = `${names.join(" ")} ${"-Users-n-1-".repeat(20_000)}`;
+    const started = performance.now();
+
+    redactConversationText(text, { accountNames: ["a.b"] });
+
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it("keeps git remotes around a masked address", () => {
     expect(
       redactConversationText("clone git@github.com:acme/api.git now").text,

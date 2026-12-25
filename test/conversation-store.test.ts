@@ -182,6 +182,31 @@ describe("saving utterances", () => {
     expect(record!.masking_version).not.toMatch(/tanaka/iu);
   });
 
+  it("masks the local account name whole in encoded directories", async () => {
+    const local = new ConversationStore(root, {
+      accountNames: ["john.doe"],
+      clock: () => NOW,
+    });
+    await local.saveUtterances(
+      [
+        draft({
+          assistant_context: "see ~/.claude/projects/-Users-john-doe-app",
+          text: "open ~/.claude/projects/-Users-john-doe-app/memory",
+        }),
+      ],
+      config(),
+    );
+
+    const [record] = await utterances();
+    expect(record!.text).toBe(
+      "open ~/.claude/projects/-Users-[REDACTED]-app/memory",
+    );
+    expect(record!.context!.text).toBe(
+      "see ~/.claude/projects/-Users-[REDACTED]-app",
+    );
+    expect(await rawData()).not.toMatch(/john|doe/u);
+  });
+
   it("drops context for history lines and when disabled, and caps text", async () => {
     await store().saveUtterances(
       [
@@ -797,6 +822,74 @@ describe("purge", () => {
         config(),
       ),
     ).resolves.toMatchObject({ saved: 1, skipped: { purged: 1 } });
+  });
+
+  it("previews what a purge removes without writing", async () => {
+    expect(await store().previewPurge({ source: "codex" })).toEqual({
+      tombstones: 0,
+      utterances: 0,
+    });
+    await expect(listDirectory()).rejects.toMatchObject({ code: "ENOENT" });
+    await store().saveUtterances(
+      [
+        draft({ source: "codex", timestamp: "2026-01-01T00:00:00.000Z" }),
+        draft({ source: "codex" }),
+        draft({ source: "codex", session_id: "other" }),
+        draft({ source: "claude-code" }),
+      ],
+      config(),
+    );
+    await store().applyRetention(config({ retentionDays: 30 }));
+    const before = await rawData();
+    const files = await listDirectory();
+
+    expect(await store().previewPurge({ source: "codex" })).toEqual({
+      tombstones: 1,
+      utterances: 2,
+    });
+    expect(await store().previewPurge(null)).toEqual({
+      tombstones: 0,
+      utterances: 0,
+    });
+    expect(await rawData()).toBe(before);
+    expect(await listDirectory()).toEqual(files);
+    expect(await store().readPurgeFilters()).toEqual([]);
+
+    await expect(store().purge({ source: "codex" })).resolves.toMatchObject({
+      removed_tombstones: 1,
+      removed_utterances: 2,
+    });
+  });
+
+  it("previews an interrupted purge and a path purge it would refuse", async () => {
+    await store().saveUtterances(
+      [draft({ session_id: "doomed" }), draft({ session_id: "kept" })],
+      config(),
+    );
+    await expect(
+      crashingStore("purge:progress-recorded").purge({ session_id: "doomed" }),
+    ).rejects.toBeInstanceOf(Crash);
+    expect(await store().previewPurge(null)).toEqual({
+      tombstones: 0,
+      utterances: 1,
+    });
+    await store().purge(null);
+    await store().saveUtterances([draft({ session_id: "doomed2" })], config());
+    await expect(
+      crashingStore("purge:ids-recorded").purge({ session_id: "doomed2" }),
+    ).rejects.toBeInstanceOf(Crash);
+    expect(await store().previewPurge(null)).toEqual({
+      tombstones: 0,
+      utterances: 1,
+    });
+    expect(
+      await store().previewPurge({ project_path_prefix: "/Users/alice" }),
+    ).toEqual({ tombstones: 0, utterances: 2 });
+
+    await rm(join(root, "conversations", "local.key"));
+    await expect(
+      store().previewPurge({ project_path_prefix: "/Users/alice" }),
+    ).rejects.toMatchObject({ code: "CONVERSATION_KEY_MISSING" });
   });
 
   it("matches a deep filter and excludeProjects through the same HMACs", async () => {
@@ -1666,9 +1759,12 @@ describe("reset-key", () => {
       "checkpoints.json",
       "route-cache.json",
     ]) {
-      await writeFile(join(root, "conversations", file), "{}\n", {
-        mode: 0o600,
-      });
+      // checkpoints.json and route-cache.json in their PR3 format.
+      await writeFile(
+        join(root, "conversations", file),
+        file.endsWith(".json") ? '{"schema_version":1}\n' : "{}\n",
+        { mode: 0o600 },
+      );
     }
     return (await store().readKey())!.keyId;
   }
@@ -2112,6 +2208,12 @@ describe("status", () => {
         total: 0,
       },
       warnings: [],
+      ingest: expect.objectContaining({ last_run_at: null }),
+      projects: {
+        guidance: [],
+        unregistered: [],
+        unresolved: { path_prefixes: [], utterances: 0 },
+      },
     });
     expect(await readdir(root)).toEqual([]);
   });
@@ -2146,5 +2248,32 @@ describe("status", () => {
     for (const hidden of ["private words", "secret-session", "Users", "repo"]) {
       expect(serialized).not.toContain(hidden);
     }
+  });
+
+  it("reads the default retention instant once the lock is held", async () => {
+    let now = new Date("2026-12-01T00:00:00.000Z");
+    const waiting = new ConversationStore(root, { clock: () => now });
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered = () => {};
+    const locked = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const holder = store().withIngestLock(async () => {
+      entered();
+      await held;
+    });
+    await locked;
+    // Within 30 days when the save is asked for, past them once it runs.
+    const saving = waiting.saveUtterances(
+      [draft({ timestamp: "2026-11-01T12:00:00.000Z" })],
+      config({ retentionDays: 30 }),
+    );
+    now = new Date("2026-12-02T00:00:00.000Z");
+    release();
+    await holder;
+    expect((await saving).outcomes).toEqual([{ skipped: "expired" }]);
   });
 });

@@ -48,6 +48,13 @@ export interface ConversationRedactionResult {
 }
 
 export interface ConversationRedactionOptions {
+  /**
+   * Account names known to be local (the OS user). In a Claude Code
+   * directory name, an account name holding `-` or `.` is masked whole,
+   * not only up to its first `-`. Names in `/Users/<name>` and
+   * `/home/<name>` paths of the same text are used the same way.
+   */
+  readonly accountNames?: readonly string[];
   /** User dictionary (`redactTerms`); matched after NFKC and case folding. */
   readonly redactTerms?: readonly string[];
 }
@@ -97,6 +104,29 @@ function replace(rule: RedactionRule, groups: NamedGroups): string {
  * in JSON or a string literal) are matched too.
  */
 const HOME_DIRECTORY_PATH_SOURCE = String.raw`(?:(?<![\w.-])|(?<=(?:^|\s)-[A-Za-z]))(?:(?:/mnt/[a-z]|/usr|/var|/export|/private/var|/private|/System/Volumes/Data|/Volumes/[^/\s"'\x60]+)?/(?:users|home)/[^/\\\s"'\x60<>()[\]{}|;:,]+?)+(?=$|[/\\\s"'\x60<>()[\]{}|;:,]|[.!?](?:$|\s))|(?:[a-z]:)?\\+users\\+(?:[^\\\s"'\x60<>|*?]+(?: [^\\\s"'\x60<>|*?]+)*(?=\\)|[^\\\s"'\x60<>|*?]+)`;
+
+/**
+ * Start of an account name in a Claude Code directory name: `-Users-`,
+ * `-home-`, and the same places as the path rule in encoded form, kept as
+ * the `prefix` group. Never right after a token character or a placeholder.
+ */
+const ENCODED_HOME_PREFIX_SOURCE = String.raw`(?<![A-Za-z0-9_.\]-])(?<prefix>(?:[a-z]-|-mnt-[a-z]|-usr|-var|-export|-private-var|-private|-system-volumes-data|-volumes-[^-/\\\s"'\x60<>()[\]{}|;:,]+)?-(?:users|home)-)`;
+
+/** One character of an encoded directory name other than its `-`. */
+const ENCODED_SEGMENT_SOURCE = String.raw`[^-/\\\s"'\x60<>()[\]{}|;:,]`;
+
+/** Ends a known account name: the next character is not part of a name. */
+const KNOWN_ACCOUNT_END_SOURCE = "(?![A-Za-z0-9])";
+
+/**
+ * Bounds for known account names, so the rule built from them stays small
+ * and masking stays linear in the text length.
+ */
+const MAX_KNOWN_ACCOUNT_NAMES = 16;
+const MAX_ACCOUNT_NAME_LENGTH = 128;
+
+/** Account names in the home-directory paths the path rule masks. */
+const HOME_ACCOUNT_NAME_PATTERN = /(?:users|home)[/\\]+([^/\\]+)/giu;
 
 // A web route such as `/users/42` at the start of a path is masked too: it
 // cannot be told from a home directory, and masking is the safe side.
@@ -193,8 +223,10 @@ const RULES: readonly RedactionRule[] = [
     // the path rule are covered in encoded form (`-Volumes-Ext-Users-a`,
     // `-mnt-c-Users-a`, `-var-home-a`, `C--Users-a`), in any letter case.
     kind: "home_directory_path",
-    pattern:
-      /(?<![A-Za-z0-9_.\]-])(?<prefix>(?:[a-z]-|-mnt-[a-z]|-usr|-var|-export|-private-var|-private|-system-volumes-data|-volumes-[^-/\\\s"'\x60<>()[\]{}|;:,]+)?-(?:users|home)-)[^-/\\\s"'\x60<>()[\]{}|;:,]+/giu,
+    pattern: new RegExp(
+      `${ENCODED_HOME_PREFIX_SOURCE}${ENCODED_SEGMENT_SOURCE}+`,
+      "giu",
+    ),
     replacement: "keep_prefix",
     wholeText: true,
   },
@@ -333,16 +365,76 @@ const RULES: readonly RedactionRule[] = [
  * or to a shared detector it is built from changes the version by itself.
  */
 export const CONVERSATION_MASKING_RULES_VERSION = `conversation-mask-v1.${computeByteSha256(
-  canonicalizeJson(
-    RULES.map((rule) => [
+  canonicalizeJson([
+    ...RULES.map((rule) => [
       rule.kind,
       rule.pattern.source,
       rule.pattern.flags,
       rule.replacement ?? "placeholder",
       rule.wholeText ?? false,
     ]),
-  ),
+    // The rule built per text from known account names (its template).
+    [
+      "known_account_name",
+      ENCODED_HOME_PREFIX_SOURCE,
+      KNOWN_ACCOUNT_END_SOURCE,
+      MAX_KNOWN_ACCOUNT_NAMES,
+      MAX_ACCOUNT_NAME_LENGTH,
+    ],
+  ]),
 ).slice(0, 12)}`;
+
+/**
+ * Claude Code turns every character of a path other than ASCII letters and
+ * digits into `-`, so `john.doe` is `john-doe` in a directory name. Only a
+ * name whose encoded form holds `-` needs the known-name rule: any other is
+ * masked whole by the generic rule. A name with no letter or digit left
+ * (non-ASCII) cannot be told apart and is skipped.
+ */
+function encodedAccountName(name: string): string | null {
+  if (name.length === 0 || name.length > MAX_ACCOUNT_NAME_LENGTH) return null;
+  const encoded = name.replace(/[^A-Za-z0-9]/gu, "-");
+  return encoded.includes("-") && /[A-Za-z0-9]/u.test(encoded) ? encoded : null;
+}
+
+/**
+ * The known-name rule for one text: the given account names first, then
+ * the names in its `/Users/<name>` and `/home/<name>` paths, longest first
+ * so `john-doe-jr` is not cut at `john-doe`. `null` when none applies.
+ */
+function knownAccountRule(
+  text: string,
+  accountNames: readonly string[],
+): RedactionRule | null {
+  const found = [...accountNames];
+  for (const path of text.matchAll(
+    new RegExp(HOME_DIRECTORY_PATH_SOURCE, "giu"),
+  )) {
+    for (const name of path[0].matchAll(HOME_ACCOUNT_NAME_PATTERN)) {
+      found.push(name[1]!);
+    }
+  }
+  const encoded = new Set<string>();
+  for (const name of found) {
+    if (encoded.size === MAX_KNOWN_ACCOUNT_NAMES) break;
+    const value = encodedAccountName(name);
+    if (value !== null) encoded.add(value.toLowerCase());
+  }
+  if (encoded.size === 0) return null;
+  const names = [...encoded].sort(
+    (left, right) =>
+      right.length - left.length || compareCodeUnits(left, right),
+  );
+  return {
+    kind: "home_directory_path",
+    pattern: new RegExp(
+      `${ENCODED_HOME_PREFIX_SOURCE}(?:${names.join("|")})${KNOWN_ACCOUNT_END_SOURCE}`,
+      "giu",
+    ),
+    replacement: "keep_prefix",
+    wholeText: true,
+  };
+}
 
 /**
  * Masks secrets, home-directory account names, and user dictionary terms in
@@ -375,6 +467,11 @@ export function redactConversationText(
       ? applyTo(value, rule)
       : mapOutsidePlaceholders(value, (segment) => applyTo(segment, rule));
   const terms = normalizeRedactTerms(options.redactTerms ?? []);
+  // Names are read from the original text: the path rule turns its home
+  // paths into `~` on the first pass. The known-name rule runs right after
+  // the path rule, before the generic rule can cut a name at its first `-`.
+  const known = knownAccountRule(text, options.accountNames ?? []);
+  const rules = known === null ? RULES : [RULES[0]!, known, ...RULES.slice(1)];
   // Rules, then dictionary terms, until nothing changes. A mask can expose a
   // match a word boundary or lookbehind hid (`/Users/bob/home/alice`, a term
   // right before `sk-…`). Each pass only adds placeholders, which are never
@@ -383,7 +480,7 @@ export function redactConversationText(
   let current = text;
   for (let previous: string | undefined; previous !== current; ) {
     previous = current;
-    current = RULES.reduce(apply, current);
+    current = rules.reduce(apply, current);
     if (terms.length > 0) {
       current = mapOutsidePlaceholders(current, (segment) => {
         // A segment that held no term is not folded again on the next pass.

@@ -29,6 +29,8 @@ export const SYNC_ALREADY_RUNNING_EXIT_CODE = 75;
 export type SyncScheduleFormat = "cron" | "launchd";
 
 export interface SyncScheduleSpec {
+  /** Also ingest conversations after each sync (`sync --ingest-conversations`). */
+  readonly ingestConversations?: boolean;
   readonly intervalMinutes: number;
   readonly maxPullRequests?: number;
   readonly repo: string;
@@ -205,6 +207,7 @@ export function syncScheduleArguments(spec: SyncScheduleSpec): string[] {
     ...(spec.maxPullRequests === undefined
       ? []
       : ["--max-prs", String(spec.maxPullRequests)]),
+    ...(spec.ingestConversations === true ? ["--ingest-conversations"] : []),
   ];
 }
 

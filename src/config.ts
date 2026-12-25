@@ -23,6 +23,7 @@ import {
 } from "./domain-schemas.js";
 import { createDomainId } from "./ids.js";
 import { withPosixFileLock } from "./posix-file-lock.js";
+import { fsyncDirectory } from "./durable-fs.js";
 
 export const DEFAULT_CONFIG_FILE_NAME = "config.json";
 
@@ -320,7 +321,7 @@ export async function updateRepoKnowledgeConfig(
         }
         await rename(temporaryPath, absolutePath);
         await chmod(absolutePath, 0o600);
-        await syncDirectory(dirname(absolutePath));
+        await fsyncDirectory(dirname(absolutePath));
       } catch (error) {
         if (error instanceof RepoKnowledgeConfigError) throw error;
         throw new RepoKnowledgeConfigError(
@@ -452,7 +453,7 @@ async function createPrivateFileIfMissing(
       if (!hasErrorCode(error, "EEXIST")) throw error;
     }
     await unlink(temporaryPath);
-    await syncDirectory(directory);
+    await fsyncDirectory(directory);
   } catch (error) {
     throw new RepoKnowledgeConfigError(
       "CONFIG_IO_ERROR",
@@ -475,15 +476,6 @@ async function writePrivateFile(
   const handle = await open(path, "wx", 0o600);
   try {
     await handle.writeFile(content);
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-}
-
-async function syncDirectory(path: string): Promise<void> {
-  const handle = await open(path, "r");
-  try {
     await handle.sync();
   } finally {
     await handle.close();

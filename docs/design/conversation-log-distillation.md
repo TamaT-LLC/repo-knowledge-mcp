@@ -151,7 +151,7 @@ GitLab や Bitbucket などのレビューを取り込まない方針は変え�
 #### M4-FR-002 ソースアダプタ
 
 Claude Code と Codex のそれぞれについて、history と会話ファイルの両方を読むアダプタを提供する。
-`*/subagents/*.jsonl` はパスの段階で除外し、ファイルを開かない。
+`*/subagents/*.jsonl` はパスの段階で除外し、ファイルを開かない。シンボリックリンクやリンクしたディレクトリの解決先が `subagents` の直下にあるファイルも同じく除外する。
 未知のレコード形式や壊れた行は、その行だけを読み飛ばして件数を記録する。
 ファイルごとの未知形式の行の割合が 5% を超えた場合は、`conversations status` と `doctor` で警告する。
 ログ形式が変わった可能性を利用者に知らせるためである。
@@ -162,6 +162,7 @@ Claude Code と Codex のそれぞれについて、history と会話ファイ�
 offset は改行で終わる完全な行の末尾までとし、書きかけの最終行は次回に読む。
 再実行時はサイズと mtime が変わったファイルだけを、前回の offset から読む。
 ファイルの縮小や先頭ブロックの変化を検知した場合は、そのファイルを最初から読み直す。
+読み取りの前後で先頭ブロックが一致しない場合（読み取り中に同じファイルが書き換えられた場合）も、次回はそのファイルを最初から読み直す。
 発言 ID は決定的に導出し、同じ発言を二重に保存しない。
 
 #### M4-FR-004 ノイズ除去と人の発言の判定
@@ -833,7 +834,7 @@ history には直前のアシスタント発言がないため、history 由来�
 
 ファイルの列挙は設定したホームディレクトリ配下に限定し、ホームの外を指すシンボリックリンクはたどらない。
 
-取り込みの各段階の前に、除外プロジェクト（M4-FR-019）、削除条件（M4-FR-017）、保存期間（M4-FR-021）を照合し、該当する発言は保存しない。
+取り込みの各段階の前に、除外プロジェクト（M4-FR-019）、削除条件（M4-FR-017）、保存期間（M4-FR-021）を照合し、該当する発言は保存しない。除外プロジェクトが設定されている場合、cwd のない Codex の history 行は除外対象か確認できないため、保存せずにスキップする。
 削除条件の照合を省略する経路は設けない。
 
 <a id="cd-normalize"></a>
@@ -917,7 +918,7 @@ history にだけある情報（プロジェクトのパス）は会話ファイ
 | JWT | 会話だけ | 該当部分を `[REDACTED]` |
 | 英字と数字を両方含む 32 文字以上の連続 | 会話だけ | 該当部分を `[REDACTED]`。パスの一部は除く |
 | ホームディレクトリの絶対パス | 会話だけ | `/Users/<name>/`、`/home/<name>/`（`/usr/home`、`/var/home`、`/mnt/<drive>`、`/Volumes/<disk>` などの下と Windows の `C:\Users\<name>` を含む）を `~/` |
-| Claude Code の符号化ディレクトリ名 | 会話だけ | `-Users-<name>-…`、`-home-<name>-…`（`/` と `.` を `-` にしたプロジェクトのディレクトリ名）の `<name>` を `[REDACTED]`。`-Volumes-<disk>-`、`-mnt-<drive>-`、`-var-`、`-usr-`、`C-` などの接頭辞が付く形も含み、大文字小文字は区別しない |
+| Claude Code の符号化ディレクトリ名 | 会話だけ | `-Users-<name>-…`、`-home-<name>-…`（`/` と `.` を `-` にしたプロジェクトのディレクトリ名）の `<name>` を `[REDACTED]`。`-Volumes-<disk>-`、`-mnt-<drive>-`、`-var-`、`-usr-`、`C-` などの接頭辞が付く形も含み、大文字小文字は区別しない。`<name>` は次の `-` までだが、取り込みを実行している OS のユーザー名と、同じテキストの `/Users/<name>`、`/home/<name>`、`C:\Users\<name>` の `<name>` は、英数字以外を `-` にした形を名前全体として置換する（`john.doe` の `-Users-john-doe-…`） |
 | 秘密鍵ブロックの本文 | 会話だけ | 共有の検出は BEGIN 行だけを見るため、END 行まで（END がなければ末尾まで）をまとめて `[REDACTED]`。PGP の秘密鍵ブロックも同じ |
 | よく知られたキー名への短い秘密代入 | 会話だけ | キー名に `password`、`passwd`、`passphrase`、`pwd`、`secret`、`token`、`private_key`、`api_key` を含む代入（語の後に続ける場合は `_` か `-` で区切ったもの。`SECRET_KEY`、`DB_PASSWORD` など。`pass=` も）は、16 文字未満や空白入りの引用値でもキー名と引用符を残して値を `[REDACTED]`。区切りの直後が `=` か `>` の比較や矢印（`==`、`:=`、`=>`）と、区切りと違う行にある値は対象外 |
 | コマンド引数の認証情報 | 会話だけ | `-u user:pass` / `--user user:pass` の `pass` と、MySQL の `-p<pass>` を `[REDACTED]` |
@@ -951,7 +952,7 @@ M4-FR-005 のシグナルを検出し、シグナルのある発言だけを保�
 cwd ごとに次の順で解決し、結果を `route-cache.json` に保存する。
 既存の resolver（[repository resolver](../../src/repository-resolver.ts)）の順序（Git remote の次に `workspaceMappings`）に合わせる。
 
-1. worktree の正規化。`.claude/worktrees/<name>` と `.codex/worktrees/<id>/<name>` はパスの規則で元のリポジトリのパスへ寄せる。git worktree は `git rev-parse --git-common-dir` で元のリポジトリへ寄せる
+1. worktree の正規化。`.claude/worktrees/<name>` は親ディレクトリから元のリポジトリを特定する。存在する git worktree は `git rev-parse --git-common-dir` で元のリポジトリへ寄せる。削除された Codex の `.codex/worktrees/<id>/<name>` は、パスだけでは元のリポジトリを特定できないため、後続の `workspaceMappings` と経路キャッシュで解決する
 2. `git remote get-url origin` から `owner/name` を得て、repository registry の `currentName` と `aliases` に照合する
 3. 2 で決まらない場合は、`workspaceMappings` の最長前方一致
 4. いずれでも決まらない場合は、`route-cache.json` にある過去の解決結果
@@ -976,6 +977,9 @@ cwd ごとに次の順で解決し、結果を `route-cache.json` に保存す�
 送信の可否が分からない発言は送らない側に倒す。
 `conversations status` は `unresolved` の件数と、代表的なパスの接頭辞（マスク後）を表示し、`workspaceMappings` に対応を登録すれば解決できることを案内する。
 登録後の取り込みで解決できた発言は、通常の kind に変わる。
+このとき初めて分かったリポジトリ名が `excludeProjects` か保存済みの削除条件の `name_with_owner` に一致する発言は、その場で消す。削除条件は `conversations purge` と同じ再開できる手順で掃き直し、`superseded` で結ばれた発言も消す。
+ただし、保存済みの発言は cwd を大文字小文字を畳み込んだ `path_prefix_hmacs` でしか持たないため、大文字小文字だけが異なる保留中の cwd どうしが別の結果に解決された場合は、どちらの発言も付け替えず保留のままにする（片方の付け替えや除外が、もう片方の発言にも及ぶため）。
+既知の制約: この判定は同じ実行の中でしか働かない。`route-cache.json` を失った後は、片方の cwd にだけ新しい発言があると、その解決結果で両方の保留中の発言を付け替え、除外に一致すれば消す。直すには、大文字小文字を保った HMAC を任意のフィールドとしてレコードに加え、それを持たないレコードは保留のままにする（後続で判断する）。
 
 ### 6. クラスタ化
 
@@ -1414,7 +1418,7 @@ lease、receipt、replay の仕組みは内部で共有する。
 - 入力は `dry_run` だけとし、ソース、パス、期間を引数で受け付けない。対象は会話用の設定で有効にしたソースだけとする
 - 出力は件数だけとし、発言本文、文脈、パス、プロジェクト名、未登録リポジトリ名を返さない
 - MCP からの実行は前回の MCP からの実行から 15 分以上空ける。`dry_run` の実行も間隔の対象に含める。間隔の確認と `mcp-ingest-state.json` の最終実行時刻の更新は、会話データ領域の `.lock` を取った状態で一度に行い、複数の MCP セッションが同時に呼んでも下限をすり抜けないようにする。間隔が短い場合は `rate_limited` と `retry_after` を返す。CLI の実行には下限を設けない
-- 1 回の実行は 60 秒で打ち切り、続きは checkpoint から次回に読む
+- 1 回の実行は、保留中の cwd の再解決とログの読み取りを 60 秒で打ち切り、続きは次回に回す（再解決の残りは保留のまま、ログは checkpoint から読む）。打ち切りまでに読んだ発言のプロジェクト解決と保存は、その後に行う
 - 取り込みだけを行い、job の作成と蒸留は起動しない。`reset-pending` の間は `reset_pending` を返す
 
 フラグを `--allow-conversation-distillation` と分けるのは、二つの tool が渡す権限の種類が異なるためである。
@@ -1606,7 +1610,7 @@ interface ConversationFinalizeJob extends ConversationJobBase {
 
 | command | 内容 | PR |
 | --- | --- | --- |
-| `repo-knowledge ingest-conversations [--source claude-code\|codex\|all] [--since <iso>] [--dry-run] [--json]` | 収集からプロジェクト解決まで。`--dry-run` は保存せずに統計だけを出す | PR3 |
+| `repo-knowledge ingest-conversations [--source claude-code\|codex\|all] [--since <iso>] [--dry-run] [--json]` | 収集からプロジェクト解決まで。`--dry-run` は保存せずに統計だけを出す（件数は、同じ実行での解決し直しによる付け替えと除外を重複の判定に反映しない目安） | PR3 |
 | `repo-knowledge distill-conversations [--store repository\|global\|all] [--repo <owner/name>] [--plan] [--limit <n>] [--group-pending]` | クラスタ化と job 作成。`--plan` は job を作らずに予定だけを出す。Provider の同意がある場合は蒸留まで実行する。`--group-pending` は未ラベルのクラスタが 1 件以上あれば統合の job を作る | PR4a、PR5 |
 | `repo-knowledge conversations status [--json]` | M4-FR-018 の統計。未登録リポジトリと保留中の発言件数、送信字数の累計、常時返却の一覧と操作した側を含む | PR1、PR2、PR3、PR4a |
 | `repo-knowledge conversations purge (--session <id> \| --before <iso> \| --source <name> \| --project <owner/name\|path> \| --resume) [--yes]` | 発言の削除（M4-FR-017）。`--resume` は条件を加えずに中断した purge を最後まで行う | PR2、PR4a、PR4b |
@@ -1873,6 +1877,8 @@ fixture は次の観点を含める。
 | ログファイルの改ざんと異常入力 | シンボリックリンク、巨大な行、壊れた JSON | ホーム外へのリンクをたどらない、1 MB 超の行を読み飛ばす、行単位で失敗を隔離する、未知形式の割合を警告する |
 | export の悪用 | rule 本文が管理マーカーや HTML コメントを含み、貼り付け先の構造を崩す | 対象は利用者が承認した active ルールだけ、stdout だけに出力、マーカー文字列を無害化 |
 | 端末への出力 | 発言の抜粋に端末制御シーケンスが含まれる | 既存の review と同じ無害化を適用する |
+
+既知の制約（受け入れ済み）: 開いたファイルとディレクトリがホームの中にあることを、Linux では `/proc/self/fd` を使い、開いたハンドルそのものについて確かめる。`/proc` がない環境（macOS や、`/proc` をマウントしていない Linux）では、パスをたどり直して dev と ino を比べるしかない。そのため、確認の途中でディレクトリを外へのリンクに差し替えて戻すと、ホーム外のファイルを読み込む時間差が残る。この攻撃には、ソースのホームの中のディレクトリを差し替える書き込み権限と、ミリ秒単位での差し替えが要る。多くの場合、その権限を持つのは利用者と同じ権限で動くプロセスで、ホーム外のファイルもこのツールを使わずに読める。ただし、ホームへの書き込みだけを許されたプロセス（サンドボックスなど）では、この前提が成り立たない。本ツールはローカルで動く OSS であり、この残存リスクはメンテナーが受け入れた。
 
 ## 実装フェーズ
 

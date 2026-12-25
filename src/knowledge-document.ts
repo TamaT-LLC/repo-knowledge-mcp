@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { parseDocument, stringify } from "yaml";
+import { isRecord } from "./is-record.js";
 
 export interface KnowledgeFrontmatter extends Record<string, unknown> {
   readonly id: string;
@@ -210,8 +211,4 @@ function parseYamlFrontmatter(markdown: string): ParsedFrontmatter {
 
 function stringifyYaml(data: object): string {
   return stringify(data, { lineWidth: 0 }).trimEnd();
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }

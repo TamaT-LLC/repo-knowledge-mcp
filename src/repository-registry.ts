@@ -3,7 +3,6 @@ import {
   chmod,
   lstat,
   mkdir,
-  open,
   readFile,
   rename,
   unlink,
@@ -18,6 +17,8 @@ import {
 import { RepositoryNameSchema } from "./domain-schemas.js";
 import { computeByteSha256 } from "./knowledge-document.js";
 import { withPosixFileLock } from "./posix-file-lock.js";
+import { fsyncDirectory, writeDurable } from "./durable-fs.js";
+import { isRecord } from "./is-record.js";
 
 export interface RepositoryRegistryEntry {
   readonly aliases: readonly string[];
@@ -108,7 +109,7 @@ export class RepositoryRegistry {
           mode: 0o700,
           recursive: true,
         });
-        await syncDirectory(join(this.registryRoot, "repos"));
+        await fsyncDirectory(join(this.registryRoot, "repos"));
 
         if (!registryEntriesEqual(previous, entry)) {
           const repositories = Object.fromEntries([
@@ -171,6 +172,20 @@ export class RepositoryRegistry {
     );
   }
 
+  /**
+   * Every registered repository, read without the lock or creating any
+   * directory: the registry is replaced by rename, so a read sees one whole
+   * version. For read-only callers (conversation ingest, its dry run).
+   */
+  async listRepositories(): Promise<ResolvedRepository[]> {
+    const { repositories } = (await this.readSnapshot()).document;
+    return Object.entries(repositories)
+      .sort(([a], [b]) => compareCodeUnits(a, b))
+      .map(([repoId, entry]) =>
+        toResolvedRepository(this.registryRoot, repoId, entry),
+      );
+  }
+
   private async ensureLayout(): Promise<void> {
     await mkdir(this.registryRoot, { mode: 0o700, recursive: true });
     await chmod(this.registryRoot, 0o700);
@@ -224,10 +239,10 @@ export class RepositoryRegistry {
     const targetPath = join(this.registryRoot, "repositories.json");
     const bytes = Buffer.from(`${canonicalizeJson(document)}\n`, "utf8");
     await removeRegularTemporaryFile(temporaryPath);
-    await writeDurable(temporaryPath, bytes);
+    await writeDurable(temporaryPath, bytes, "wx");
     await this.assertUnchanged(expectedBytes);
     await rename(temporaryPath, targetPath);
-    await syncDirectory(this.registryRoot);
+    await fsyncDirectory(this.registryRoot);
   }
 }
 
@@ -299,7 +314,7 @@ function parseRegistryDocument(bytes: Buffer): RepositoryRegistryDocument {
 
 function validateRepositoryIdentity(repoId: string, currentName: string): void {
   validateRepositoryId(repoId);
-  if (!RepositoryNameSchema.safeParse(currentName).success) {
+  if (!RepositoryNameSchema.validate(currentName)) {
     throw new RepositoryRegistryError(
       "INVALID_REPOSITORY_REGISTRY",
       "Repository current name must use owner/name form",
@@ -317,7 +332,7 @@ function validateRepositoryId(repoId: string): void {
 }
 
 function validateRepositoryAliases(aliases: readonly string[]): void {
-  if (aliases.some((alias) => !RepositoryNameSchema.safeParse(alias).success)) {
+  if (aliases.some((alias) => !RepositoryNameSchema.validate(alias))) {
     throw new RepositoryRegistryError(
       "INVALID_REPOSITORY_REGISTRY",
       "Repository aliases must use owner/name form",
@@ -348,7 +363,7 @@ function findRepositoryEntry(
 }
 
 function assertRepositoryName(name: string): void {
-  if (!RepositoryNameSchema.safeParse(name).success) {
+  if (!RepositoryNameSchema.validate(name)) {
     throw new RepositoryRegistryError(
       "INVALID_REPOSITORY_REGISTRY",
       "Repository name must use owner/name form",
@@ -409,26 +424,6 @@ function toResolvedRepository(
   };
 }
 
-async function writeDurable(path: string, bytes: Uint8Array): Promise<void> {
-  const handle = await open(path, "wx", 0o600);
-  try {
-    let offset = 0;
-    while (offset < bytes.byteLength) {
-      const { bytesWritten } = await handle.write(
-        bytes,
-        offset,
-        bytes.byteLength - offset,
-        null,
-      );
-      if (bytesWritten <= 0) throw new Error("write() made no progress");
-      offset += bytesWritten;
-    }
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-}
-
 async function removeRegularTemporaryFile(path: string): Promise<void> {
   try {
     const metadata = await lstat(path);
@@ -439,22 +434,9 @@ async function removeRegularTemporaryFile(path: string): Promise<void> {
       );
     }
     await unlink(path);
-    await syncDirectory(dirname(path));
+    await fsyncDirectory(dirname(path));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw error;
   }
-}
-
-async function syncDirectory(path: string): Promise<void> {
-  const handle = await open(path, "r");
-  try {
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }

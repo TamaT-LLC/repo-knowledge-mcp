@@ -1,3 +1,4 @@
+import type { ConversationSourceSelection } from "./conversation-config.js";
 import {
   canonicalizeJson,
   compareCodeUnits,
@@ -78,6 +79,11 @@ export interface GuidedSetupResult {
     readonly storage_path: string;
     readonly workspace_path: string | null;
   };
+  /** Present only when the conversation-source stage was offered. */
+  readonly conversation_sources?: {
+    readonly claude_code: boolean;
+    readonly codex: boolean;
+  };
   readonly resumed: boolean;
   readonly state_path: string;
   readonly storage_root: string;
@@ -118,7 +124,34 @@ export interface GuidedSetupDependencies {
     update: (current: RepoKnowledgeConfig) => unknown,
   ): Promise<RepoKnowledgeConfig>;
   typesafeApiKeyAvailable?(): boolean;
+  /** Offers the optional conversation-source stage when provided. */
+  readonly conversationSources?: SetupConversationSources;
 }
+
+/** Local-only conversation ingest, offered once while no config exists. */
+export interface SetupConversationSources {
+  configured(): Promise<boolean>;
+  /** False when a config appeared meanwhile and was left as it is. */
+  enable(selection: ConversationSourceSelection): Promise<boolean>;
+}
+
+export const CONVERSATION_SOURCES_UNREADABLE_NOTICE =
+  "conversation-distillation.json exists but could not be read; conversation ingest was left unchanged. Run repo-knowledge conversations status for details.";
+
+export const CONVERSATION_SOURCES_WRITE_FAILED_NOTICE =
+  "conversation-distillation.json could not be written; conversation ingest was left off. Run repo-knowledge setup again to retry.";
+
+export const CONVERSATION_SOURCES_UNCONFIRMED_NOTICE =
+  "conversation-distillation.json exists, but setup could not confirm that the sources chosen now were saved; conversation ingest may be on. Run repo-knowledge conversations status to check.";
+
+export const CONVERSATION_SOURCES_UNKNOWN_NOTICE =
+  "conversation-distillation.json could not be written, and setup could not check whether it exists; conversation ingest may be on or off. Run repo-knowledge conversations status to check.";
+
+export const CONVERSATION_SOURCES_RACED_NOTICE =
+  "conversation-distillation.json was created while setup waited; it was left unchanged. Run repo-knowledge conversations status to see its sources.";
+
+export const CONVERSATION_SOURCES_NOTICE =
+  "Optional: repo-knowledge can read your local Claude Code and Codex conversation logs to find instructions you repeat. Ingest runs locally: it stores only turns with correction signals, masked, in the private storage root, keeps the last assistant reply of each log (masked) with its read position for the next run, and sends nothing anywhere. Change or turn it off later in conversation-distillation.json.";
 
 export type GuidedSetupErrorCode =
   | "SETUP_CONFIG_CONFLICT"
@@ -200,12 +233,16 @@ export class GuidedSetupService {
       trust,
       prompt,
     );
+    const conversationSources = await this.configureConversationSources(prompt);
     const { repository, stateStore, storage } = resolution;
     const { config, selected, candidates } = trust;
     const syncSummary = synced.summary;
 
     return {
       config_path: storage.configPath,
+      ...(conversationSources === null
+        ? {}
+        : { conversation_sources: conversationSources }),
       doctor: finalDoctor.summary,
       initial_sync: {
         scope: {
@@ -235,6 +272,68 @@ export class GuidedSetupService {
         })),
       },
     };
+  }
+
+  /**
+   * The optional stage: skipped without the dependency or when a
+   * conversation config already exists, so a rerun never overrides it.
+   */
+  private async configureConversationSources(
+    prompt: GuidedSetupPrompt,
+  ): Promise<{
+    readonly claude_code: boolean;
+    readonly codex: boolean;
+  } | null> {
+    const sources = this.dependencies.conversationSources;
+    if (sources === undefined) return null;
+    try {
+      if (await sources.configured()) return null;
+    } catch {
+      // A file exists but cannot be used: it is the user's to fix, and the
+      // rest of setup has already succeeded.
+      prompt.notice?.(CONVERSATION_SOURCES_UNREADABLE_NOTICE);
+      return null;
+    }
+    prompt.notice?.(CONVERSATION_SOURCES_NOTICE);
+    const claudeCode = await prompt.confirm({
+      defaultValue: false,
+      id: "conversations.claude-code",
+      message: "Ingest Claude Code conversation logs (~/.claude) locally?",
+    });
+    const codex = await prompt.confirm({
+      defaultValue: false,
+      id: "conversations.codex",
+      message: "Ingest Codex conversation logs (~/.codex) locally?",
+    });
+    if (claudeCode || codex) {
+      let applied: boolean;
+      try {
+        applied = await runSetupActivity(
+          prompt,
+          "setup.conversations",
+          "Enabling conversation sources",
+          () => sources.enable({ claudeCode, codex }),
+        );
+      } catch {
+        // An optional stage: the rest of setup has already succeeded. The
+        // write can fail after the file was published (syncing the
+        // directory), so say what is on disk, not what was intended.
+        const written = await sources.configured().catch(() => null);
+        prompt.notice?.(
+          written === null
+            ? CONVERSATION_SOURCES_UNKNOWN_NOTICE
+            : written
+              ? CONVERSATION_SOURCES_UNCONFIRMED_NOTICE
+              : CONVERSATION_SOURCES_WRITE_FAILED_NOTICE,
+        );
+        return null;
+      }
+      if (!applied) {
+        prompt.notice?.(CONVERSATION_SOURCES_RACED_NOTICE);
+        return null;
+      }
+    }
+    return { claude_code: claudeCode, codex };
   }
 
   private async resolve(

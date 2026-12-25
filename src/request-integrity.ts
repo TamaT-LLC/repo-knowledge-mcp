@@ -6,6 +6,7 @@ import {
   normalizeSetArrays,
   sha256Jcs,
 } from "./canonical.js";
+import { isRecord } from "./is-record.js";
 
 export interface ExtractRequest {
   readonly candidates: readonly unknown[];
@@ -363,8 +364,4 @@ function integrityError(
 
 function compositeKey(phase: PhaseRequest["phase"], value: string): string {
   return `${phase}\u0000${value}`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }

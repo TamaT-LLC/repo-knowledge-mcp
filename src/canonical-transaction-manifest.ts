@@ -22,6 +22,7 @@ import {
   assertRegularFileOrMissing,
   fsyncDirectory,
 } from "./durable-fs.js";
+import { isRecord } from "./is-record.js";
 
 export interface ManifestPrecondition {
   readonly expected_sha256: string | null;
@@ -458,8 +459,4 @@ function invalidManifest(
     `Invalid manifest for ${transactionId}: ${reason}`,
     transactionId,
   );
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
