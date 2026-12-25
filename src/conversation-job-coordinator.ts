@@ -28,7 +28,6 @@ import {
   createConversationDistillJobEventRecord,
   isUnfinished,
 } from "./conversation-job-state.js";
-import type { ConversationKey } from "./conversation-key.js";
 import {
   assertHashedWithKey,
   type UtteranceRecord,
