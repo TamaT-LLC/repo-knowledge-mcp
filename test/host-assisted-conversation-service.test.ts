@@ -234,6 +234,11 @@ async function prepareOne(context: Setup) {
   return result;
 }
 
+/** Characters `conversations status` says went to the host. */
+async function sentToHost(context: Setup): Promise<number> {
+  return (await context.conversations.readTransmissionTotals()).host_assisted;
+}
+
 function candidate(
   ids: readonly string[],
   overrides: Record<string, unknown> = {},
@@ -749,7 +754,6 @@ describe("host-assisted conversation distillation", () => {
     });
     await save([draft(), draft()]);
     await distill(context);
-    const record = vi.spyOn(context.conversations, "recordTransmission");
     const result = await context.service.prepare({ target: await target() });
     expect(result).toMatchObject({
       missing_settings: [
@@ -759,7 +763,7 @@ describe("host-assisted conversation distillation", () => {
       state: "disabled",
     });
     expect(JSON.stringify(result)).not.toContain(ASK);
-    expect(record).not.toHaveBeenCalled();
+    expect(await sentToHost(context)).toBe(0);
     await expect(
       (await setup({ present: false })).service.prepare({
         target: { kind: "global" },
@@ -1413,11 +1417,10 @@ describe("submit and purge", () => {
       await expect(
         interrupted.purge({ session_id: "purged-session" }),
       ).rejects.toThrow("interrupted");
-      const record = vi.spyOn(context.conversations, "recordTransmission");
       const prepared = await prepareOne(context);
       expect(JSON.stringify(prepared)).not.toContain("purged-marker");
       expect(prepared.jobs).toEqual([]);
-      expect(record).toHaveBeenCalledWith("host_assisted", 0);
+      expect(await sentToHost(context)).toBe(0);
       // The purge's own follow-up ends the job once it is resumed.
       await context.conversations.purge(null);
       expect((await domain(await appRoot())).conversationJobs[0]).toMatchObject(
@@ -1445,11 +1448,10 @@ describe("submit and purge", () => {
     await save([draft(), draft()]);
     await distill(context);
     const restore = await pathPurgeWithoutKey(context);
-    const transmission = vi.spyOn(context.conversations, "recordTransmission");
     await expect(
       context.service.prepare({ target: await target() }),
     ).rejects.toMatchObject({ code: "CONVERSATION_KEY_MISSING" });
-    expect(transmission).not.toHaveBeenCalled();
+    expect(await sentToHost(context)).toBe(0);
     expect((await domain(await appRoot())).conversationJobs[0]).toMatchObject({
       lease_generation: 0,
       state: "pending",
@@ -1883,6 +1885,24 @@ describe("settings, key, and policies changed after prepare", () => {
     expect(await onlyJob()).toMatchObject({ state: "pending" });
   });
 
+  it("has counted what it sends when prepare releases the lock", async () => {
+    await save([draft(), draft()]);
+    const context = await setup();
+    await distill(context);
+    const { withDataAreaLock } = ConversationStore.prototype;
+    let countedAtRelease = 0;
+    vi.spyOn(context.conversations, "withDataAreaLock").mockImplementation(
+      async function (this: ConversationStore, work) {
+        const result = await withDataAreaLock.call(this, work);
+        countedAtRelease = await sentToHost(context);
+        return result as never;
+      },
+    );
+    const [job] = (await prepareOne(context)).jobs as ConversationExtractJob[];
+    expect(countedAtRelease).toBe(job!.conversation_content_characters);
+    expect(countedAtRelease).toBeGreaterThan(0);
+  });
+
   it("returns nothing when consent is withdrawn while an extract waits for the lock", async () => {
     const withdrawn = config({ hostAssisted: { enabled: true } });
     // Two reads by prepare, then two by the submit.
@@ -2129,7 +2149,6 @@ describe("utterance identity", () => {
     ]);
     await distill(context);
     const fetchSpy = vi.spyOn(globalThis, "fetch");
-    const transmission = vi.spyOn(context.conversations, "recordTransmission");
     const prepared = await context.service.prepare({
       target: { kind: "global" },
     });
@@ -2138,8 +2157,7 @@ describe("utterance identity", () => {
     expect(jobs).toHaveLength(1);
     expect(jobs[0]!.utterances).toHaveLength(3);
     expect(JSON.stringify(jobs)).not.toContain("unregistered-marker");
-    expect(transmission).toHaveBeenCalledWith(
-      "host_assisted",
+    expect(await sentToHost(context)).toBe(
       jobs[0]!.conversation_content_characters,
     );
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -2157,7 +2175,6 @@ describe("utterance identity", () => {
     expect(planned!.member_utterance_ids).toHaveLength(3);
     await unregister("R_app");
     const fetchSpy = vi.spyOn(globalThis, "fetch");
-    const transmission = vi.spyOn(context.conversations, "recordTransmission");
     const prepared = await context.service.prepare({
       target: { kind: "global" },
     });
@@ -2165,8 +2182,7 @@ describe("utterance identity", () => {
     const [job] = prepared.jobs as ConversationExtractJob[];
     expect(job!.utterances).toHaveLength(2);
     expect(JSON.stringify(prepared)).not.toContain("unregistered-marker");
-    expect(transmission).toHaveBeenCalledWith(
-      "host_assisted",
+    expect(await sentToHost(context)).toBe(
       job!.conversation_content_characters,
     );
     expect(fetchSpy).not.toHaveBeenCalled();

@@ -226,7 +226,6 @@ export interface HostAssistedConversationServiceOptions {
     | "readKey"
     | "readEffectivePurgeFilters"
     | "readRecords"
-    | "recordTransmission"
     | "withDataAreaLock"
   >;
   readonly leaseDurationMs?: number;
@@ -301,7 +300,7 @@ interface ExtractView extends ConversationView {
 /**
  * `prepare_conversation_distillation` and `submit_conversation_distillation`
  * (design: MCP ツール). Prepare holds the conversation data area's `.lock`
- * while it decides what is sent and leases it, then the store writer lock
+ * while it decides what is sent, leases it, and counts it, then the store writer lock
  * (the documented order). Submit takes only the job's store writer lock; the
  * conversation data area is read under it without `.lock` (design: 同時実行).
  */
@@ -356,23 +355,18 @@ export class HostAssistedConversationService {
     // a purge saves its condition under it, so none can be saved between
     // deciding what is sent and leasing it (design: 同時実行). The settings
     // are read again under it: they can change while another run holds it.
-    const locked = await this.#options.conversations.withDataAreaLock(
-      async () => {
-        const loaded = await this.#options.loadConfig();
-        return (
-          disabledResult(loaded, global) ??
-          this.#prepareLocked(store, loaded, limit)
-        );
-      },
-    );
-    if ("state" in locked) return locked;
-    const { blocked, characters, jobs } = locked;
-    // After `.lock` and every store lock are released: this takes `.lock`.
-    await this.#options.conversations.recordTransmission(
-      "host_assisted",
-      characters,
-    );
-    return { blocked_jobs: blocked, jobs, notice, state: "prepared" };
+    return this.#options.conversations.withDataAreaLock(async (area) => {
+      const loaded = await this.#options.loadConfig();
+      const disabledMeanwhile = disabledResult(loaded, global);
+      if (disabledMeanwhile !== null) return disabledMeanwhile;
+      const { blocked, characters, jobs } = await this.#prepareLocked(
+        store,
+        loaded,
+        limit,
+      );
+      await area.recordTransmission("host_assisted", characters);
+      return { blocked_jobs: blocked, jobs, notice, state: "prepared" };
+    });
   }
 
   /** Prepare under `.lock`: it must not call anything that takes `.lock`. */
