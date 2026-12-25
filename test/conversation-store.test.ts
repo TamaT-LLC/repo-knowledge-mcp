@@ -929,6 +929,23 @@ describe("purge", () => {
     });
   });
 
+  it("refuses a path purge repeated after local.key was replaced", async () => {
+    const criteria = { project_path_prefix: "/Users/alice" };
+    // A backup brings the purged utterances back, and with them another key.
+    await store().saveUtterances([draft({ session_id: "s1" })], config());
+    const stored = await rawData();
+    await store().purge(criteria);
+    await writeFile(join(root, "conversations", "utterances.jsonl"), stored);
+    await writeFile(
+      join(root, "conversations", "local.key"),
+      encodeConversationKeyFile(Buffer.alloc(32, 7)),
+    );
+    await expect(store().purge(criteria)).rejects.toMatchObject({
+      code: "CONVERSATION_KEY_MISMATCH",
+    });
+    expect(await rawData()).toBe(stored);
+  });
+
   it("purges by session under a key the utterances were not saved with", async () => {
     await store().saveUtterances([draft({ session_id: "s1" })], config());
     await writeFile(
