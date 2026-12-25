@@ -336,6 +336,37 @@ describe("normalizeGitHubPullRequestSnapshot", () => {
     expect(configured.warnings).toEqual([]);
   });
 
+  it("warns once for each unknown bot, whether or not it has an ID", () => {
+    const { warnings } = normalizeSnapshot(
+      completeSnapshot({
+        comments: [
+          ["bot-c", "BOT_z", "zeta[bot]"],
+          ["bot-b", "BOT_a", "alpha[bot]"],
+          ["bot-a", "BOT_z", "zeta[bot]"],
+        ].map(([id, actorId, login]) =>
+          comment({
+            author: actor("Bot", actorId!, login!),
+            authorAssociation: "NONE",
+            id: id!,
+          }),
+        ),
+        reviewSummaries: [],
+      }),
+      { trust: {} },
+    );
+
+    expect(
+      warnings.map(({ actorId, commentIds, login }) => ({
+        actorId,
+        commentIds,
+        login,
+      })),
+    ).toEqual([
+      { actorId: "BOT_a", commentIds: ["bot-b"], login: "alpha[bot]" },
+      { actorId: "BOT_z", commentIds: ["bot-a", "bot-c"], login: "zeta[bot]" },
+    ]);
+  });
+
   it("applies the external contributor policy and explicit actor trust", () => {
     const external = completeSnapshot({
       comments: [
@@ -459,6 +490,16 @@ describe("normalizeGitHubPullRequestSnapshot", () => {
         snapshot: { ...source.snapshot, thread_ids: ["different-thread"] },
       }),
     ).toThrow("SNAPSHOT_INCONSISTENT");
+
+    const repeated = comment({ id: "comment-twice" });
+    expect(() =>
+      normalizeSnapshot(
+        completeSnapshot({
+          comments: [repeated, repeated],
+          reviewSummaries: [],
+        }),
+      ),
+    ).toThrow("duplicate comment comment-twice");
 
     const duplicateId = createDomainId("observation");
     expect(() =>
