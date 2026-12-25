@@ -30,14 +30,20 @@ import {
   type ConversationJobStore,
   type ConversationJobStores,
 } from "./conversation-job-coordinator.js";
-import { projectKeyOf } from "./conversation-job-planner.js";
+import {
+  PATH_PROJECT_KEY_PREFIX,
+  projectKeyOf,
+} from "./conversation-job-planner.js";
 import {
   CONVERSATION_DISTILL_JOB_TYPES,
   CONVERSATION_DISTILLATION_EVENTS_FILE,
   createConversationDistillJobEventRecord,
   type ConversationDistillJob,
 } from "./conversation-job-state.js";
-import { ConversationStoreError } from "./conversation-key.js";
+import {
+  ConversationStoreError,
+  type ConversationKey,
+} from "./conversation-key.js";
 import {
   CONVERSATION_MERGE_SYSTEM_PROMPT,
   checkConversationMergeDecisions,
@@ -47,6 +53,7 @@ import {
 } from "./conversation-merge-classifier.js";
 import type {
   ConversationDataRecord,
+  ExpiredTombstone,
   UtteranceRecord,
 } from "./conversation-records.js";
 import type { ConversationStore } from "./conversation-store.js";
@@ -192,11 +199,13 @@ export type SubmitConversationResult =
 export type HostAssistedConversationErrorCode =
   | "CONVERSATION_FINALIZE_HANDLE_INVALID"
   | "CONVERSATION_JOB_NOT_FOUND"
+  | "CONVERSATION_KEY_MISMATCH"
   | "CONVERSATION_KEY_MISSING"
   | "CONVERSATION_MATCH_SET_CHANGED"
   | "CONVERSATION_OUTPUT_INVALID"
   | "CONVERSATION_PHASE_INVALID"
   | "CONVERSATION_SUBMISSION_REUSED"
+  | "CONVERSATION_TRANSMISSION_DISABLED"
   | "INVALID_PREPARE_LIMIT";
 
 export class HostAssistedConversationError extends Error {
@@ -282,6 +291,13 @@ interface ConversationView {
   readonly superseded: ReadonlyMap<string, string>;
 }
 
+/** What an extract submit reads under the store lock. */
+interface ExtractView extends ConversationView {
+  readonly key: ConversationKey | null;
+  /** Settings now missing: with any, the answer may not carry content. */
+  readonly missingSettings: readonly string[];
+}
+
 /**
  * `prepare_conversation_distillation` and `submit_conversation_distillation`
  * (design: MCP ツール). Prepare holds the conversation data area's `.lock`
@@ -323,18 +339,9 @@ export class HostAssistedConversationService {
         `limit must be between 1 and ${String(MAX_PREPARE_CONVERSATION_JOBS)}`,
       );
     }
-    const loaded = await this.#options.loadConfig();
-    const missing = missingSettings(loaded, request.target.kind === "global");
-    if (missing.length > 0) {
-      return {
-        instructions: [
-          "Conversation content is sent to this host only with every listed setting enabled in conversation-distillation.json.",
-          "Run repo-knowledge setup to review what is sent, or edit the file, then restart the server with --allow-conversation-distillation.",
-        ],
-        missing_settings: missing,
-        state: "disabled",
-      };
-    }
+    const global = request.target.kind === "global";
+    const disabled = disabledResult(await this.#options.loadConfig(), global);
+    if (disabled !== null) return disabled;
     await this.#assertNoResetPending();
     const store = await this.#store(
       "resolve" in request.target
@@ -347,11 +354,19 @@ export class HostAssistedConversationService {
     }
     // `.lock` is held from reading the purge conditions to the last lease:
     // a purge saves its condition under it, so none can be saved between
-    // deciding what is sent and leasing it (design: 同時実行).
-    const { blocked, characters, jobs } =
-      await this.#options.conversations.withDataAreaLock(() =>
-        this.#prepareLocked(store, loaded, limit),
-      );
+    // deciding what is sent and leasing it (design: 同時実行). The settings
+    // are read again under it: they can change while another run holds it.
+    const locked = await this.#options.conversations.withDataAreaLock(
+      async () => {
+        const loaded = await this.#options.loadConfig();
+        return (
+          disabledResult(loaded, global) ??
+          this.#prepareLocked(store, loaded, limit)
+        );
+      },
+    );
+    if ("state" in locked) return locked;
+    const { blocked, characters, jobs } = locked;
     // After `.lock` and every store lock are released: this takes `.lock`.
     await this.#options.conversations.recordTransmission(
       "host_assisted",
@@ -388,14 +403,9 @@ export class HostAssistedConversationService {
           compareCodeUnits(left.job_id, right.job_id),
       )
       .slice(0, limit);
-    if (key === null && candidates.length > 0) {
-      // Without the key nothing can be checked or finalized; leasing would
-      // fail jobs that restoring the key (or reset-key) still resolves.
-      throw new HostAssistedConversationError(
-        "CONVERSATION_KEY_MISSING",
-        "the conversation key is missing; run repo-knowledge doctor",
-      );
-    }
+    // Without the job's own key nothing can be checked or finalized; leasing
+    // would fail jobs that restoring the key (or reset-key) still resolves.
+    for (const job of candidates) assertJobKey(job, key);
     const policies = await this.#options.policies();
     const pathExcluded = await this.#pathExcluded(loaded);
     const registered = await this.#registeredRepositories();
@@ -534,14 +544,17 @@ export class HostAssistedConversationService {
 
     const committed = await openStore(store).runLockedKnowledgeSearchMutation<
       ExtractCommit,
-      ConversationView
+      ExtractView
     >(
       conversationMergeSearchRequests(accepted, job.store_id),
-      (view, conversation: ConversationView) => {
+      (view, conversation: ExtractView) => {
         const snapshot = view.snapshot;
+        // A replay repeats the receipt, which holds only what the host sent.
         const replay = this.#replay(snapshot, request, requestSha256);
         if (replay !== null) return { transaction: null, value: replay };
+        assertTransmissionAllowed(conversation.missingSettings);
         const current = this.#leasedJob(snapshot, request);
+        assertJobKey(current, conversation.key);
         if (current.state !== "processing") {
           throw new HostAssistedConversationError(
             "CONVERSATION_PHASE_INVALID",
@@ -638,7 +651,7 @@ export class HostAssistedConversationService {
           },
         };
       },
-      () => this.#conversationView(),
+      () => this.#extractView(global),
     );
     this.#sentUtterances.delete(sentKey);
     if (committed.sensitive !== undefined) throw committed.sensitive;
@@ -673,12 +686,6 @@ export class HostAssistedConversationService {
     requestSha256: string,
   ): Promise<SubmitConversationResult> {
     const key = await this.#options.conversations.readKey();
-    if (key === null) {
-      throw new HostAssistedConversationError(
-        "CONVERSATION_KEY_MISSING",
-        "the conversation key is missing; run repo-knowledge doctor",
-      );
-    }
     const before = await openStore(store).readSnapshot();
     const candidates = extractCandidates(before, request.job_id);
     const committed = await openStore(store).runLockedKnowledgeSearchMutation(
@@ -688,6 +695,7 @@ export class HostAssistedConversationService {
         const replay = this.#replay(snapshot, request, requestSha256);
         if (replay !== null) return { transaction: null, value: replay };
         const current = this.#leasedJob(snapshot, request);
+        assertJobKey(current, key);
         if (current.state !== "awaiting_finalize") {
           throw new HostAssistedConversationError(
             "CONVERSATION_PHASE_INVALID",
@@ -785,21 +793,19 @@ export class HostAssistedConversationService {
     return committed.stable as SubmitConversationResult;
   }
 
-  /** A committed receipt for this submission, or `null`. */
+  /**
+   * A committed receipt for this submission, or `null`. Another submission
+   * is checked by the job's state: a retried job is extracted again, so an
+   * earlier receipt of the phase does not refuse it.
+   */
   #replay(
     snapshot: CanonicalProjectionSnapshot,
     request: SubmitConversationRequest,
     requestSha256: string,
   ): { readonly stable: unknown } | null {
-    const receipts = snapshot.domain.conversationSubmissionReceipts;
-    const bySubmission = receipts.find(
-      (receipt) => receipt.submission_id === request.submission_id,
+    const receipt = snapshot.domain.conversationSubmissionReceipts.find(
+      (item) => item.submission_id === request.submission_id,
     );
-    const byPhase = receipts.find(
-      (receipt) =>
-        receipt.job_id === request.job_id && receipt.phase === request.phase,
-    );
-    const receipt = bySubmission ?? byPhase;
     if (receipt === undefined) return null;
     if (
       receipt.request_sha256 !== requestSha256 ||
@@ -808,7 +814,7 @@ export class HostAssistedConversationService {
     ) {
       throw new HostAssistedConversationError(
         "CONVERSATION_SUBMISSION_REUSED",
-        `${request.phase} was already committed for job ${request.job_id} with a different request`,
+        `submission_id was already committed with a different request; use a new one for ${request.phase} of job ${request.job_id}`,
       );
     }
     return { stable: receipt.stable_response };
@@ -880,6 +886,18 @@ export class HostAssistedConversationService {
     return { transaction: writer.transaction(), value: { stable } };
   }
 
+  /** Read under the store lock: waiting for it can take a while. */
+  async #extractView(global: boolean): Promise<ExtractView> {
+    return {
+      ...(await this.#conversationView()),
+      key: await this.#options.conversations.readKey(),
+      missingSettings: missingSettings(
+        await this.#options.loadConfig(),
+        global,
+      ),
+    };
+  }
+
   async #conversationView(): Promise<ConversationView> {
     const conversations = this.#options.conversations;
     await this.#assertNoResetPending();
@@ -921,10 +939,7 @@ export class HostAssistedConversationService {
         // reset-key runs), so the job is neither sent nor ended. Checked
         // per job, so a prepare with nothing to lease still answers.
         if (keyMissing) {
-          throw new HostAssistedConversationError(
-            "CONVERSATION_KEY_MISSING",
-            "the conversation key is missing; run repo-knowledge doctor",
-          );
+          throw keyMissingError();
         }
         return (
           matched.has("*") ||
@@ -1230,35 +1245,45 @@ export class HostAssistedConversationService {
     pathExcluded: ReadonlySet<string>,
     registered: ReadonlySet<string>,
   ): JobInput {
-    const byId = new Map<string, UtteranceRecord>();
+    const byId = new Map<string, UtteranceRecord | ExpiredTombstone>();
     const superseded = new Map<string, string>();
     for (const record of records) {
-      if (record.type === "utterance") byId.set(record.utterance_id, record);
-      else if (record.type === "superseded") {
+      if (record.type === "superseded") {
         superseded.set(record.utterance_id, record.superseded_by);
-      }
+      } else byId.set(record.utterance_id, record);
     }
+    const allowsRepository = (repoId: string) =>
+      registered.has(repoId) &&
+      !policies.isDenied(repoId) &&
+      !policies.isExcluded(repoId);
+    // A tombstone keeps the repository's name, not its ID: it is refused
+    // when any repository of the job is, as that may be the one it names.
+    const allowsEveryRepository = job.project_keys
+      .filter((projectKey) => !projectKey.startsWith(PATH_PROJECT_KEY_PREFIX))
+      .every(allowsRepository);
     const members = new Map<string, UtteranceRecord>();
     const refusedIds = new Set<string>();
     let refused = 0;
     for (const id of job.member_utterance_ids) {
       const record = byId.get(resolveUtteranceId(id, superseded));
       if (record === undefined || members.has(record.utterance_id)) continue;
-      const project = record.project;
       // A path entry applies to every kind, as it does in the planner.
       const allowed =
         !pathExcluded.has(record.utterance_id) &&
-        (project.kind === "repository"
-          ? registered.has(project.repo_id!) &&
-            !policies.isDenied(project.repo_id!) &&
-            !policies.isExcluded(project.repo_id!)
-          : project.kind === "no_repository");
+        (record.type === "expired"
+          ? record.project.name_with_owner === null || allowsEveryRepository
+          : record.project.kind === "repository"
+            ? allowsRepository(record.project.repo_id!)
+            : record.project.kind === "no_repository");
       if (!allowed) {
         refused += 1;
         refusedIds.add(record.utterance_id);
         continue;
       }
-      members.set(record.utterance_id, record);
+      // Nothing of an expired member is left to send.
+      if (record.type === "utterance") {
+        members.set(record.utterance_id, record);
+      }
     }
     const input = assembleConversationInput([...members.values()], {
       includeContext: loaded.config.assistantContext.enabled,
@@ -1443,6 +1468,54 @@ function missingSettings(
   ];
 }
 
+/** Prepare's answer without every setting, or `null` when none is missing. */
+function disabledResult(
+  loaded: LoadedConversationConfig,
+  global: boolean,
+): Extract<PrepareConversationResult, { readonly state: "disabled" }> | null {
+  const missing = missingSettings(loaded, global);
+  if (missing.length === 0) return null;
+  return {
+    instructions: [
+      "Conversation content is sent to this host only with every listed setting enabled in conversation-distillation.json.",
+      "Run repo-knowledge setup to review what is sent, or edit the file, then restart the server with --allow-conversation-distillation.",
+    ],
+    missing_settings: missing,
+    state: "disabled",
+  };
+}
+
+function assertTransmissionAllowed(missing: readonly string[]): void {
+  if (missing.length === 0) return;
+  throw new HostAssistedConversationError(
+    "CONVERSATION_TRANSMISSION_DISABLED",
+    `conversation content is no longer sent to this host; missing settings: ${missing.join(", ")}`,
+  );
+}
+
+function keyMissingError(): HostAssistedConversationError {
+  return new HostAssistedConversationError(
+    "CONVERSATION_KEY_MISSING",
+    "the conversation key is missing; run repo-knowledge doctor",
+  );
+}
+
+/**
+ * The stored path hashes a job's members are checked by are made with the
+ * job's key: under another one, a path condition would match none of them.
+ */
+function assertJobKey(
+  job: ConversationDistillJob,
+  key: ConversationKey | null,
+): asserts key is ConversationKey {
+  if (key === null) throw keyMissingError();
+  if (key.keyId === job.key_id) return;
+  throw new HostAssistedConversationError(
+    "CONVERSATION_KEY_MISMATCH",
+    `job ${job.job_id} was made with another conversation key; restore that key, or run repo-knowledge conversations reset-key`,
+  );
+}
+
 /** Pending and due, or holding a lease that has expired. */
 function isLeasable(job: ConversationDistillJob, now: number): boolean {
   if (job.state === "pending") {
@@ -1484,14 +1557,21 @@ function storeIdOf(store: ConversationJobStore): string {
   return store.kind === "global" ? GLOBAL_STORE_ID : store.repoId;
 }
 
-/** Candidates of the job's committed extract, in candidate ID order. */
+/**
+ * Candidates of the job's committed extract, in candidate ID order. A retried
+ * job has one receipt per extract; the last one is what its finalize is for.
+ */
 function extractCandidates(
   snapshot: CanonicalProjectionSnapshot,
   jobId: string,
 ): ConversationExtractCandidate[] {
-  const receipt = snapshot.domain.conversationSubmissionReceipts.find(
-    (item) => item.job_id === jobId && item.phase === "extract",
-  );
+  const receipt = snapshot.domain.conversationSubmissionReceipts
+    .filter((item) => item.job_id === jobId && item.phase === "extract")
+    .sort(
+      (left, right) =>
+        Date.parse(left.committed_at) - Date.parse(right.committed_at),
+    )
+    .at(-1);
   if (
     receipt?.phase !== "extract" ||
     receipt.stable_response.state !== "merge_decision_required"
