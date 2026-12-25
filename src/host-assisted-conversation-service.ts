@@ -15,6 +15,7 @@ import {
   ConversationExtractCandidateSchema,
   ConversationMergeDecisionSchema,
   ConversationSubmissionReceiptSchema,
+  PATH_PROJECT_KEY_PREFIX,
   type ConversationExtractCandidate,
   type ConversationSubmissionReceipt,
 } from "./conversation-evidence.js";
@@ -35,10 +36,7 @@ import {
   type ConversationJobStore,
   type ConversationJobStores,
 } from "./conversation-job-coordinator.js";
-import {
-  PATH_PROJECT_KEY_PREFIX,
-  projectKeyOf,
-} from "./conversation-job-planner.js";
+import { projectKeyOf } from "./conversation-job-planner.js";
 import {
   CONVERSATION_DISTILL_JOB_TYPES,
   CONVERSATION_DISTILLATION_EVENTS_FILE,

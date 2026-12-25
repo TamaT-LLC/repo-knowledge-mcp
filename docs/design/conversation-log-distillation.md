@@ -667,6 +667,24 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - `global_truncated` は、矛盾で除いた後に残った候補を返しきれなかったときだけ true とする。矛盾で除いた件数は `suppressed_global_count` で分かる
 - テーブルを加えたため `PROJECTION_SCHEMA_VERSION` は `6` になる。古い版へ戻したときの挙動は変わらない
 
+実装（PR4c）では、review と保留について次のように決めた。
+
+- 閾値の判定は `src/conversation-threshold.ts` に一つだけ置き、job 作成と保留の両方が使う。projection はナレッジごとに、判定に要る件数と真偽値（実セッション数、強いセッションの有無、リポジトリのないプロジェクトだけか）を持ち、閾値そのものは持たない。列の内容が変わるため `PROJECTION_SCHEMA_VERSION` は `7` になる
+- 10 分以内の実セッションがある擬似セッションの evidence は、閾値だけでなく、表示するセッション数と `evidence_count` にも数えない
+- 保留の対象は、会話由来で `proposed` のナレッジだけとする。`stale` は inbox に出す。active な PR evidence を持つものも保留にしない。閾値は会話だけの根拠の強さを測るもので、レビューで指摘されたルールを隠す理由にならないためである。会話由来の revision proposal は、閾値を満たした job が作るため保留の対象にしない
+- 閾値は、判定の対象があるときだけ（inbox と `stats` のどちらでも）`conversation-distillation.json` から読む。設定ファイルが壊れていて判定できない場合は、既定値で代用せずに設定のエラーを返す。active な PR evidence を持つものは判定の対象に入らない
+- 保留の集合は canonical の外にある閾値でも変わるため、inbox のカーソルは canonical の digest に加えて保留したルールの集合の digest を持つ。どちらかが変われば `REVIEW_INBOX_CURSOR_STALE` で先頭からの読み直しを求める
+- グローバルストアのルールを確認する手段がなかったため、`repo-knowledge review --global` を加えた。表示と操作はリポジトリの review と同じである。グローバルストアがなければ空の inbox とし、ストアを作らない
+- 表示は既存の review に合わせて英語とする。「削除済み」は `Deleted`、「期限切れ」は `Expired`、「人の発言の根拠なし」は `No human utterance supports this`、「相手が見つからない」は `Counterpart not found`、「同じクラスタの既存ルール」は `Existing rules of the same cluster` と出す
+- 発言と文脈は先頭の 500 字までを表示し、残りの字数を示す。並べて表示する相手のルールの根拠は、新しい順に 3 件までとする
+- 会話データ領域を読めない場合（purge や `reset-key` の中断中を含む）は、発言の代わりにエラーコードを示し、review の残りは続ける。削除しかけの発言を表示しないためである。相手のストアを読めない場合もその旨を示して続ける。ストアの一覧が失敗した場合（グローバルストアのパスが不正など）は、照合しうる相手のストアをすべて読めないものとして扱い、一覧を得られなかったことを示す。リポジトリの登録簿を読めない場合は、ストアを名前の代わりに ID で示して続ける。送信の拒否の設定を読めない場合も、注記を「分からない」に変えて続ける
+- active なルールを置き換える revision proposal の根拠は、対象のルールに対する `contradicts` の evidence として保存されている。review では提案を支持する根拠として数えて表示する。紐付いた evidence が、同じ発言の残すコピーの evidence に置き換えられて `superseded` になっている場合は、同じナレッジ、同じ極性の置き換え先で表示し、active なものだけを数える。置き換え先が削除されていれば「削除済み」とする。会話データ領域を読めず置き換え先を引けない場合は、元の evidence をエラーコードとともに残し、根拠がないようには見せない
+- 本文を変える revision proposal では、矛盾と似たルールの表示は変更前の本文についてのものである。提案の本文は相手のルールと照合していないため、`The current rule conflicts with …` と出し、推奨も「リポジトリのルールを deprecate する」操作も示さない
+- ストアをまたぐ矛盾も、どちらかが rejected か deprecated になれば解消済みとして表示しない。同じ組の record が複数ある場合は最も新しいものを使う
+- 「リポジトリのルールを deprecate する」操作は、グローバル側が新しい矛盾を表示している項目でだけ選べる（`[d]eprecate`）。対象は active か stale のリポジトリのルールで、表示した世代から変わっていれば拒否して読み直す。proposed のルールは却下すれば足りるため対象にしない。`review --global` から選んだ場合は、そのリポジトリのストアの writer lock だけを取って書く
+- 既に active なリポジトリのルールは inbox の項目ではないため、リポジトリ側の review には出ない。矛盾するグローバルのルールを `review --global` で確認するときに選ぶ
+- `stats` の `conversations` は、会話由来のナレッジか会話 evidence があるストアだけに出し、集計期間の指定によらず現在の状態を返す。`conversations status` は、全ストアの合計を `knowledge` に出す
+
 #### ConversationEvidence
 
 保存先は `events/conversation_evidence.jsonl` とする。
@@ -690,7 +708,7 @@ record type は `ConversationEvidenceCreated`、`ConversationEvidenceSuperseded`
 
 evidence を作る時点で、根拠の発言 ID に `superseded` があれば、置き換え先の発言 ID に解決してから書く。
 evidence は発言の抜粋を持たず、`utterance_id` で会話データ領域を参照する。
-発言を削除した後は、review で「削除済み」と表示する。
+発言を削除した後は、review に出ている項目では「削除済み」と表示する。
 canonical に発言本文を残さないことで、削除の要求を canonical の書き換えなしに満たす。
 
 #### ConversationConflictRecorded
@@ -1681,6 +1699,7 @@ interface ConversationFinalizeJob extends ConversationJobBase {
 | `repo-knowledge always-return add <id>`、`always-return remove <id>`、`always-return list` | 常時返却の付け外しと一覧（最大 3 件、操作した側を表示） | PR1 |
 | `repo-knowledge serve --allow-always-return-changes` | `set_global_always_return` を公開して起動する | PR1 |
 | `repo-knowledge review` | 既存。会話由来の項目を同じ inbox で扱う | PR4c |
+| `repo-knowledge review --global` | グローバルストアの inbox。表示と操作は `review` と同じ | PR4c |
 | `repo-knowledge serve --allow-conversation-distillation` | prepare と submit の会話用 MCP tool を公開して起動する | PR4b |
 | `repo-knowledge serve --allow-conversation-ingest` | `ingest_conversations` を公開して起動する。三つのフラグは併用できる | PR3 |
 | `repo-knowledge setup` | 既存。ソースの有効化（PR3）と送信の同意（PR5）を任意の段階として追加する | PR3、PR5 |
@@ -1736,7 +1755,7 @@ submit 側も、ストアの writer lock を持った状態で、書き込む ev
 
 submit は会話データ領域の `.lock` を取らない。
 削除が 2 まで進んだ後の submit は削除条件との照合で受け付けられず、2 より前に完了した submit の evidence は削除の 4 で withdrawn になる。
-後者のナレッジ本文は残るが、根拠がなくなるため保留になり、review で「削除済み」と表示される。
+後者のナレッジ本文は残る。`proposed` のものは、残った根拠が閾値を満たさなければ保留になり、review には出ず、`stats` と `conversations status` の保留の件数にだけ現れる。残った根拠が閾値を満たすもの、active な PR evidence を持つもの、`stale` のものは review に出て、消した発言の根拠を「削除済み」と表示する。`active` のルールは根拠が withdrawn になっても `active` のままである。
 
 ### export の出力形式
 

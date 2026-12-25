@@ -118,7 +118,7 @@ interface ProjectionMetaRow {
 }
 
 /** Bump whenever derived table shapes change so stale files rebuild cleanly. */
-export const PROJECTION_SCHEMA_VERSION = "6";
+export const PROJECTION_SCHEMA_VERSION = "7";
 
 const PROJECTION_TABLES = [
   "canonical_records",

@@ -7,7 +7,12 @@ import {
   ConversationSourceSchema,
   UtteranceIdSchema,
 } from "./conversation-records.js";
-import { withoutPseudoSessionCopies } from "./conversation-threshold.js";
+import {
+  type ThresholdCounts,
+  type ThresholdEntry,
+  thresholdCounts,
+  withoutPseudoSessionCopies,
+} from "./conversation-threshold.js";
 import {
   CandidateIdSchema,
   EvidenceIdSchema,
@@ -393,67 +398,99 @@ export function reduceConversationRecords(
   };
 }
 
-/** Distinct sessions and projects behind one knowledge item, by tier. */
-export interface ConversationEvidenceCounts {
+/** Distinct sessions and projects, by the tier of the utterances. */
+export type ConversationTierCounts = Readonly<
+  Record<
+    ConversationEvidence["human_tier"],
+    { readonly projects: number; readonly sessions: number }
+  >
+>;
+
+/**
+ * Distinct sessions and projects behind one knowledge item. Holds counts
+ * only: whether they meet the thresholds is decided when they are read, so
+ * a changed threshold needs no reindex.
+ */
+export interface ConversationEvidenceCounts extends ThresholdCounts {
+  readonly by_human_tier: ConversationTierCounts;
   readonly knowledge_id: string;
-  readonly session_count: number;
-  readonly project_count: number;
-  readonly by_human_tier: {
-    readonly human: { readonly sessions: number; readonly projects: number };
-    readonly sdk_allowlisted: {
-      readonly sessions: number;
-      readonly projects: number;
-    };
-  };
   readonly first_observed_at: string;
   readonly last_observed_at: string;
 }
 
+/** Starts the `project_key` of a project that is not a repository. */
+export const PATH_PROJECT_KEY_PREFIX = "prj_";
+
 /**
- * Counts active `supports` evidence per knowledge (design: projection): the
- * thresholds count these, and `evidence_count` adds the session count. As in
- * job planning, a pseudo-session copy of a real session is not counted.
+ * Active `supports` evidence, by knowledge, without the pseudo-session copies
+ * of real sessions: what the counts and the thresholds are about.
  */
-export function conversationEvidenceCounts(
+export function countedConversationEvidence(
   evidence: readonly ConversationEvidence[],
-): ConversationEvidenceCounts[] {
+): Map<string, ConversationEvidence[]> {
   const byKnowledge = Map.groupBy(
     evidence.filter(
       (item) => item.status === "active" && item.polarity === "supports",
     ),
     (item) => item.knowledge_id,
   );
-  const distinct = (items: readonly ConversationEvidence[]) => ({
-    projects: new Set(items.map((item) => item.project_key)).size,
-    sessions: new Set(items.map((item) => item.session_key)).size,
-  });
-  return [...byKnowledge.entries()]
+  return new Map(
+    [...byKnowledge].map(([knowledgeId, items]) => [
+      knowledgeId,
+      withoutPseudoSessionCopies(
+        items.map((item) => ({ ...thresholdEntry(item), item })),
+      ).map((entry) => entry.item),
+    ]),
+  );
+}
+
+function thresholdEntry(item: ConversationEvidence): ThresholdEntry {
+  return {
+    project: item.project_key,
+    real: item.session_kind === "real",
+    repository: !item.project_key.startsWith(PATH_PROJECT_KEY_PREFIX),
+    session: item.session_key,
+    signals: item.signals,
+    time: Date.parse(item.observed_at),
+  };
+}
+
+/** Distinct sessions and projects of the evidence, by `human_tier`. */
+export function conversationTierCounts(
+  evidence: readonly ConversationEvidence[],
+): ConversationTierCounts {
+  const distinct = (tier: ConversationEvidence["human_tier"]) => {
+    const items = evidence.filter((item) => item.human_tier === tier);
+    return {
+      projects: new Set(items.map((item) => item.project_key)).size,
+      sessions: new Set(items.map((item) => item.session_key)).size,
+    };
+  };
+  return {
+    human: distinct("human"),
+    sdk_allowlisted: distinct("sdk_allowlisted"),
+  };
+}
+
+/**
+ * Counts active `supports` evidence per knowledge (design: projection): the
+ * thresholds count these, and `evidence_count` adds the session count.
+ */
+export function conversationEvidenceCounts(
+  evidence: readonly ConversationEvidence[],
+): ConversationEvidenceCounts[] {
+  return [...countedConversationEvidence(evidence)]
     .sort(([left], [right]) => compareCodeUnits(left, right))
-    .map(([knowledgeId, supports]) => {
-      const items = withoutPseudoSessionCopies(
-        supports.map((item) => ({
-          item,
-          project: item.project_key,
-          real: item.session_kind === "real",
-          time: Date.parse(item.observed_at),
-        })),
-      ).map((entry) => entry.item);
+    .map(([knowledgeId, items]) => {
       const times = items
         .map((item) => item.observed_at)
         .sort((left, right) => Date.parse(left) - Date.parse(right));
-      const all = distinct(items);
       return {
-        by_human_tier: {
-          human: distinct(items.filter((item) => item.human_tier === "human")),
-          sdk_allowlisted: distinct(
-            items.filter((item) => item.human_tier === "sdk_allowlisted"),
-          ),
-        },
+        ...thresholdCounts(items.map(thresholdEntry)),
+        by_human_tier: conversationTierCounts(items),
         first_observed_at: times[0]!,
         knowledge_id: knowledgeId,
         last_observed_at: times.at(-1)!,
-        project_count: all.projects,
-        session_count: all.sessions,
       };
     });
 }

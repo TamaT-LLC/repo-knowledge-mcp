@@ -53,7 +53,7 @@ jobs:
       - run: npm run package:smoke
 
   # M4-AC-029: a store written by this tree (conversation records,
-  # projection v6) must still open with the previous release, pinned in
+  # projection v7) must still open with the previous release, pinned in
   # scripts/legacy-compat-smoke.mjs. Synthetic data and a fake gh only.
   legacy-compat:
     name: legacy compatibility (previous release)

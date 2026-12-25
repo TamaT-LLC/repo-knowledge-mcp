@@ -1,5 +1,7 @@
 import { safeTerminalValue } from "./admin-plane-service.js";
 import type { RepositoryTransmissionState } from "./config.js";
+import { GLOBAL_STORE_ID } from "./global-always-return.js";
+import type { ConversationReview } from "./conversation-review.js";
 import type { GuidedSetupResult } from "./setup-service.js";
 import type { ReviewInboxItem } from "./review-inbox-service.js";
 
@@ -20,10 +22,16 @@ export function renderReviewInboxItem(
   progress: ReviewSessionProgress,
 ): string {
   const { item } = next;
+  const sources = [
+    ...item.sources,
+    ...(item.conversation?.evidence.length ? ["conversation"] : []),
+  ];
   const lines = [
     "",
     `Review inbox · ${String(next.totalCount)} pending`,
-    `Repository: ${safeTerminalText(next.repo)}`,
+    next.repo === GLOBAL_STORE_ID
+      ? "Store: personal rules (rk:global)"
+      : `Repository: ${safeTerminalText(next.repo)}`,
     `Session: ${String(progress.resolved)} resolved · ${String(progress.edited)} edited · ${String(progress.skipped)} skipped`,
     "",
     item.kind === "knowledge" ? "Candidate rule" : "Revision proposal",
@@ -35,7 +43,7 @@ export function renderReviewInboxItem(
     "Applies to",
     ...renderReviewScopes(item.scope),
     `  Category: ${safeTerminalText(item.category)} · Severity: ${safeTerminalText(item.severity)}`,
-    `  Sources: ${terminalList(item.sources)} · Trust: ${terminalList(item.trust_classes)}`,
+    `  Sources: ${terminalList(sources)} · Trust: ${terminalList(item.trust_classes)}`,
   ];
 
   if (item.kind === "revision_proposal") {
@@ -46,7 +54,15 @@ export function renderReviewInboxItem(
     );
   }
 
-  lines.push("", "Evidence", ...renderReviewEvidence(item));
+  if (item.conversation === undefined) {
+    lines.push("", "Evidence", ...renderReviewEvidence(item));
+  } else {
+    // A rule may also have pull-request evidence.
+    if (item.evidence.length > 0) {
+      lines.push("", "Review evidence", ...renderReviewEvidence(item));
+    }
+    lines.push(...renderConversationReview(item.conversation));
+  }
   if (item.possible_matches.length > 0) {
     lines.push(
       "",
@@ -69,6 +85,196 @@ export function renderReviewInboxItem(
     "",
   );
   return `${lines.join("\n")}\n`;
+}
+
+/** Characters of an utterance, and of its context, that a review shows. */
+const EXCERPT_CHARACTERS = 500;
+
+function renderConversationReview(conversation: ConversationReview): string[] {
+  const { by_human_tier: tiers } = conversation;
+  const count = (key: "projects" | "sessions", total: number) =>
+    `${String(total)} (${String(tiers.human[key])} human, ${String(tiers.sdk_allowlisted[key])} sdk_allowlisted)`;
+  const lines = [
+    "",
+    `Conversation evidence · Sessions: ${count("sessions", conversation.session_count)} · Projects: ${count("projects", conversation.project_count)}`,
+    `  Period: ${renderPeriod(conversation.period)}`,
+  ];
+  if (conversation.no_human_evidence) {
+    lines.push(
+      "  No human utterance supports this: all evidence came through sdkAllowlist.",
+    );
+  }
+  lines.push(
+    ...(conversation.evidence.length === 0
+      ? ["  - No conversation evidence"]
+      : conversation.evidence.flatMap((entry) =>
+          renderConversationEvidence(entry, "  "),
+        )),
+  );
+  if (
+    conversation.enforcement_hint !== null ||
+    conversation.recommended_enforcement !== null
+  ) {
+    lines.push("", "Enforcement");
+    if (conversation.enforcement_hint !== null) {
+      lines.push(
+        `  Suggested: ${conversation.enforcement_hint.kind} · ${safeTerminalText(conversation.enforcement_hint.rationale)}`,
+      );
+    }
+    if (conversation.recommended_enforcement !== null) {
+      lines.push(
+        `  Recommended: ${conversation.recommended_enforcement} · the user rejected a tool use at least twice, so prose alone may not hold`,
+      );
+    }
+  }
+  if (conversation.current_rule !== null) {
+    lines.push(
+      "",
+      "Current rule, which this proposal changes",
+      ...renderComparedRule(conversation.current_rule),
+    );
+  }
+  const aboutCurrentRule = conversation.compared_text === "current_rule";
+  const conflictLine = (other: string, newer: "other" | "this") =>
+    aboutCurrentRule
+      ? `The current rule conflicts with ${other} · newer evidence: ${newer === "this" ? "the current rule" : "the other rule"} · this proposal was not compared with it`
+      : `WARNING: conflicts with ${other} · recommended: ${newer === "this" ? "this rule" : "the other rule"} (newer evidence)`;
+  for (const conflict of conversation.conflicts) {
+    lines.push(
+      "",
+      conflictLine("another rule", conflict.newer),
+      ...renderComparedRule(conflict.other),
+    );
+  }
+  let deprecations = 0;
+  for (const relation of conversation.cross_store) {
+    const { other } = relation;
+    lines.push(
+      "",
+      relation.newer === null
+        ? aboutCurrentRule
+          ? "Rule in another store similar to the current rule"
+          : "Similar rule in another store"
+        : conflictLine("a rule in another store", relation.newer),
+      ...(other.state === "found"
+        ? renderComparedRule(other.rule)
+        : [
+            `  ${
+              other.state === "missing"
+                ? "Counterpart not found"
+                : "Counterpart could not be read; run repo-knowledge doctor"
+            } · ${safeTerminalText(other.store)} · ${safeTerminalText(other.id)}`,
+          ]),
+    );
+    if (relation.deprecation !== null) {
+      deprecations += 1;
+      lines.push(
+        `  [${String(deprecations)}] The global rule is newer. get_rules returns the repository rule until it is deprecated: choose deprecate to retire ${safeTerminalText(relation.deprecation.id)} in ${safeTerminalText(relation.deprecation.store)}.`,
+      );
+    }
+  }
+  if (conversation.same_cluster.length > 0) {
+    lines.push(
+      "",
+      "Existing rules of the same cluster",
+      ...conversation.same_cluster.map(
+        (rule) => `  - ${relatedRuleLine(rule)}`,
+      ),
+    );
+  }
+  if (conversation.unrecorded_conflicts === null) {
+    lines.push(
+      "",
+      "Note: the settings could not be read, so whether repoPolicies keeps conflicts with global rules from being recorded is unknown; run repo-knowledge doctor.",
+    );
+  } else if (conversation.unrecorded_conflicts.length > 0) {
+    lines.push(
+      "",
+      `Note: repoPolicies refuses transmission for ${terminalList(conversation.unrecorded_conflicts)}, so conflicts between its rules and global rules are not recorded and get_rules returns both.`,
+    );
+  }
+  if (!conversation.stores_listed) {
+    lines.push(
+      "",
+      "Note: the other stores could not be listed, so conflicts recorded there may not be shown; run repo-knowledge doctor.",
+    );
+  } else if (conversation.unreadable_stores.length > 0) {
+    lines.push(
+      "",
+      `Note: ${terminalList(conversation.unreadable_stores)} could not be read, so conflicts recorded there are not shown; run repo-knowledge doctor.`,
+    );
+  }
+  return lines;
+}
+
+function relatedRuleLine(
+  rule: ConversationReview["same_cluster"][number],
+): string {
+  return `${safeTerminalText(rule.rule)} · ${rule.severity} · ${rule.status} · ${safeTerminalText(rule.store)} · ${safeTerminalText(rule.id)}`;
+}
+
+function renderComparedRule(
+  rule: NonNullable<ConversationReview["current_rule"]>,
+): string[] {
+  const hidden = rule.evidence_count - rule.evidence.length;
+  return [
+    `  ${relatedRuleLine(rule)}`,
+    `    Period: ${renderPeriod(rule.period)}`,
+    ...rule.evidence.flatMap((entry) =>
+      renderConversationEvidence(entry, "    "),
+    ),
+    ...(hidden === 0 ? [] : [`    - ${String(hidden)} older not shown`]),
+  ];
+}
+
+function renderPeriod(period: ConversationReview["period"]): string {
+  return period === null
+    ? "no active evidence"
+    : `${safeTerminalText(period.from)} to ${safeTerminalText(period.to)}`;
+}
+
+function renderConversationEvidence(
+  entry: ConversationReview["evidence"][number],
+  indent: string,
+): string[] {
+  const { excerpt } = entry;
+  const project =
+    excerpt.state === "available" && excerpt.project !== null
+      ? ` · ${safeTerminalText(excerpt.project)}`
+      : "";
+  return [
+    `${indent}- ${safeTerminalText(entry.observed_at)} · ${entry.source}${project} · ${entry.human_tier} · ${entry.polarity} · Signals: ${terminalList(entry.signals)}`,
+    ...renderExcerpt(excerpt).map((line) => `${indent}  ${line}`),
+  ];
+}
+
+function renderExcerpt(
+  excerpt: ConversationReview["evidence"][number]["excerpt"],
+): string[] {
+  switch (excerpt.state) {
+    case "available":
+      return [
+        ...(excerpt.context === null
+          ? []
+          : [`Assistant: ${shortened(excerpt.context)}`]),
+        `User: ${shortened(excerpt.text)}`,
+      ];
+    case "deleted":
+      return ["Deleted: the user removed this utterance; it no longer counts"];
+    case "expired":
+      return ["Expired: past retentionDays; the evidence still counts"];
+    case "unreadable":
+      return [`Unavailable: ${safeTerminalText(excerpt.code)}`];
+  }
+}
+
+/** Escaped after the cut, so no escape sequence is split. */
+function shortened(value: string): string {
+  const characters = [...value];
+  const hidden = characters.length - EXCERPT_CHARACTERS;
+  return hidden <= 0
+    ? safeTerminalText(value)
+    : `${safeTerminalText(characters.slice(0, EXCERPT_CHARACTERS).join(""))}… (${String(hidden)} more characters)`;
 }
 
 function renderReviewScopes(scope: readonly string[]): string[] {

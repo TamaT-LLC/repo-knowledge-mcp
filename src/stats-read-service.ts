@@ -16,7 +16,17 @@ import {
   type KnowledgeStatus,
   type Severity,
 } from "./domain-schemas.js";
-import type { CanonicalKnowledgeReadView } from "./sqlite-projection.js";
+import {
+  type ConversationKnowledgeStats,
+  conversationKnowledgeStats,
+  hasHoldableKnowledge,
+  isConversationKnowledge,
+} from "./conversation-knowledge-summary.js";
+import type { ConversationThresholds } from "./conversation-threshold.js";
+import type {
+  CanonicalKnowledgeReadView,
+  CanonicalProjectionSnapshot,
+} from "./sqlite-projection.js";
 import type { SyncCheckpoint } from "./sync-checkpoint-store.js";
 import type { SyncRunOutcome, SyncStatus } from "./sync-status-store.js";
 import { compileWhenHot } from "./zod-compile-when-hot.js";
@@ -136,6 +146,11 @@ export interface RepositoryStatsDayBucket {
 export interface RepositoryStats {
   readonly buckets: readonly RepositoryStatsDayBucket[] | null;
   readonly canonical_digest: string;
+  /**
+   * The state now, whatever the window; absent in a store that holds no rule
+   * or evidence from conversations.
+   */
+  readonly conversations?: ConversationKnowledgeStats;
   readonly evidence: EvidenceStatsSection;
   readonly jobs: JobStatsSection;
   readonly knowledge: KnowledgeStatsSection;
@@ -179,6 +194,8 @@ export interface StatsSyncStatusReader {
 }
 
 export interface StatsReadServiceOptions {
+  /** Read only for a store with conversation rules; omitted, none are counted. */
+  readonly conversationThresholds?: () => Promise<ConversationThresholds>;
   readonly repo: string;
   readonly repoId: string;
   readonly repository: StatsReadRepository;
@@ -197,13 +214,17 @@ interface ResolvedStatsWindow {
  * Read-only aggregation service behind the M2 `stats` contract. Every value
  * is a pure function of the canonical snapshot (through the same consistent
  * projection read boundary as the knowledge read services) plus the
- * repo-local sync checkpoint, so the same canonical state always yields the
- * same versioned response, before and after reindex.
+ * repo-local sync checkpoint and the conversation thresholds, so the same
+ * canonical state and settings always yield the same versioned response,
+ * before and after reindex.
  */
 export class StatsReadService {
   readonly repo: string;
   readonly repoId: string;
 
+  private readonly conversationThresholds:
+    | (() => Promise<ConversationThresholds>)
+    | undefined;
   private readonly repository: StatsReadRepository;
   private readonly syncCheckpoints: StatsSyncCheckpointReader;
   private readonly syncStatus: StatsSyncStatusReader | undefined;
@@ -211,6 +232,7 @@ export class StatsReadService {
   constructor(options: StatsReadServiceOptions) {
     this.repo = RepositoryNameSchema.parse(options.repo);
     this.repoId = RepositoryIdSchema.parse(options.repoId);
+    this.conversationThresholds = options.conversationThresholds;
     this.repository = options.repository;
     this.syncCheckpoints = options.syncCheckpoints;
     this.syncStatus = options.syncStatus;
@@ -241,6 +263,8 @@ export class StatsReadService {
       (item) => item.repo_id === this.repoId,
     );
 
+    const conversations = await this.readConversationStats(snapshot);
+
     const jobsByState = countByKey(JOB_STATE_KEYS, jobs, (job) => [job.state]);
     return {
       buckets:
@@ -248,6 +272,7 @@ export class StatsReadService {
           ? buildDayBuckets(window, evidence, outcomes)
           : null,
       canonical_digest: snapshot.canonicalDigest,
+      ...(conversations === null ? {} : { conversations }),
       evidence: {
         by_source: countByKey(
           EVIDENCE_SOURCE_KEYS,
@@ -319,6 +344,26 @@ export class StatsReadService {
         until: window.untilMs === null ? null : toUtcInstant(window.untilMs),
       },
     };
+  }
+
+  private async readConversationStats(
+    snapshot: CanonicalProjectionSnapshot,
+  ): Promise<ConversationKnowledgeStats | null> {
+    if (
+      this.conversationThresholds === undefined ||
+      (snapshot.domain.conversationEvidence.length === 0 &&
+        !snapshot.knowledge.some((document) =>
+          isConversationKnowledge(document.frontmatter),
+        ))
+    ) {
+      return null;
+    }
+    return conversationKnowledgeStats(
+      [{ snapshot, storeId: this.repoId }],
+      hasHoldableKnowledge(snapshot)
+        ? await this.conversationThresholds()
+        : null,
+    );
   }
 
   /**
