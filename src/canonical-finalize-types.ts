@@ -109,7 +109,6 @@ interface AssignedCandidateBase {
   readonly candidate: ExtractCandidate;
   readonly decision: MergeDecision;
   readonly knowledgeId: string;
-  readonly relatedIds: readonly string[];
 }
 
 interface ExistingAssignedCandidate extends AssignedCandidateBase {
@@ -120,6 +119,7 @@ interface ExistingAssignedCandidate extends AssignedCandidateBase {
 export interface NewAssignedCandidate extends AssignedCandidateBase {
   readonly createsKnowledge: true;
   readonly initialStatus: "active" | "proposed";
+  readonly relatedIds: readonly string[];
 }
 
 export type AssignedCandidate =

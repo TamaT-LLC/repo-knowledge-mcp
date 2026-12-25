@@ -3,7 +3,6 @@ import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import {
   CanonicalTransactionStore,
   type CanonicalAppendRecordRequest,
-  type CanonicalFileWriteRequest,
   type CanonicalTransactionRequest,
 } from "./canonical-transaction-store.js";
 import {
@@ -19,6 +18,7 @@ import {
   type DistillJob,
   type ExtractCandidate,
   type FinalizeStableResponse,
+  type KnowledgeEvidence,
   type MergeDecision,
   type SkipReason,
   type ThreadObservation,
@@ -69,7 +69,10 @@ import {
   evidenceGroups,
   isNewAssignedCandidate,
   buildActiveEvidence,
-  compareComments,
+  currentComments,
+  currentThread,
+  manualReviewFor,
+  skipEvidenceChange,
   validateCandidateEvidenceComments,
   validateEvidenceCommentIds,
   newKnowledgeFileWrite,
@@ -315,50 +318,13 @@ export class CanonicalFinalizeService {
       );
     }
 
-    const thread = snapshot.domain.threads.find(
-      (candidate) =>
-        candidate.repo_id === this.repoId &&
-        candidate.thread_id === source.thread_id,
-    );
-    if (thread === undefined) {
-      throw new CanonicalFinalizeError(
-        "CURRENT_SNAPSHOT_INCOMPLETE",
-        `thread ${source.thread_id} has no current observation`,
-      );
-    }
-    if (thread.content_fingerprint !== source.content_fingerprint) {
-      throw new CanonicalFinalizeError(
-        "DISTILLATION_SOURCE_CHANGED",
-        "the review thread content changed before finalize",
-      );
-    }
-    const completeSnapshot = snapshot.domain.pullRequestSnapshots.some(
-      (candidate) =>
-        candidate.snapshot_id === thread.snapshot_id &&
-        candidate.repo_id === this.repoId &&
-        candidate.pr_number === thread.pr_number,
-    );
-    if (!completeSnapshot) {
-      throw new CanonicalFinalizeError(
-        "CURRENT_SNAPSHOT_INCOMPLETE",
-        `thread ${thread.thread_id} is not bound to a complete snapshot`,
-      );
-    }
-    const comments = snapshot.domain.comments
-      .filter(
-        (comment) =>
-          comment.thread_id === thread.thread_id &&
-          comment.snapshot_id === thread.snapshot_id &&
-          thread.comment_ids.includes(comment.comment_id),
-      )
-      .sort(compareComments);
-    if (comments.length !== thread.comment_ids.length) {
-      throw new CanonicalFinalizeError(
-        "CURRENT_SNAPSHOT_INCOMPLETE",
-        `thread ${thread.thread_id} is missing current comment observations`,
-      );
-    }
-    return { comments, job, operation, thread };
+    const thread = currentThread(snapshot, this.repoId, source);
+    return {
+      comments: currentComments(snapshot, thread),
+      job,
+      operation,
+      thread,
+    };
   }
 
   private planFinalizeTransaction(input: {
@@ -373,35 +339,7 @@ export class CanonicalFinalizeService {
     readonly transaction: CanonicalTransactionRequest;
     readonly value: FinalizeStableResponse;
   } {
-    const candidateById = new Map(
-      input.candidates.map((candidate) => [candidate.candidate_id, candidate]),
-    );
-    const assigned = input.decisions.map((decision): AssignedCandidate => {
-      const candidate = candidateById.get(decision.candidate_id)!;
-      if (decision.relation === "same") {
-        return {
-          candidate,
-          createsKnowledge: false,
-          decision,
-          initialStatus: null,
-          knowledgeId: decision.target_id!,
-          relatedIds: [],
-        };
-      }
-      return {
-        candidate,
-        createsKnowledge: true,
-        decision,
-        initialStatus: this.autoActivationPolicy.evaluate({
-          candidate: candidate.candidate,
-          comments: input.context.comments,
-          provenanceTrustPolicyDigest: input.provenance.trust_policy_digest,
-        }).status,
-        knowledgeId: input.ids.nextKnowledgeId(),
-        relatedIds:
-          decision.relation === "overlaps" ? [decision.target_id!] : [],
-      };
-    });
+    const assigned = this.assignCandidates(input);
     const created = assigned.filter(isNewAssignedCandidate);
     const groups = evidenceGroups(assigned);
     const lifecycle = this.planEvidenceLifecycle({
@@ -410,63 +348,36 @@ export class CanonicalFinalizeService {
       ids: input.ids,
       operation: input.context.operation,
       snapshot: input.snapshot,
+      supersedeUnconfirmed: false,
       thread: input.context.thread,
       transactionId: input.transactionId,
     });
-    const activeByKnowledge = new Map(
-      lifecycle.active.map((evidence) => [evidence.knowledge_id, evidence]),
-    );
-    const fileWrites: CanonicalFileWriteRequest[] = created.map((entry) =>
-      newKnowledgeFileWrite(
-        entry,
-        input.context.operation.recordedAt,
-        input.provenance,
-        this.repoId,
-        input.transactionId,
+    const fileWrites = [
+      ...created.map((entry) =>
+        newKnowledgeFileWrite(
+          entry,
+          input.context.operation.recordedAt,
+          input.provenance,
+          this.repoId,
+          input.transactionId,
+        ),
       ),
-    );
-    fileWrites.push(
       ...staleKnowledgeFileWrites(
         lifecycle.staleKnowledgeIds,
         input.snapshot,
         input.context.operation.recordedAt,
         input.transactionId,
       ),
+    ];
+    const proposals = this.planRevisionProposals(
+      assigned,
+      lifecycle.active,
+      input.snapshot,
+      input.context.operation,
+      input.ids,
+      input.transactionId,
     );
-
-    const proposalRecords: CanonicalAppendRecordRequest[] = [];
-    const proposalIds: string[] = [];
-    for (const entry of assigned.filter(
-      (candidate) => candidate.decision.relation === "same",
-    )) {
-      const target = input.snapshot.domain.knowledge.find(
-        (knowledge) => knowledge.id === entry.knowledgeId,
-      )!;
-      const patch = revisionPatch(entry.candidate, target);
-      if (patch === null) continue;
-      const proposalId = input.ids.nextProposalId();
-      const proposal = KnowledgeRevisionProposalSchema.parse({
-        created_at: input.context.operation.recordedAt,
-        evidence_ids: [activeByKnowledge.get(entry.knowledgeId)!.evidence_id],
-        knowledge_id: entry.knowledgeId,
-        patch,
-        proposal_id: proposalId,
-        repo_id: this.repoId,
-        status: "pending",
-        updated_at: input.context.operation.recordedAt,
-      });
-      proposalIds.push(proposalId);
-      proposalRecords.push(
-        this.eventAppend(
-          "KnowledgeRevisionProposal",
-          proposal,
-          input.context.operation,
-          input.transactionId,
-          this.proposalEventPath,
-          input.ids,
-        ),
-      );
-    }
+    const proposalRecords = proposals.map((planned) => planned.record);
     const jobRecord = this.jobEventAppend(
       input.context.job,
       DISTILLATION_JOB_SUCCEEDED,
@@ -484,7 +395,7 @@ export class CanonicalFinalizeService {
         .filter((entry) => entry.initialStatus === "proposed")
         .map((entry) => entry.knowledgeId),
       merged_evidence: lifecycle.active.map((evidence) => evidence.evidence_id),
-      revision_proposals: proposalIds,
+      revision_proposals: proposals.map((planned) => planned.proposalId),
     });
     return {
       transaction: {
@@ -495,6 +406,90 @@ export class CanonicalFinalizeService {
       },
       value: response,
     };
+  }
+
+  /** Issues knowledge IDs in decision order for candidates that become new. */
+  private assignCandidates(input: {
+    readonly candidates: readonly ExtractCandidate[];
+    readonly context: CurrentFinalizeContext;
+    readonly decisions: readonly MergeDecision[];
+    readonly ids: IdentifierFactory;
+    readonly provenance: DistillationProvenance;
+  }): readonly AssignedCandidate[] {
+    const candidateById = new Map(
+      input.candidates.map((candidate) => [candidate.candidate_id, candidate]),
+    );
+    return input.decisions.map((decision): AssignedCandidate => {
+      const candidate = candidateById.get(decision.candidate_id)!;
+      if (decision.relation === "same") {
+        return {
+          candidate,
+          createsKnowledge: false,
+          decision,
+          initialStatus: null,
+          knowledgeId: decision.target_id!,
+        };
+      }
+      return {
+        candidate,
+        createsKnowledge: true,
+        decision,
+        initialStatus: this.autoActivationPolicy.evaluate({
+          candidate: candidate.candidate,
+          comments: input.context.comments,
+          provenanceTrustPolicyDigest: input.provenance.trust_policy_digest,
+        }).status,
+        knowledgeId: input.ids.nextKnowledgeId(),
+        relatedIds:
+          decision.relation === "overlaps" ? [decision.target_id!] : [],
+      };
+    });
+  }
+
+  /** Proposes a revision where a candidate adds to the rule it merges into. */
+  private planRevisionProposals(
+    assigned: readonly AssignedCandidate[],
+    active: readonly KnowledgeEvidence[],
+    snapshot: CanonicalProjectionSnapshot,
+    operation: OperationTime,
+    ids: IdentifierFactory,
+    transactionId: string,
+  ): readonly {
+    readonly proposalId: string;
+    readonly record: CanonicalAppendRecordRequest;
+  }[] {
+    const activeByKnowledge = new Map(
+      active.map((evidence) => [evidence.knowledge_id, evidence]),
+    );
+    return assigned
+      .filter((entry) => entry.decision.relation === "same")
+      .flatMap((entry) => {
+        const target = snapshot.domain.knowledge.find(
+          (knowledge) => knowledge.id === entry.knowledgeId,
+        )!;
+        const patch = revisionPatch(entry.candidate, target);
+        if (patch === null) return [];
+        const proposalId = ids.nextProposalId();
+        const proposal = KnowledgeRevisionProposalSchema.parse({
+          created_at: operation.recordedAt,
+          evidence_ids: [activeByKnowledge.get(entry.knowledgeId)!.evidence_id],
+          knowledge_id: entry.knowledgeId,
+          patch,
+          proposal_id: proposalId,
+          repo_id: this.repoId,
+          status: "pending",
+          updated_at: operation.recordedAt,
+        });
+        const record = this.eventAppend(
+          "KnowledgeRevisionProposal",
+          proposal,
+          operation,
+          transactionId,
+          this.proposalEventPath,
+          ids,
+        );
+        return [{ proposalId, record }];
+      });
   }
 
   private planSkipTransaction(input: {
@@ -513,50 +508,30 @@ export class CanonicalFinalizeService {
       this.repoId,
       input.context.thread.thread_id,
     );
-    let groups: readonly EvidenceGroup[] = [];
-    let mutationMode: "preserve" | "reassociate" | "withdraw" = "preserve";
-    if (
-      input.skipReason === "typo" ||
-      input.skipReason === "praise_or_chitchat" ||
-      input.skipReason === "question_without_conclusion" ||
-      input.skipReason === "pr_specific"
-    ) {
-      mutationMode = "withdraw";
-    } else if (
-      input.skipReason === "duplicate_noise" &&
-      input.duplicateKnowledgeId !== undefined &&
-      activeForThread.length > 0
-    ) {
-      mutationMode = "reassociate";
-      groups = [
-        {
-          commentIds: sortAndDedupeStrings(
-            activeForThread.flatMap((evidence) => evidence.comment_ids),
-          ),
-          knowledgeId: input.duplicateKnowledgeId,
-        },
-      ];
+    const change = skipEvidenceChange(
+      input.skipReason,
+      input.duplicateKnowledgeId,
+      activeForThread,
+    );
+    if (change.kind === "reassociate") {
       validateEvidenceCommentIds(
-        groups[0]!.commentIds,
+        change.group.commentIds,
         input.context.thread,
         input.context.comments,
       );
     }
-
     const lifecycle =
-      mutationMode === "preserve"
+      change.kind === "preserve"
         ? emptyEvidenceLifecycle()
         : this.planEvidenceLifecycle({
             comments: input.context.comments,
-            groups,
+            groups: change.kind === "reassociate" ? [change.group] : [],
             ids: input.ids,
             operation: input.context.operation,
             snapshot: input.snapshot,
+            supersedeUnconfirmed: change.kind === "reassociate",
             thread: input.context.thread,
             transactionId: input.transactionId,
-            ...(mutationMode === "reassociate"
-              ? { supersedeUnconfirmed: true }
-              : {}),
           });
     const staleIds = lifecycle.staleKnowledgeIds;
     const fileWrites = staleKnowledgeFileWrites(
@@ -579,16 +554,6 @@ export class CanonicalFinalizeService {
       state: "skipped",
       withdrawn_evidence_ids: lifecycle.withdrawnEvidenceIds,
     });
-    const manualReview =
-      input.skipReason === "insufficient_context"
-        ? {
-            evidenceIds: activeForThread.map(
-              (evidence) => evidence.evidence_id,
-            ),
-            reason: "insufficient_context" as const,
-            required: true as const,
-          }
-        : null;
     return {
       transaction: {
         appendRecords: [...lifecycle.records, jobRecord],
@@ -597,9 +562,9 @@ export class CanonicalFinalizeService {
         transactionId: input.transactionId,
       },
       value: {
-        manual_review: manualReview,
+        manual_review: manualReviewFor(input.skipReason, activeForThread),
         reassociated_evidence_ids:
-          mutationMode === "reassociate"
+          change.kind === "reassociate"
             ? activeForThread.map((evidence) => evidence.evidence_id)
             : [],
         stable_response: stableResponse,
@@ -607,83 +572,47 @@ export class CanonicalFinalizeService {
     };
   }
 
-  private planEvidenceLifecycle(input: {
-    readonly comments: readonly CommentObservation[];
-    readonly groups: readonly EvidenceGroup[];
-    readonly ids: IdentifierFactory;
-    readonly operation: OperationTime;
-    readonly snapshot: CanonicalProjectionSnapshot;
-    readonly supersedeUnconfirmed?: boolean;
-    readonly thread: ThreadObservation;
-    readonly transactionId: string;
-  }): PlannedEvidenceLifecycle {
+  private planEvidenceLifecycle(
+    input: EvidenceLifecycleRequest,
+  ): PlannedEvidenceLifecycle {
     const oldActive = currentActiveEvidence(
       input.snapshot,
       this.repoId,
       input.thread.thread_id,
     );
     const groupIds = new Set(input.groups.map((group) => group.knowledgeId));
-    const oldByKnowledge = new Map(
-      oldActive.map((evidence) => [evidence.knowledge_id, evidence]),
-    );
-    const active = input.groups.map((group) => {
-      const previous =
-        oldByKnowledge.get(group.knowledgeId) ??
-        (input.supersedeUnconfirmed === true ? oldActive[0] : undefined);
-      return buildActiveEvidence({
-        commentIds: group.commentIds,
-        comments: input.comments,
-        evidenceId: input.ids.nextEvidenceId(),
-        knowledgeId: group.knowledgeId,
-        previous,
-        repoId: this.repoId,
-        thread: input.thread,
-      });
-    });
+    const active = this.supportingEvidence(input, oldActive);
     const activeByKnowledge = new Map(
       active.map((evidence) => [evidence.knowledge_id, evidence]),
     );
-    const records: CanonicalAppendRecordRequest[] = [];
-    const withdrawnEvidenceIds: string[] = [];
-    for (const previous of oldActive) {
-      const replacement =
+    const retired = oldActive.map((previous) =>
+      retireEvidence(
+        previous,
         activeByKnowledge.get(previous.knowledge_id) ??
-        (input.supersedeUnconfirmed === true ? active[0] : undefined);
-      const superseded =
-        replacement !== undefined || input.supersedeUnconfirmed === true;
-      const updated = KnowledgeEvidenceSchema.parse({
-        ...previous,
-        eligible_for_count: false,
-        observed_at: input.thread.observed_at,
-        status: superseded ? "superseded" : "withdrawn",
-        ...(replacement === undefined
-          ? {}
-          : { superseded_by: replacement.evidence_id }),
-      });
-      if (!superseded) withdrawnEvidenceIds.push(previous.evidence_id);
-      records.push(
-        this.eventAppend(
-          superseded ? "EvidenceSuperseded" : "EvidenceWithdrawn",
-          updated,
-          input.operation,
-          input.transactionId,
-          this.evidenceEventPath,
-          input.ids,
-        ),
+          (input.supersedeUnconfirmed ? active[0] : undefined),
+        input.thread.observed_at,
+      ),
+    );
+    const append = (recordType: string, evidence: KnowledgeEvidence) =>
+      this.eventAppend(
+        recordType,
+        evidence,
+        input.operation,
+        input.transactionId,
+        this.evidenceEventPath,
+        input.ids,
       );
-    }
-    for (const evidence of active) {
-      records.push(
-        this.eventAppend(
-          "EvidenceCreated",
+    const records = [
+      ...retired.map((evidence) =>
+        append(
+          evidence.status === "superseded"
+            ? "EvidenceSuperseded"
+            : "EvidenceWithdrawn",
           evidence,
-          input.operation,
-          input.transactionId,
-          this.evidenceEventPath,
-          input.ids,
         ),
-      );
-    }
+      ),
+      ...active.map((evidence) => append("EvidenceCreated", evidence)),
+    ];
     const affectedKnowledgeIds = sortAndDedupeStrings(
       oldActive.map((evidence) => evidence.knowledge_id),
     );
@@ -701,8 +630,35 @@ export class CanonicalFinalizeService {
       active,
       records,
       staleKnowledgeIds,
-      withdrawnEvidenceIds: sortAndDedupeStrings(withdrawnEvidenceIds),
+      withdrawnEvidenceIds: sortAndDedupeStrings(
+        retired
+          .filter((evidence) => evidence.status === "withdrawn")
+          .map((evidence) => evidence.evidence_id),
+      ),
     };
+  }
+
+  /** Issues one evidence ID per group, in group order. */
+  private supportingEvidence(
+    input: EvidenceLifecycleRequest,
+    oldActive: readonly KnowledgeEvidence[],
+  ): readonly KnowledgeEvidence[] {
+    const oldByKnowledge = new Map(
+      oldActive.map((evidence) => [evidence.knowledge_id, evidence]),
+    );
+    return input.groups.map((group) =>
+      buildActiveEvidence({
+        commentIds: group.commentIds,
+        comments: input.comments,
+        evidenceId: input.ids.nextEvidenceId(),
+        knowledgeId: group.knowledgeId,
+        previous:
+          oldByKnowledge.get(group.knowledgeId) ??
+          (input.supersedeUnconfirmed ? oldActive[0] : undefined),
+        repoId: this.repoId,
+        thread: input.thread,
+      }),
+    );
   }
 
   private jobEventAppend(
@@ -767,4 +723,30 @@ export class CanonicalFinalizeService {
       nextProposalId: () => this.nextProposalId(timestamp),
     };
   }
+}
+
+interface EvidenceLifecycleRequest {
+  readonly comments: readonly CommentObservation[];
+  readonly groups: readonly EvidenceGroup[];
+  readonly ids: IdentifierFactory;
+  readonly operation: OperationTime;
+  readonly snapshot: CanonicalProjectionSnapshot;
+  readonly supersedeUnconfirmed: boolean;
+  readonly thread: ThreadObservation;
+  readonly transactionId: string;
+}
+
+function retireEvidence(
+  previous: KnowledgeEvidence,
+  replacement: KnowledgeEvidence | undefined,
+  observedAt: string,
+): KnowledgeEvidence {
+  return KnowledgeEvidenceSchema.parse({
+    ...previous,
+    eligible_for_count: false,
+    observed_at: observedAt,
+    ...(replacement === undefined
+      ? { status: "withdrawn" }
+      : { status: "superseded", superseded_by: replacement.evidence_id }),
+  });
 }

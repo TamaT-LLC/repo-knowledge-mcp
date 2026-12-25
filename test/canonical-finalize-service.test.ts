@@ -17,6 +17,7 @@ import {
   renderKnowledgeBodyWithCodeExample,
   serializeKnowledgeDocument,
   type CanonicalJsonlRecord,
+  type CanonicalProjectionSnapshot,
   type CommentObservation,
   type DistillationProvenance,
   type ExtractCandidate,
@@ -27,6 +28,7 @@ import {
   type ThreadObservation,
   type TrustedHumanAutoActivationPolicyLike,
 } from "../src/experimental.js";
+import { eventsInIssueOrder } from "./support/issued-events.js";
 
 const CREATED_AT = "2026-08-06T00:00:00.000Z";
 const LEASED_AT = "2026-08-06T00:10:00.000Z";
@@ -301,6 +303,14 @@ describe("CanonicalFinalizeService", () => {
     expect(await knowledgeBytes(fixture.root, KNOWLEDGE_B)).toEqual(
       pinnedBefore,
     );
+    expect(evidenceEventTypes(snapshot.records)).toEqual([
+      "EvidenceWithdrawn",
+      "EvidenceWithdrawn",
+      "EvidenceCreated",
+    ]);
+    expect(
+      snapshot.domain.evidence.find((item) => item.status === "active"),
+    ).not.toHaveProperty("supersedes");
   });
 
   it("M4-AC-044: does not stale knowledge whose conversation evidence is still active", async () => {
@@ -383,6 +393,7 @@ describe("CanonicalFinalizeService", () => {
       state: "skipped",
       withdrawn_evidence_ids: [],
     });
+    expect(result.reassociated_evidence_ids).toEqual([]);
     expect(result.manual_review).toEqual({
       evidenceIds: fixture.evidenceIds,
       reason: "insufficient_context",
@@ -472,6 +483,109 @@ describe("CanonicalFinalizeService", () => {
         .filter((item) => fixture.evidenceIds.includes(item.evidence_id))
         .map((item) => item.status),
     ).toEqual(["superseded", "superseded"]);
+    expect(evidenceEventTypes(snapshot.records)).toEqual([
+      "EvidenceSuperseded",
+      "EvidenceSuperseded",
+      "EvidenceCreated",
+    ]);
+  });
+
+  it("issues event IDs for retired evidence, new evidence, proposals, then the job", async () => {
+    const fixture = await createFixture({
+      evidenceKnowledgeIds: [KNOWLEDGE_A, KNOWLEDGE_B],
+      knowledge: [
+        knowledge(KNOWLEDGE_A, { rule: "Keep the canonical rule" }),
+        knowledge(KNOWLEDGE_B, { rule: "Automatic old rule" }),
+      ],
+    });
+    const search = await mergeSearch(fixture.store, [
+      candidate(CANDIDATE_A, "A newly extracted rule"),
+      candidate(CANDIDATE_B, "Clarify the canonical rule"),
+    ]);
+
+    const result = await finalizer(fixture.store).finalize({
+      ...sourceBinding(),
+      candidates: search.candidates,
+      decisions: [different(CANDIDATE_A), same(CANDIDATE_B, KNOWLEDGE_A)],
+      expected_match_set_digest: search.match_set_digest,
+      lease: lease(),
+      provenance: provenance(),
+    });
+
+    expect(await issuedEvents(fixture)).toEqual([
+      ["EvidenceSuperseded", KNOWLEDGE_A],
+      ["EvidenceWithdrawn", KNOWLEDGE_B],
+      ...[KNOWLEDGE_A, result.created_proposed[0]!]
+        .sort()
+        .map((id) => ["EvidenceCreated", id]),
+      ["KnowledgeRevisionProposal", KNOWLEDGE_A],
+      ["DistillationJobSucceeded", undefined],
+    ]);
+  });
+
+  it("issues event IDs for moved evidence before the skipped job", async () => {
+    const fixture = await createFixture({
+      evidenceKnowledgeIds: [KNOWLEDGE_A, KNOWLEDGE_B],
+      knowledge: [knowledge(KNOWLEDGE_A), knowledge(KNOWLEDGE_B)],
+    });
+
+    await finalizer(fixture.store).skip({
+      ...sourceBinding(),
+      duplicate_knowledge_id: KNOWLEDGE_B,
+      lease: lease(),
+      skip_reason: "duplicate_noise",
+    });
+
+    expect(await issuedEvents(fixture)).toEqual([
+      ["EvidenceSuperseded", KNOWLEDGE_A],
+      ["EvidenceSuperseded", KNOWLEDGE_B],
+      ["EvidenceCreated", KNOWLEDGE_B],
+      ["DistillationJobSkipped", undefined],
+    ]);
+  });
+
+  it("moves duplicate_noise evidence to knowledge the thread never supported", async () => {
+    const fixture = await createFixture({
+      evidenceKnowledgeIds: [KNOWLEDGE_A],
+      knowledge: [knowledge(KNOWLEDGE_A), knowledge(KNOWLEDGE_B)],
+    });
+
+    await finalizer(fixture.store).skip({
+      ...sourceBinding(),
+      duplicate_knowledge_id: KNOWLEDGE_B,
+      lease: lease(),
+      skip_reason: "duplicate_noise",
+    });
+
+    const { evidence: stored } = (await fixture.store.readSnapshot()).domain;
+    const moved = stored.find((item) => item.knowledge_id === KNOWLEDGE_B)!;
+    expect(moved).toMatchObject({
+      status: "active",
+      supersedes: fixture.evidenceIds[0],
+    });
+    expect(
+      stored.find((item) => item.knowledge_id === KNOWLEDGE_A),
+    ).toMatchObject({
+      status: "superseded",
+      superseded_by: moved.evidence_id,
+    });
+  });
+
+  it("refuses to move evidence whose comment left the thread", async () => {
+    const fixture = await createFixture({
+      evidenceCommentIds: ["comment-deleted"],
+      evidenceKnowledgeIds: [KNOWLEDGE_A],
+      knowledge: [knowledge(KNOWLEDGE_A), knowledge(KNOWLEDGE_B)],
+    });
+
+    await expect(
+      finalizer(fixture.store).skip({
+        ...sourceBinding(),
+        duplicate_knowledge_id: KNOWLEDGE_B,
+        lease: lease(),
+        skip_reason: "duplicate_noise",
+      }),
+    ).rejects.toMatchObject({ code: "EVIDENCE_COMMENTS_INVALID" });
   });
 
   it("renders a grounded code example with its generated flag into new knowledge", async () => {
@@ -516,15 +630,16 @@ describe("CanonicalFinalizeService", () => {
 
   it("routes example additions through a revision proposal and never edits active Markdown", async () => {
     const fixture = await createFixture({
-      evidenceKnowledgeIds: [KNOWLEDGE_A],
+      evidenceKnowledgeIds: [KNOWLEDGE_B],
       knowledge: [
-        knowledge(KNOWLEDGE_A, {
+        knowledge(KNOWLEDGE_A, { rule: "Another rule" }),
+        knowledge(KNOWLEDGE_B, {
           detail: "Canonical detail",
           rule: "Keep the canonical rule",
         }),
       ],
     });
-    const before = await knowledgeBytes(fixture.root, KNOWLEDGE_A);
+    const before = await knowledgeBytes(fixture.root, KNOWLEDGE_B);
     const candidates = [
       candidate(CANDIDATE_A, "Keep the canonical rule", {
         code_example: {
@@ -542,20 +657,21 @@ describe("CanonicalFinalizeService", () => {
     const result = await finalizer(fixture.store).finalize({
       ...sourceBinding(),
       candidates: search.candidates,
-      decisions: [same(CANDIDATE_A, KNOWLEDGE_A)],
+      decisions: [same(CANDIDATE_A, KNOWLEDGE_B)],
       expected_match_set_digest: search.match_set_digest,
       lease: lease(),
       provenance: provenance(),
     });
 
     expect(result.revision_proposals).toHaveLength(1);
-    expect(await knowledgeBytes(fixture.root, KNOWLEDGE_A)).toEqual(before);
+    expect(await knowledgeBytes(fixture.root, KNOWLEDGE_B)).toEqual(before);
     const snapshot = await fixture.store.readSnapshot();
     const proposal = snapshot.domain.revisionProposals[0]!;
     expect(proposal).toMatchObject({
-      knowledge_id: KNOWLEDGE_A,
+      knowledge_id: KNOWLEDGE_B,
       status: "pending",
     });
+    expect(Object.keys(proposal.patch)).toEqual(["detail"]);
     const patchDetail = proposal.patch.detail!;
     expect(parseKnowledgeBodyCodeExample(patchDetail)).toEqual({
       code_example: {
@@ -803,6 +919,7 @@ async function createFixture(input: {
   }[];
   readonly evidenceKnowledgeIds?: readonly string[];
   readonly knowledge: readonly KnowledgeFixture[];
+  readonly evidenceCommentIds?: readonly string[];
 }): Promise<Fixture> {
   const root = await mkdtemp(join(tmpdir(), "rkm-finalize-"));
   temporaryRepositories.push(root);
@@ -823,7 +940,12 @@ async function createFixture(input: {
       records.push(
         canonicalRecord(
           "EvidenceCreated",
-          evidence(knowledgeId, evidenceId),
+          {
+            ...evidence(knowledgeId, evidenceId),
+            ...(input.evidenceCommentIds === undefined
+              ? {}
+              : { comment_ids: input.evidenceCommentIds }),
+          },
           transactionId,
         ),
       );
@@ -871,6 +993,34 @@ async function createFixture(input: {
     transactionId,
   });
   return { evidenceIds, root, store };
+}
+
+/** Type and rule of the finalizer's events, in the order of their IDs. */
+async function issuedEvents(fixture: Fixture) {
+  const { records } = await fixture.store.readSnapshot();
+  const { transaction_id } = records.find(
+    ({ record }) => record.transaction_id !== TRANSACTION_ID,
+  )!.record;
+  return eventsInIssueOrder(records, transaction_id).map(
+    ({ payload, record_type }) => [
+      record_type,
+      (payload as { readonly knowledge_id?: string }).knowledge_id,
+    ],
+  );
+}
+
+/** The types of the evidence events the finalizer appended. */
+function evidenceEventTypes(
+  records: CanonicalProjectionSnapshot["records"],
+): readonly string[] {
+  return records
+    .map(({ record }) => record)
+    .filter(
+      (record) =>
+        record.record_type.startsWith("Evidence") &&
+        record.transaction_id !== TRANSACTION_ID,
+    )
+    .map((record) => record.record_type);
 }
 
 function knowledge(
