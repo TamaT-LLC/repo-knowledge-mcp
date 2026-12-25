@@ -3,13 +3,13 @@ import { statfs } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import {
-  addSkippedRepositoryChecks,
   bindLocalRepository,
   inspectGithub,
   inspectGithubRepository,
   inspectRegistry,
   inspectRepositoryPermissions,
   resolveDoctorTarget,
+  type LocalRepository,
 } from "./doctor/checks-github.js";
 import {
   checkRuntime,
@@ -26,8 +26,10 @@ import { inspectConversationStore } from "./doctor/checks-conversations.js";
 import { inspectSqliteProjection } from "./doctor/checks-projection.js";
 import {
   DoctorReportBuilder,
+  skippedChecks,
   type DoctorCheck,
   type DoctorCheckStatus,
+  type DoctorInspection,
   type DoctorReport,
 } from "./doctor/report-builder.js";
 import { errorMessage } from "./doctor/util.js";
@@ -114,86 +116,111 @@ export class RepoKnowledgeDoctor implements RepoKnowledgeDoctorLike {
   /** Resolves the diagnostic target before checking its effective transmission policy. */
   async run(selection: DoctorRepositorySelection = {}): Promise<DoctorReport> {
     const report = new DoctorReportBuilder();
-    checkRuntime(report, this.nodeVersion, this.platform);
-    const storageExists = await inspectStorage(
-      report,
-      this.storageRoot,
-      this.filesystemTypeReader,
+    /** Records an inspection's checks and hands its value to the next step. */
+    const record = <Value>(inspection: DoctorInspection<Value>): Value => {
+      report.add(...inspection.checks);
+      return inspection.value;
+    };
+    report.add(...checkRuntime(this.nodeVersion, this.platform));
+    const storageExists = record(
+      await inspectStorage(this.storageRoot, this.filesystemTypeReader),
     );
-    const global = new GlobalStore(this.storageRoot);
-    const globalPath = global.reference.absolutePath;
-    try {
-      report.add({
-        id: "global.store",
-        status: "pass",
-        path: globalPath,
-        message: (await global.exists())
-          ? "Personal global store (rk:global) is present."
-          : "Personal global store (rk:global) has not been created yet.",
-      });
-    } catch (error) {
-      report.add({
-        id: "global.store",
-        status: "fail",
-        path: globalPath,
-        message: errorMessage(error),
-        remedy:
-          "Make the global directory a real directory inside the storage root (not a symbolic link); `repo-knowledge add --global` creates an empty one",
-      });
-    }
+    report.add(await inspectGlobalStore(this.storageRoot));
     await inspectConversationStore(report, this.storageRoot);
     const config = storageExists
-      ? await inspectConfig(report, this.storageRoot)
+      ? record(await inspectConfig(this.storageRoot))
       : null;
-    await inspectSqliteFeatures(report);
-    const github = await inspectGithub(report, this.ghRunner);
+    report.add(inspectSqliteFeatures());
+    const github = record(await inspectGithub(this.ghRunner));
     const registry = storageExists
-      ? await inspectRegistry(report, this.storageRoot)
+      ? record(await inspectRegistry(this.storageRoot))
       : null;
-    const target = await resolveDoctorTarget(report, selection, config, {
-      cwd: this.cwd,
-      gitRemoteReader: this.gitRemoteReader,
-    });
-    const identity = await inspectGithubRepository(
-      report,
-      this.ghRunner,
-      github,
-      target,
+    const target = record(
+      await resolveDoctorTarget(selection, config, {
+        cwd: this.cwd,
+        gitRemoteReader: this.gitRemoteReader,
+      }),
     );
-    const local = bindLocalRepository(
-      report,
-      registry,
-      target,
-      identity,
-      this.storageRoot,
+    const identity = record(
+      await inspectGithubRepository(this.ghRunner, github, target),
     );
-    await checkTransmissionConfiguration(
-      report,
-      config,
-      this.llmSubscriptionInspector,
-      this.typesafeCredential,
-      identity?.currentName ?? local?.currentName ?? target,
+    const local = record(
+      bindLocalRepository(registry, target, identity, this.storageRoot),
     );
-    if (local === null) {
-      addSkippedRepositoryChecks(report);
-      return report.build();
-    }
-
-    await inspectRepositoryPermissions(report, local.absolutePath);
-    await inspectTransactions(report, local.absolutePath, local.currentName);
-    const canonical = await inspectCanonicalState(
-      report,
-      local.absolutePath,
-      local.repoId,
-      local.currentName,
+    report.add(
+      ...(await checkTransmissionConfiguration(
+        config,
+        this.llmSubscriptionInspector,
+        this.typesafeCredential,
+        identity?.currentName ?? local?.currentName ?? target,
+      )),
     );
-    await inspectSqliteProjection(
-      report,
-      local.absolutePath,
-      canonical,
-      local.repoId,
-      local.currentName,
-    );
+    if (local === null) report.add(...skippedRepositoryChecks());
+    else await inspectLocalRepository(report, local);
     return report.build();
   }
+}
+
+/** Whether the personal global store is usable; its contents are not read. */
+async function inspectGlobalStore(storageRoot: string): Promise<DoctorCheck> {
+  const global = new GlobalStore(storageRoot);
+  const path = global.reference.absolutePath;
+  try {
+    return {
+      id: "global.store",
+      status: "pass",
+      path,
+      message: (await global.exists())
+        ? "Personal global store (rk:global) is present."
+        : "Personal global store (rk:global) has not been created yet.",
+    };
+  } catch (error) {
+    return {
+      id: "global.store",
+      status: "fail",
+      path,
+      message: errorMessage(error),
+      remedy:
+        "Make the global directory a real directory inside the storage root (not a symbolic link); `repo-knowledge add --global` creates an empty one",
+    };
+  }
+}
+
+/** Stands in for every check of `inspectLocalRepository`. */
+export function skippedRepositoryChecks(): readonly DoctorCheck[] {
+  return skippedChecks(
+    [
+      "repository.permissions",
+      "canonical.transactions",
+      "canonical.files",
+      "canonical.domain",
+      "canonical.repo_identity",
+      "canonical.orphan_evidence",
+      "canonical.derived_counts",
+      "sqlite.journal",
+      "sqlite.projection",
+    ],
+    "Check was skipped because no trustworthy local repository store was bound.",
+  );
+}
+
+async function inspectLocalRepository(
+  report: DoctorReportBuilder,
+  { absolutePath, currentName, repoId }: LocalRepository,
+): Promise<void> {
+  report.add(await inspectRepositoryPermissions(absolutePath));
+  await inspectTransactions(report, absolutePath, currentName);
+  const canonical = await inspectCanonicalState(
+    report,
+    absolutePath,
+    repoId,
+    currentName,
+  );
+  await inspectSqliteProjection(
+    report,
+    absolutePath,
+    canonical,
+    repoId,
+    currentName,
+  );
 }
