@@ -1,0 +1,54 @@
+name: AI Code Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  review:
+    name: AI Code Review (Opus 5.6 / Astra / Neon)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    if: >-
+      (github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        !github.event.pull_request.draft) ||
+      (github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request &&
+        contains(github.event.comment.body, '@ai-review') &&
+        contains(fromJson('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+    concurrency:
+      group: ai-review-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run AI Code Review
+        uses: TamaT-LLC/ai-code-review@67b65f4cdbaafb8e76b76946a51a3c0bf0cf0c61 # v1
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          anthropic_organization_id: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          anthropic_service_account_id: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          anthropic_workspace_id: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          openai_identity_provider_id: ${{ vars.OPENAI_IDENTITY_PROVIDER_ID }}
+          openai_service_account_id: ${{ vars.OPENAI_SERVICE_ACCOUNT_ID }}
+          openai_organization_id: ${{ vars.OPENAI_ORGANIZATION_ID }}
+          openai_project_id: ${{ vars.OPENAI_PROJECT_ID }}
+          openai_api_key: ${{ secrets.OPENAI_API_KEY }}
+          gemini_api_key: ${{ secrets.GEMINI_API_KEY }}
+          enabled: ${{ vars.AI_REVIEW_ENABLED }}
+          allowed_authors: ${{ vars.AI_REVIEW_ALLOWED_AUTHORS }}
