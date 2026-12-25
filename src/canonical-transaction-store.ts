@@ -26,6 +26,7 @@ import {
   validateCanonicalPath,
   validateKnowledgePath,
 } from "./canonical-path-validation.js";
+import { quarantineIncompleteTail } from "./canonical-log-tail.js";
 import {
   type CanonicalTransactionManifest,
   type CommittedMarker,
@@ -679,6 +680,26 @@ export class CanonicalTransactionStore {
       return;
     }
 
+    const lineBytes = await this.readStagedAppend(transactionId, item);
+    if (!recovery) {
+      await this.injectFault("before_append_write", transactionId, {
+        lineBytes,
+        targetPath: item.target_path,
+      });
+    }
+    await appendDurable(targetPath, lineBytes);
+    if (!recovery) {
+      await this.injectFault("after_append_write", transactionId, {
+        targetPath: item.target_path,
+      });
+    }
+  }
+
+  /** Rechecks the staged line against the manifest before it is appended. */
+  private async readStagedAppend(
+    transactionId: string,
+    item: ManifestAppendRecord,
+  ): Promise<Buffer> {
     const stagedPath = await this.resolveCanonicalPath(item.staged_path, true);
     let lineBytes: Buffer;
     try {
@@ -723,19 +744,7 @@ export class CanonicalTransactionStore {
         transactionId,
       );
     }
-
-    if (!recovery) {
-      await this.injectFault("before_append_write", transactionId, {
-        lineBytes,
-        targetPath: item.target_path,
-      });
-    }
-    await appendDurable(targetPath, lineBytes);
-    if (!recovery) {
-      await this.injectFault("after_append_write", transactionId, {
-        targetPath: item.target_path,
-      });
-    }
+    return lineBytes;
   }
 
   private async findCanonicalRecord(
@@ -746,11 +755,14 @@ export class CanonicalTransactionStore {
     for (const targetPath of await findCanonicalJsonlPaths(
       this.repositoryRoot,
     )) {
+      const absolutePath = join(this.repositoryRoot, targetPath);
+      if (targetPath === repairIncompleteTargetPath) {
+        await quarantineIncompleteTail(targetPath, absolutePath);
+      }
       const existing = await inspectJsonlTarget(
         targetPath,
-        join(this.repositoryRoot, targetPath),
+        absolutePath,
         recordId,
-        targetPath === repairIncompleteTargetPath,
       );
       if (!existing) continue;
       if (found) {
