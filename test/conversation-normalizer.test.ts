@@ -48,6 +48,34 @@ function accepted(text: string, overrides: Partial<CandidateUtterance> = {}) {
   return result;
 }
 
+describe("conversation detector: what an accepted turn keeps", () => {
+  it("keeps the assistant context only for a turn with a signal", () => {
+    expect(accepted("違う、戻して").context).toBe("I changed the parser.");
+    expect(accepted("ok")).toMatchObject({ context: null, signals: [] });
+  });
+
+  it.each([
+    ["ok", []],
+    ["/review don't touch the tests", ["slash_args"]],
+    ["違う\n<pasted_content>log</pasted_content>", ["paste"]],
+  ])("flags how %j was entered", (text, flags) => {
+    expect(accepted(text).flags).toEqual(flags);
+  });
+
+  it("notes an agent's format by a delegation or a report line alone", () => {
+    const delegation = accepted(RELAY_TURNS[2]!);
+    const report = accepted(RELAY_TURNS[8]!);
+
+    expect(delegation.human_reasons).toEqual(["H-DELEGATION"]);
+    expect(report.human_reasons).toEqual(["H-AGENT-FORMAT"]);
+    expect([delegation, report, accepted("ok")]).toMatchObject([
+      { agentFormat: true },
+      { agentFormat: true },
+      { agentFormat: false },
+    ]);
+  });
+});
+
 describe("conversation detector: human confidence (M4-AC-005)", () => {
   // At least 50 synthetic relay messages: each brief or report as sent,
   // sent quickly after the assistant, indented, with a trailing note, and

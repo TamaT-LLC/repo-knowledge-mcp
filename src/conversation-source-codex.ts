@@ -1,10 +1,10 @@
 import { join } from "node:path";
 
+import { asRecord } from "./is-record.js";
 import {
   IGNORED_LINE,
   SUBAGENT_DIRECTORY,
   UNKNOWN_LINE,
-  asRecord,
   blockText,
   hasField,
   isoTimestamp,
@@ -16,7 +16,7 @@ import {
   parseSourceLines,
   safeEntry,
   sortedEntries,
-  type ListingStatus,
+  type ListingGapHandler,
   sourceFile,
   type ConversationSourceAdapter,
   type SourceFile,
@@ -38,17 +38,17 @@ const TOOL_OUTPUT_TYPES = [
  */
 export const codexSourceAdapter: ConversationSourceAdapter = {
   source: "codex",
-  async *listFiles(home, userHome, status) {
+  async *listFiles(home, userHome, onGap) {
     const roots = await listingRoots(home, userHome);
     const history = join(home, "history.jsonl");
-    const historyReal = await safeEntry(history, "file", roots, status);
+    const historyReal = await safeEntry(history, "file", roots, onGap);
     if (historyReal !== null)
       yield file(history, historyReal, "history", roots);
     const sessions = join(home, "sessions");
-    if ((await safeEntry(sessions, "directory", roots, status)) === null) {
+    if ((await safeEntry(sessions, "directory", roots, onGap)) === null) {
       return;
     }
-    yield* walk(sessions, roots, 0, status);
+    yield* walk(sessions, roots, 0, onGap);
   },
   read(source, from) {
     return parseSourceLines(source, from, {
@@ -65,17 +65,17 @@ async function* walk(
   directory: string,
   roots: readonly string[],
   depth: number,
-  status: ListingStatus | undefined,
+  onGap: ListingGapHandler | undefined,
 ): AsyncGenerator<SourceFile> {
-  for await (const entry of jsonlFilesIn(directory, roots, status)) {
+  for await (const entry of jsonlFilesIn(directory, roots, onGap)) {
     yield file(entry.path, entry.realPath, "transcript", roots);
   }
   if (depth >= MAX_DEPTH) return;
-  for (const name of await sortedEntries(directory, roots, status)) {
+  for (const name of await sortedEntries(directory, roots, onGap)) {
     if (name === SUBAGENT_DIRECTORY || name.endsWith(".jsonl")) continue;
     const child = join(directory, name);
-    if ((await safeEntry(child, "directory", roots, status)) !== null) {
-      yield* walk(child, roots, depth + 1, status);
+    if ((await safeEntry(child, "directory", roots, onGap)) !== null) {
+      yield* walk(child, roots, depth + 1, onGap);
     }
   }
 }

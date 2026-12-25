@@ -679,12 +679,11 @@ function redactTermsInSegment(
 /** Replaces the merged ranges with one placeholder each. */
 function replaceRanges(
   segment: string,
-  ranges: [number, number][],
+  ranges: readonly (readonly [number, number])[],
 ): { readonly count: number; readonly text: string } {
-  if (ranges.length === 0) return { count: 0, text: segment };
-  ranges.sort((left, right) => left[0] - right[0] || right[1] - left[1]);
+  const ordered = ranges.toSorted((left, right) => left[0] - right[0]);
   const merged: [number, number][] = [];
-  for (const range of ranges) {
+  for (const range of ordered) {
     const previous = merged.at(-1);
     if (previous !== undefined && range[0] < previous[1]) {
       previous[1] = Math.max(previous[1], range[1]);

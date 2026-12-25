@@ -357,14 +357,16 @@ export class ConversationIngestService {
       // A home that is missing or unreadable lists nothing, and a directory
       // under it that cannot be read lists nothing of its own: neither is a
       // complete listing, so the checkpoints are kept for when it is back.
-      const listable = await isDirectory(home);
-      const listing = { complete: true };
-      for await (const file of adapter.listFiles(home, userHome, listing)) {
+      let complete = await isDirectory(home);
+      const files = adapter.listFiles(home, userHome, () => {
+        complete = false;
+      });
+      for await (const file of files) {
         await reader.readFile(adapter, file);
         if (reader.truncated) break;
       }
       if (reader.truncated) break;
-      if (listable && listing.complete) reader.listedAll(adapter.source);
+      if (complete) reader.listedAll(adapter.source);
     }
     // One instant for dedupe and the store, so a copy cannot expire
     // between the two and cost a kept copy its place.
