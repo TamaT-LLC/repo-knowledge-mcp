@@ -247,8 +247,9 @@ export class ProviderConversationHarness {
     command: Partial<
       Parameters<ConversationAdminOperations["distill"]>[0]
     > = {},
+    options: ConversationStoreOptions = {},
   ) {
-    const report = await this.admin().distill({
+    const report = await this.admin(options).distill({
       limit: 20,
       plan: false,
       scope: "all",

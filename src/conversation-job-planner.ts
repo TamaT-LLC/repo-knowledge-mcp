@@ -9,6 +9,7 @@ import {
 import {
   type ConversationDistillJob,
   isUnfinished,
+  PROVIDER_UNAVAILABLE_ERRORS,
 } from "./conversation-job-state.js";
 import type { ConversationKey } from "./conversation-key.js";
 import {
@@ -324,20 +325,9 @@ function isAbandoned(job: ConversationDistillJob): boolean {
 /**
  * Leases a failed job may have had before it is no longer re-pended with the
  * same key: the first run and two retries. Every lease counts, an expired
- * one included.
+ * one included, except those that ended without a usable provider.
  */
 export const MAX_CONVERSATION_JOB_ATTEMPTS = 3;
-
-/**
- * `last_error` codes that say nothing about the job: no provider could be
- * used. Failing with one leaves the job retryable whatever its lease count,
- * so days without a login do not retire it.
- */
-export const PROVIDER_UNAVAILABLE_ERRORS: ReadonlySet<string> = new Set([
-  "AUTHENTICATION_MISSING",
-  "INVALID_CONFIGURATION",
-  "TRANSMISSION_NOT_ALLOWED",
-]);
 
 /**
  * The job's retries are used up: the one JSON-validation retry, or

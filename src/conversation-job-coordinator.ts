@@ -103,6 +103,12 @@ export interface ConversationClusterView {
   readonly resolveCluster: (clusterId: string) => string;
 }
 
+/** The settings that decide which utterances a plan may use. */
+export type ClusterViewSettings = Pick<
+  DistillConversationsRequest,
+  "config" | "isDenied" | "isExcluded"
+>;
+
 export interface PlannedJobSummary {
   readonly action: "create" | "retry";
   readonly cluster_id: string;
@@ -376,7 +382,8 @@ export class ConversationJobCoordinator
     conversations: ConversationStore,
     request: DistillConversationsRequest,
   ): Promise<DistillConversationsReport> {
-    return this.withClusterView(conversations, request, async (view) => {
+    const read = { plan: request.plan, settings: async () => request };
+    return this.withClusterView(conversations, read, async (view) => {
       const { report, selected } = summarize(view, request);
       if (request.plan) return report;
       return {
@@ -389,27 +396,40 @@ export class ConversationJobCoordinator
   /**
    * Hands over the current clusters, new episodes included, under `.lock`.
    * With `plan`, nothing is locked and the area's writes do nothing.
+   * `settings` are read under the lock: they can change during the wait.
    */
-  async withClusterView<T>(
+  async withClusterView<T, TSettings extends ClusterViewSettings>(
     conversations: ConversationStore,
-    request: DistillConversationsRequest,
+    {
+      plan,
+      settings: readSettings,
+    }: {
+      readonly plan: boolean;
+      readonly settings: () => Promise<TSettings>;
+    },
     work: (
       view: ConversationClusterView,
       area: ConversationPlanningArea,
+      settings: TSettings,
     ) => Promise<T>,
   ): Promise<T> {
-    if (request.plan) {
-      const area = await conversations.readOnlyPlanningArea();
-      return work(await this.#clusterView(area, request), area);
-    }
-    return conversations.withJobPlanningLock(async (area) =>
-      work(await this.#clusterView(area, request), area),
-    );
+    const withArea = async (area: ConversationPlanningArea): Promise<T> => {
+      const settings = await readSettings();
+      return work(
+        await this.#clusterView(area, plan, settings),
+        area,
+        settings,
+      );
+    };
+    return plan
+      ? withArea(await conversations.readOnlyPlanningArea())
+      : conversations.withJobPlanningLock(withArea);
   }
 
   async #clusterView(
     area: ConversationPlanningArea,
-    request: DistillConversationsRequest,
+    plan: boolean,
+    settings: ClusterViewSettings,
   ): Promise<ConversationClusterView> {
     const key = await area.key();
     const records = key === null ? [] : await area.readRecords();
@@ -431,7 +451,7 @@ export class ConversationJobCoordinator
     const stores = await this.#stores.existing();
     // A real run recovers each store first, as its writes will, so a job
     // log left mid-append does not stop the plan; --plan only reads.
-    const read = request.plan
+    const read = plan
       ? readConversationJobs
       : (store: ConversationJobStore) =>
           openStore(store).readRecovered(() => readConversationJobs(store));
@@ -442,9 +462,9 @@ export class ConversationJobCoordinator
         .map((store) => store.repoId),
     );
     const context: PlanContext = {
-      config: request.config,
-      isDenied: request.isDenied,
-      isExcluded: request.isExcluded,
+      config: settings.config,
+      isDenied: settings.isDenied,
+      isExcluded: settings.isExcluded,
       isRegistered: (repoId) => registered.has(repoId),
       jobs: underMergedClusters(jobs, resolveCluster),
       key,

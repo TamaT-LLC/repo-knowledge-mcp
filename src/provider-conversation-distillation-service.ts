@@ -143,7 +143,6 @@ export class ProviderConversationDistillationService {
     this.#options = options;
     this.#now = options.now ?? (() => new Date());
     this.#session = new ConversationProviderSession({
-      conversations: options.conversations,
       createAdapter: options.createAdapter,
       loadConversationConfig: options.loadConfig,
       storageRoot: options.storageRoot,
@@ -156,6 +155,7 @@ export class ProviderConversationDistillationService {
       policies: options.policies,
       route: {
         boundary: "conversation_provider_payload",
+        countedAs: "provider",
         maxCharacters: PROVIDER_MAX_CHARACTERS,
         missingSettings: async () => {
           const decision = await this.#session.transmission();
@@ -352,14 +352,11 @@ export class ProviderConversationDistillationService {
     if (job.phase === "finalize") {
       material = job;
     } else {
-      const response = await this.#session.send(
-        {
-          input: buildConversationDistillationInput(job),
-          jsonSchema: CONVERSATION_OUTPUT_JSON_SCHEMA,
-          system: CONVERSATION_PROMPT_INSTRUCTIONS,
-        },
-        job.conversation_content_characters,
-      );
+      const response = await this.#session.send({
+        input: buildConversationDistillationInput(job),
+        jsonSchema: CONVERSATION_OUTPUT_JSON_SCHEMA,
+        system: CONVERSATION_PROMPT_INSTRUCTIONS,
+      });
       provenance = { model: response.model, provider: response.provider };
       const extracted = await this.#jobs.submit({
         ...submission("extract"),
@@ -405,15 +402,13 @@ export class ProviderConversationDistillationService {
         relation: "different",
       }));
     }
-    const response = await this.#session.send(
-      {
-        input: buildConversationMergeInput({ candidates, possibleMatches }),
-        jsonSchema: CONVERSATION_MERGE_OUTPUT_JSON_SCHEMA,
-        system: CONVERSATION_MERGE_SYSTEM_PROMPT,
-      },
-      // Rules drawn from what was already counted, not conversation content.
-      0,
-    );
+    // Not counted: rules drawn from what was already counted, not
+    // conversation content.
+    const response = await this.#session.send({
+      input: buildConversationMergeInput({ candidates, possibleMatches }),
+      jsonSchema: CONVERSATION_MERGE_OUTPUT_JSON_SCHEMA,
+      system: CONVERSATION_MERGE_SYSTEM_PROMPT,
+    });
     return parseConversationMergeOutput(response.outputText);
   }
 }

@@ -2,18 +2,20 @@ import { chmod, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   CONVERSATION_CONFIG_FILE_NAME,
   parseConversationDistillationConfig,
 } from "../src/conversation-config.js";
 import { PROVIDER_MAX_CHARACTERS } from "../src/conversation-distillation-prompt.js";
+import { ConversationStore } from "../src/conversation-store.js";
 import { RepoKnowledgeConfigSchema } from "../src/domain-schemas.js";
 import {
   LlmProviderError,
   type LlmProviderErrorCode,
 } from "../src/llm-provider.js";
+import { withPosixFileLock } from "../src/posix-file-lock.js";
 import { RepositoryRegistry } from "../src/repository-registry.js";
 import { evaluateConversationProviderTransmission } from "../src/provider-transmission.js";
 import {
@@ -38,6 +40,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await rm(harness.root, { force: true, recursive: true });
 });
 
@@ -53,6 +56,45 @@ function jobsOf(
   if (!("jobs" in report.provider)) throw new Error("nothing was sent");
   return report.provider.jobs;
 }
+
+/**
+ * Has something else (a purge, an ingest) take `.lock` right after a run
+ * chose what to send, and keep it until `sent`. A request that waited for the
+ * lock then would go out on settings and utterances from before the wait.
+ */
+function holdLockOnceChosen(sent: Promise<unknown>): void {
+  const lockPath = join(harness.root, "conversations", ".lock");
+  let held = false;
+  for (const method of ["withDataAreaLock", "withJobPlanningLock"] as const) {
+    const original = ConversationStore.prototype[method] as LockedWork;
+    vi.spyOn(
+      ConversationStore.prototype as unknown as Record<string, LockedWork>,
+      method,
+    ).mockImplementation(async function (this: unknown, work) {
+      const result = await original.call(this, work);
+      if (!held && CHOSE_CONTENT[method](result)) {
+        held = true;
+        await new Promise<void>((entered) => {
+          void withPosixFileLock(lockPath, 0, () => {
+            entered();
+            return sent;
+          });
+        });
+      }
+      return result;
+    });
+  }
+}
+
+type LockedWork = (this: unknown, work: unknown) => Promise<unknown>;
+
+/** Whether a prepare returned jobs, or a grouping step clusters to label. */
+const CHOSE_CONTENT = {
+  withDataAreaLock: (result: unknown) =>
+    ((result as { readonly jobs?: readonly unknown[] }).jobs ?? []).length > 0,
+  withJobPlanningLock: (result: unknown) =>
+    (result as { readonly kind?: string } | null)?.kind === "labeling",
+};
 
 describe("consent for conversation content", () => {
   const allowed = {
@@ -217,6 +259,24 @@ describe("consent for conversation content", () => {
       },
     });
   });
+
+  it.each([
+    ["a ready job", () => [harness.draft(ASK), harness.draft(ASK)]],
+    ["clusters to label", () => [harness.draft(ASK)]],
+  ])(
+    "M4-AC-013: sends %s without another wait for the data area",
+    async (_, drafts) => {
+      await harness.save(...drafts());
+      const sent = Promise.withResolvers<undefined>();
+      harness.intercept = () => {
+        sent.resolve(undefined);
+        return undefined;
+      };
+      holdLockOnceChosen(sent.promise);
+      await harness.distill({ groupPending: true }, { lockTimeoutMs: 200 });
+      expect(harness.sent).toHaveLength(1);
+    },
+  );
 
   it("without config.json, llm.mode is off", async () => {
     await rm(join(harness.root, "config.json"));
@@ -441,6 +501,40 @@ describe("distillation by the provider", () => {
     }
     expect(harness.requests("extract")).toHaveLength(3);
   });
+
+  it.each(["extract", "merge"] as const)(
+    "counts no missing login among the three failures of the %s",
+    async (failing) => {
+      await harness.save(harness.draft(ASK), harness.draft(ASK));
+      await harness.distill();
+      const other = "コミットする際はテスト一式の成功を確認すること";
+      await harness.save(harness.draft(other), harness.draft(other));
+      const requestsBefore = harness.requests(failing).length;
+      let requests = 0;
+      harness.intercept = ({ kind }) => {
+        if (kind !== failing) return undefined;
+        requests += 1;
+        throw providerError(
+          requests % 2 === 1
+            ? "AUTHENTICATION_MISSING"
+            : "PROVIDER_REQUEST_FAILED",
+        );
+      };
+      for (let run = 0; run < 8; run += 1) {
+        await harness.distill();
+        harness.now += 1_000;
+      }
+      // Three requests failed on their own, each after one without a login.
+      expect(harness.requests(failing)).toHaveLength(requestsBefore + 6);
+      expect(
+        (await harness.domain("R_app")).conversationJobs.at(-1),
+      ).toMatchObject({
+        attempts: 3,
+        last_error: "PROVIDER_REQUEST_FAILED",
+        state: "failed",
+      });
+    },
+  );
 
   it("throws an error that is not the provider's, with the job given back", async () => {
     await harness.save(harness.draft(ASK), harness.draft(ASK));

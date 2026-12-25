@@ -223,10 +223,16 @@ export class ConversationGroupingRun {
           return "merged" as const;
         }
         if (!maySend) return null;
-        return (
+        const job =
           (await this.#nextLabeling(view, area)) ??
-          (await this.#nextComparison(view, area))
-        );
+          (await this.#nextComparison(view, area));
+        if (job !== null) {
+          await area.recordTransmission(
+            "provider",
+            countCharacters(contentOf(job)),
+          );
+        }
+        return job;
       });
       if (step !== "merged") return step;
     }
@@ -260,11 +266,9 @@ export class ConversationGroupingRun {
   }
 
   async #label(job: LabelingJob): Promise<void> {
-    const utterances = job.clusters.map(representativeText);
-    const listed = job.listed.map((label) => label.text);
+    const { listed, utterances } = labelingTexts(job);
     const answer = await this.#ask(
       labelingRequest(utterances, listed),
-      countCharacters([...utterances, ...listed]),
       parseLabelingOutput,
     );
     const labels = usableLabels(answer.output, job.clusters.length);
@@ -379,7 +383,6 @@ export class ConversationGroupingRun {
   async #compare(job: ComparisonJob): Promise<void> {
     const answer = await this.#ask(
       labelComparisonRequest(job.labels, job.others),
-      countCharacters([...job.labels, ...job.others].map(({ text }) => text)),
       parseLabelComparisonOutput,
     );
     await this.#withView(async (view, area) => {
@@ -420,11 +423,10 @@ export class ConversationGroupingRun {
    */
   async #ask<T>(
     request: Parameters<ConversationProviderSession["send"]>[0],
-    characters: number,
     parse: (outputText: string) => T,
   ): Promise<{ readonly output?: T; readonly stop?: unknown }> {
     try {
-      const response = await this.#options.session.send(request, characters);
+      const response = await this.#options.session.send(request);
       return { output: parse(response.outputText) };
     } catch (error) {
       if (
@@ -445,20 +447,25 @@ export class ConversationGroupingRun {
   async #withView<T>(
     work: (view: GroupingView, area: ConversationPlanningArea) => Promise<T>,
   ): Promise<T> {
-    const { conversations, coordinator, loadConfig, request } = this.#options;
-    // Read again for each job: a repository denied during the run is left
-    // out of the next request.
-    const { config } = await loadConfig();
-    const policies = await this.#options.policies();
+    const { conversations, coordinator, loadConfig, policies, request } =
+      this.#options;
     return coordinator.withClusterView(
       conversations,
-      { ...request, ...policies, config },
-      async (clusterView, area) => {
+      {
+        plan: request.plan,
+        // Read again for each job: a repository denied during the run is
+        // left out of the next request.
+        settings: async () => ({
+          ...(await policies()),
+          config: (await loadConfig()).config,
+        }),
+      },
+      async (clusterView, area, { repoIdsNamed }) => {
         const state = readGroupingState(await area.readGroupingRecords());
         const maySend = await this.#sendableUtterances(
           clusterView,
           area,
-          policies.repoIdsNamed,
+          repoIdsNamed,
         );
         const sendable = new Map(
           [...state.labels].filter(([, label]) =>
@@ -606,6 +613,20 @@ function hasNoSensitiveText(record: UtteranceRecord): boolean {
 
 function representativeText({ representative }: UnlabeledCluster): string {
   return truncateMaskedText(representative.text, REPRESENTATIVE_MAX_CHARACTERS);
+}
+
+function labelingTexts(job: LabelingJob) {
+  return {
+    listed: job.listed.map(({ text }) => text),
+    utterances: job.clusters.map(representativeText),
+  };
+}
+
+/** The conversation content a job sends: utterances, and labels from them. */
+function contentOf(job: ComparisonJob | LabelingJob): readonly string[] {
+  return job.kind === "labeling"
+    ? Object.values(labelingTexts(job)).flat()
+    : [...job.labels, ...job.others].map(({ text }) => text);
 }
 
 function countCharacters(texts: readonly string[]): number {

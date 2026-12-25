@@ -33,7 +33,6 @@ import {
 import {
   MAX_CONVERSATION_JOB_ATTEMPTS,
   PATH_PROJECT_KEY_PREFIX,
-  PROVIDER_UNAVAILABLE_ERRORS,
   projectKeyOf,
 } from "./conversation-job-planner.js";
 import {
@@ -41,6 +40,7 @@ import {
   CONVERSATION_DISTILLATION_EVENTS_FILE,
   createConversationDistillJobEventRecord,
   isUnfinished,
+  PROVIDER_UNAVAILABLE_ERRORS,
   type ConversationDistillJob,
 } from "./conversation-job-state.js";
 import {
@@ -59,7 +59,10 @@ import type {
   ExpiredTombstone,
   UtteranceRecord,
 } from "./conversation-records.js";
-import type { ConversationStore } from "./conversation-store.js";
+import type {
+  ConversationStore,
+  TransmissionTotals,
+} from "./conversation-store.js";
 import {
   assertCurrentDistillJobLease,
   DEFAULT_DISTILL_JOB_LEASE_DURATION_MS,
@@ -97,6 +100,8 @@ export interface ConversationProvenance {
  */
 export interface ConversationTransmissionRoute {
   readonly boundary: SensitiveContentBoundary;
+  /** Which total of `conversations status` counts what is sent. */
+  readonly countedAs: keyof TransmissionTotals;
   readonly maxCharacters: number;
   /** Settings that keep the content local; none lets a prepare send. */
   readonly missingSettings: (
@@ -112,6 +117,7 @@ const HOST_ASSISTED_PROVENANCE: ConversationProvenance = {
 
 const HOST_ASSISTED_ROUTE: ConversationTransmissionRoute = {
   boundary: "conversation_host_assisted_payload",
+  countedAs: "host_assisted",
   maxCharacters: HOST_ASSISTED_MAX_CHARACTERS,
   missingSettings: hostAssistedMissingSettings,
 };
@@ -259,7 +265,6 @@ export interface HostAssistedConversationServiceOptions {
     | "readKey"
     | "readEffectivePurgeFilters"
     | "readRecords"
-    | "recordTransmission"
     | "withDataAreaLock"
   >;
   readonly leaseDurationMs?: number;
@@ -337,8 +342,8 @@ interface ExtractView extends ConversationView {
  * `prepare_conversation_distillation` and `submit_conversation_distillation`
  * (design: MCP ツール), and the same steps for `distill-conversations` on the
  * provider route, whose caller sends each prepared job itself. Prepare holds
- * the conversation data area's `.lock` while it decides what is sent and
- * leases it, then the store writer lock (the documented order). Submit takes
+ * the conversation data area's `.lock` while it decides what is sent,
+ * leases it, and counts it, then the store writer lock (the documented order). Submit takes
  * only the job's store writer lock; the conversation data area is read under
  * it without `.lock` (design: 同時実行).
  */
@@ -400,26 +405,19 @@ export class HostAssistedConversationService {
     // a purge saves its condition under it, so none can be saved between
     // deciding what is sent and leasing it (design: 同時実行). The settings
     // are read again under it: they can change while another run holds it.
-    const locked = await this.#options.conversations.withDataAreaLock(
-      async () => {
-        const loaded = await this.#options.loadConfig();
-        return (
-          (await this.#disabledResult(loaded, global)) ??
-          this.#prepareLocked(store, loaded, limit, request.skipJobIds)
-        );
-      },
-    );
-    if ("state" in locked) return locked;
-    const { blocked, characters, jobs } = locked;
-    // After `.lock` and every store lock are released: this takes `.lock`.
-    // The provider route counts what it sends itself, request by request.
-    if (this.#route === HOST_ASSISTED_ROUTE) {
-      await this.#options.conversations.recordTransmission(
-        "host_assisted",
-        characters,
+    return this.#options.conversations.withDataAreaLock(async (area) => {
+      const loaded = await this.#options.loadConfig();
+      const disabledMeanwhile = await this.#disabledResult(loaded, global);
+      if (disabledMeanwhile !== null) return disabledMeanwhile;
+      const { blocked, characters, jobs } = await this.#prepareLocked(
+        store,
+        loaded,
+        limit,
+        request.skipJobIds,
       );
-    }
-    return { blocked_jobs: blocked, jobs, notice, state: "prepared" };
+      await area.recordTransmission(this.#route.countedAs, characters);
+      return { blocked_jobs: blocked, jobs, notice, state: "prepared" };
+    });
   }
 
   /** Prepare's answer without every setting, or `null` when none is missing. */
@@ -564,7 +562,10 @@ export class HostAssistedConversationService {
         (current.attempts < MAX_CONVERSATION_JOB_ATTEMPTS ||
           PROVIDER_UNAVAILABLE_ERRORS.has(failure.message))
       ) {
-        writer.job("leaseRevoked", generation);
+        writer.job("leaseRevoked", {
+          ...generation,
+          last_error: failure.message,
+        });
       } else {
         writer.job("failed", {
           ...generation,

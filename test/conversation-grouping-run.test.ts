@@ -2,13 +2,16 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { parseConversationDistillationConfig } from "../src/conversation-config.js";
 import { PROVIDER_MAX_CHARACTERS } from "../src/conversation-distillation-prompt.js";
 import type { ConversationGroupingReport } from "../src/conversation-grouping-run.js";
 import type { GroupingRecord } from "../src/conversation-grouping-state.js";
-import type { UtteranceDraft } from "../src/conversation-store.js";
+import {
+  ConversationStore,
+  type UtteranceDraft,
+} from "../src/conversation-store.js";
 import { LlmProviderError } from "../src/llm-provider.js";
 import {
   APP,
@@ -38,6 +41,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await rm(harness.root, { force: true, recursive: true });
 });
 
@@ -406,6 +410,36 @@ describe("when unlabeled clusters are labeled", () => {
     expect(await harness.groupingRecords()).toEqual([]);
   });
 
+  it.each([
+    [
+      "denied",
+      () =>
+        harness.configure({
+          llm: { mode: "anthropic" },
+          repoPolicies: { "octo/app": { allowCloudTransmission: false } },
+        }),
+    ],
+    [
+      "excluded",
+      () => harness.configureConversations({ excludeProjects: ["octo/app"] }),
+    ],
+  ])(
+    "M4-AC-014: sends nothing of a repository %s while a run waits for the data area",
+    async (_, refuse) => {
+      await harness.save(harness.draft(unlikeText(0)));
+      const { withJobPlanningLock } = ConversationStore.prototype;
+      vi.spyOn(
+        ConversationStore.prototype,
+        "withJobPlanningLock",
+      ).mockImplementation(async function (this: ConversationStore, work) {
+        await refuse();
+        return withJobPlanningLock.call(this, work);
+      });
+      await harness.distill({ groupPending: true });
+      expect(harness.sent).toEqual([]);
+    },
+  );
+
   it("M4-AC-014, M4-AC-048, M4-AC-054: stands a cluster by an utterance that may be sent", async () => {
     await harness.configure({
       llm: { mode: "anthropic" },
@@ -525,6 +559,13 @@ describe("comparing labels", () => {
         label: ownLabel(unlikeText(index)),
       })),
       other_labels: [],
+    });
+    const texts = [
+      ...harness.requests("label")[0]!.clusters.map((item) => item.utterance),
+      ...body!.new_labels.map((item) => item.label),
+    ];
+    expect(await harness.admin().status()).toMatchObject({
+      transmitted_characters: { provider: [...texts.join("")].length },
     });
   });
 

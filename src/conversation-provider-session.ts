@@ -1,6 +1,5 @@
 import { loadStorageRootConfig } from "./config.js";
 import type { LoadedConversationConfig } from "./conversation-config.js";
-import type { ConversationStore } from "./conversation-store.js";
 import type { RepoKnowledgeConfig } from "./domain-schemas.js";
 import type {
   LlmProviderAdapter,
@@ -36,7 +35,6 @@ export function isUnusableAnswer({ code }: LlmProviderError): boolean {
 }
 
 export interface ConversationProviderSessionOptions {
-  readonly conversations: Pick<ConversationStore, "recordTransmission">;
   readonly createAdapter: (config: RepoKnowledgeConfig) => LlmProviderAdapter;
   readonly loadConversationConfig: () => Promise<LoadedConversationConfig>;
   readonly storageRoot: string;
@@ -45,7 +43,8 @@ export interface ConversationProviderSessionOptions {
 /**
  * The only way conversation content reaches a provider. Every request reads
  * the settings again, so withdrawing the consent or switching `llm.mode`
- * during a run stops the next one.
+ * during a run stops the next one. Nothing is waited for between that and the
+ * request: the content is counted before, with the choice of what is sent.
  */
 export class ConversationProviderSession {
   readonly #options: ConversationProviderSessionOptions;
@@ -61,13 +60,11 @@ export class ConversationProviderSession {
     );
   }
 
-  /** `characters` counts the conversation content the request carries. */
   async send(
     request: Pick<
       StructuredCompletionRequest,
       "input" | "jsonSchema" | "system"
     >,
-    characters: number,
   ): Promise<StructuredCompletionResponse> {
     assertNoSensitiveContent(request.input, "conversation_provider_payload");
     const config = await loadStorageRootConfig(this.#options.storageRoot);
@@ -78,13 +75,7 @@ export class ConversationProviderSession {
     if (!decision.allowed) {
       throw new ConversationTransmissionRefusedError(decision.missing_settings);
     }
-    const adapter = this.#options.createAdapter(config);
-    // Counted first: a request that fails may still have been received.
-    await this.#options.conversations.recordTransmission(
-      "provider",
-      characters,
-    );
-    return adapter.completeStructured({
+    return this.#options.createAdapter(config).completeStructured({
       ...request,
       ...(decision.model === null ? {} : { model: decision.model }),
     });

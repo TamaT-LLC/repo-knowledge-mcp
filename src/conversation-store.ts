@@ -253,8 +253,21 @@ export interface ConversationIngestSession {
   writeState(file: IngestStateFile, value: unknown): Promise<void>;
 }
 
+/** What work under `.lock` may write in the data area. */
+export interface ConversationDataArea {
+  /**
+   * Counts characters about to be sent on a route. Counted under the lock
+   * the content was chosen under, so nothing is waited for between the choice
+   * and the request: settings can change and utterances go during a wait.
+   */
+  recordTransmission(
+    route: keyof TransmissionTotals,
+    characters: number,
+  ): Promise<void>;
+}
+
 /** What job planning reads and writes in the data area, under `.lock`. */
-export interface ConversationPlanningArea {
+export interface ConversationPlanningArea extends ConversationDataArea {
   appendEpisodes(records: readonly EpisodesFileRecord[]): Promise<void>;
   appendGroupingRecords(records: readonly GroupingRecord[]): Promise<void>;
   /** The current key, or `null` when nothing was ever stored. */
@@ -692,32 +705,33 @@ export class ConversationStore {
     );
   }
 
-  /**
-   * Adds characters sent on a route. Takes `.lock`, so a caller must not
-   * hold a store writer lock (lock order: `.lock`, then a store).
-   */
-  async recordTransmission(
+  async #recordTransmissionLocked(
     route: keyof TransmissionTotals,
     characters: number,
   ): Promise<void> {
     if (characters === 0) return;
-    await this.#withLock(async () => {
-      const totals = await this.readTransmissionTotals();
-      await this.#writeJsonFile(FILES.transmission, {
-        ...totals,
-        [route]: totals[route] + characters,
-      });
+    const totals = await this.readTransmissionTotals();
+    await this.#writeJsonFile(FILES.transmission, {
+      ...totals,
+      [route]: totals[route] + characters,
     });
   }
 
   /**
-   * Runs work under `.lock` without writing here, so no ingest, purge, or
-   * reset-key changes the data area (purge conditions included) until it
-   * returns. The work may take store writer locks after this one (lock
-   * order) but must not call a method here that takes `.lock`.
+   * Runs work under `.lock`, so no ingest, purge, or reset-key changes the
+   * data area (purge conditions included) until it returns. The work may take
+   * store writer locks after this one (lock order) but must not call a method
+   * here that takes `.lock`.
    */
-  async withDataAreaLock<T>(work: () => Promise<T>): Promise<T> {
-    return this.#withLock(work);
+  async withDataAreaLock<T>(
+    work: (area: ConversationDataArea) => Promise<T>,
+  ): Promise<T> {
+    return this.#withLock(() =>
+      work({
+        recordTransmission: (route, characters) =>
+          this.#recordTransmissionLocked(route, characters),
+      }),
+    );
   }
 
   /** Every record in `utterances.jsonl` (an incomplete last line is ignored). */
@@ -1185,6 +1199,8 @@ export class ConversationStore {
               records.map((record) => JSON.stringify(record)),
               "grouping:before-rename",
             ),
+          recordTransmission: (route, characters) =>
+            this.#recordTransmissionLocked(route, characters),
         }),
       );
     });
@@ -1199,6 +1215,7 @@ export class ConversationStore {
     const area = this.#planningArea({
       appendEpisodes: async () => undefined,
       appendGroupingRecords: async () => undefined,
+      recordTransmission: async () => undefined,
     });
     // Without the lock a purge or key reset can start after the check
     // above; checking again after each read refuses a plan built from data
@@ -1222,7 +1239,7 @@ export class ConversationStore {
   #planningArea(
     writes: Pick<
       ConversationPlanningArea,
-      "appendEpisodes" | "appendGroupingRecords"
+      "appendEpisodes" | "appendGroupingRecords" | "recordTransmission"
     >,
   ): ConversationPlanningArea {
     return {

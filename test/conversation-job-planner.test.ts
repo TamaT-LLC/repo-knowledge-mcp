@@ -603,6 +603,18 @@ describe("redistillation (design: 再蒸留の条件)", () => {
       "new_evidence",
     ],
     [
+      "without a provider at the attempt cap",
+      base,
+      [
+        job("failed", {
+          attempts: MAX_CONVERSATION_JOB_ATTEMPTS,
+          last_error: "AUTHENTICATION_MISSING",
+        }),
+      ],
+      "retry",
+      "unfinished_end",
+    ],
+    [
       "abandoned at the attempt cap, input changed",
       sameSessionMore,
       [

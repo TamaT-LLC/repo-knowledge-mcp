@@ -811,7 +811,7 @@ review content の送信の同意（`allowCloudTransmission`）では、会話�
 | `completed` | 終了した。`jobs` に job ごとの結果、`grouping` に統合の件数を示す |
 | `stopped` | provider の認証切れや同意の取り消しで途中で止まった。`stopped_by` に理由を示し、終了コードは 1 になる。送れなかった job は次回に処理する。認証切れ、設定の不備、同意の取り消しで失敗した分は、job の再試行の上限に数えない |
 
-送った字数は `conversations status` の `transmitted_characters.provider` に加算します。
+送る字数は、送る直前に `conversations status` の `transmitted_characters.provider` に加算します。加算した後に送信を止めた分も含みます。
 
 <a id="conversation-host-assisted"></a>
 
