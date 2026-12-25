@@ -16,6 +16,7 @@ import {
   computePromptDigest,
   parseKnowledgeBodyCodeExample,
   renderKnowledgeBodyWithCodeExample,
+  type CanonicalProjectionSnapshot,
   type CompleteGitHubPullRequestSnapshot,
   type CompleteSnapshotFetcher,
   type GitHubReviewActor,
@@ -24,6 +25,8 @@ import {
   type ProviderPostIngestRunner,
   type RepositoryResolution,
 } from "../src/experimental.js";
+
+type Comments = CanonicalProjectionSnapshot["domain"]["comments"];
 
 const REPOSITORY = "owner/repository";
 const REPOSITORY_ID = "R_repository";
@@ -270,6 +273,90 @@ describe("CanonicalCliRepositoryService", () => {
     });
   });
 
+  it.each([
+    ["was leased", true],
+    ["was never leased", false],
+  ])(
+    "queues the job of a restored text again when it %s",
+    async (_, leaseFirst) => {
+      const root = await createRoot();
+      const config = RepoKnowledgeConfigSchema.parse({
+        trust: { aiReviewers: { "greptile-apps[bot]": "greptile" } },
+      });
+      const ingest = (body: string, minute: number) =>
+        new GitHubIngestService({
+          outputSchemaDigest: OUTPUT_DIGEST,
+          promptDigest: PROMPT_DIGEST,
+          repositoryContext: {},
+          repositoryResolver: new FixedResolver(root),
+          snapshotClient: new OneSnapshotFetcher(botSnapshot(body, minute)),
+          trust: config.trust,
+        }).ingest({ pr_number: 7, repo: REPOSITORY });
+      const store = new CanonicalTransactionStore(root);
+      await ingest("First text", 1);
+      if (leaseFirst) {
+        await new DistillJobCoordinator(store).acquireLease({
+          repo_id: REPOSITORY_ID,
+        });
+      }
+      await ingest("Edited text", 2);
+      await ingest("First text", 3);
+      const before = (await store.readSnapshot()).domain.distillJobs;
+
+      const result = await maintenance(store, config).redistill({
+        selector: "all",
+      });
+
+      expect(result).toMatchObject({
+        created_jobs: 0,
+        reset_jobs: 1,
+        unchanged: 0,
+      });
+      expect(before.map((job) => job.skip_reason)).toEqual([
+        "superseded_context",
+        "superseded_context",
+      ]);
+      const current = (await store.readSnapshot()).domain;
+      const [restored, edited] = before;
+      expect(current.distillJobs).toEqual([
+        expect.objectContaining({
+          distillation_key: restored!.distillation_key,
+          job_id: restored!.job_id,
+          skip_reason: null,
+          state: "pending",
+        }),
+        edited,
+      ]);
+    },
+  );
+
+  it("queues the job of a thread that was removed and came back", async () => {
+    const { config, root, store } = await createIngestedThread();
+    const ingest = (snapshot: CompleteGitHubPullRequestSnapshot) =>
+      new GitHubIngestService({
+        outputSchemaDigest: OUTPUT_DIGEST,
+        promptDigest: PROMPT_DIGEST,
+        repositoryContext: {},
+        repositoryResolver: new FixedResolver(root),
+        snapshotClient: new OneSnapshotFetcher(snapshot),
+        trust: config.trust,
+      }).ingest({ pr_number: 7, repo: REPOSITORY });
+    const without = botSnapshot(undefined, 2);
+    await ingest({
+      ...without,
+      snapshot: { ...without.snapshot, thread_ids: [] },
+      threads: [],
+    });
+    await ingest(botSnapshot(undefined, 3));
+
+    await expect(
+      maintenance(store, config).redistill({ selector: "all" }),
+    ).resolves.toMatchObject({ reset_jobs: 1 });
+    expect((await store.readSnapshot()).domain.distillJobs).toMatchObject([
+      { skip_reason: null, state: "pending" },
+    ]);
+  });
+
   it("queues only threads missing a current-key job with --outdated and never resets", async () => {
     const root = await createRoot();
     const config = RepoKnowledgeConfigSchema.parse({
@@ -325,6 +412,129 @@ describe("CanonicalCliRepositoryService", () => {
     expect(jobs).toHaveLength(2);
     expect(new Set(jobs.map((job) => job.distillation_key)).size).toBe(2);
     expect(jobs.map((job) => job.state)).toEqual(["pending", "pending"]);
+  });
+
+  it("does not reset a finished job of the current context with --outdated", async () => {
+    const { config, root, store } = await createIngestedThread();
+    const coordinator = new DistillJobCoordinator(store);
+    const lease = await coordinator.acquireLease({ repo_id: REPOSITORY_ID });
+    await coordinator.fail({
+      ...lease!,
+      failure_kind: "system",
+      last_error: "provider unavailable",
+    });
+
+    await expect(
+      maintenance(new CanonicalTransactionStore(root), config).redistill({
+        selector: "outdated",
+      }),
+    ).resolves.toMatchObject({ created_jobs: 0, reset_jobs: 0, unchanged: 1 });
+  });
+
+  it("queues nothing for a thread of only excluded comments", async () => {
+    const { config, store } = await createIngestedThread(botSnapshot("👍"));
+
+    await expect(
+      maintenance(store, config).redistill({ selector: "all" }),
+    ).resolves.toEqual({
+      created_jobs: 0,
+      reclassified_comments: 0,
+      reset_jobs: 0,
+      selected_threads: 1,
+      unchanged: 1,
+    });
+  });
+
+  it("leaves excluded comments out of the thread's context", async () => {
+    const snapshot = botSnapshot();
+    const [thread] = snapshot.threads;
+    const [comment] = thread!.comments;
+    const { config, store } = await createIngestedThread({
+      ...snapshot,
+      threads: [
+        {
+          ...thread!,
+          comments: [comment!, { ...comment!, body: "👍", id: "comment-2" }],
+        },
+      ],
+    });
+
+    await expect(
+      maintenance(store, config).redistill({ selector: "outdated" }),
+    ).resolves.toMatchObject({ created_jobs: 0, unchanged: 1 });
+  });
+
+  it.each([
+    ["repository", { repo_id: "R_other" }],
+    ["thread", { thread_id: "thread-2" }],
+  ])(
+    "does not take the job of another %s for the thread's own",
+    async (_, owner) => {
+      const { config, store } = await createIngestedThread();
+      readsChanged(store, (snapshot) => ({
+        ...snapshot.domain,
+        distillJobs: snapshot.domain.distillJobs.map((job) => ({
+          ...job,
+          ...owner,
+        })),
+      }));
+
+      await expect(
+        maintenance(store, config).redistill({ selector: "all" }),
+      ).resolves.toMatchObject({ created_jobs: 1, unchanged: 0 });
+    },
+  );
+
+  it.each([
+    ["is missing", () => []],
+    [
+      "belongs to another thread",
+      (comments: Comments) =>
+        comments.map((comment) => ({ ...comment, thread_id: "thread-2" })),
+    ],
+    [
+      "is from another snapshot",
+      (comments: Comments) =>
+        comments.map((comment) => ({
+          ...comment,
+          snapshot_id: "snap_01ARZ3NDEKTSV4RRFFQ69G5FAW",
+        })),
+    ],
+  ])("refuses a thread when its comment %s", async (_, change) => {
+    const { config, store } = await createIngestedThread();
+    readsChanged(store, ({ domain }) => ({
+      ...domain,
+      comments: change(domain.comments),
+    }));
+
+    await expect(
+      maintenance(store, config).redistill({ selector: "all" }),
+    ).rejects.toMatchObject({
+      code: "CLI_REDISTILL_SOURCE_INVALID",
+      message: expect.stringContaining(
+        "thread thread-1 has an incomplete canonical comment set",
+      ),
+    });
+  });
+
+  it("refuses a thread whose comments no longer match its fingerprint", async () => {
+    const { config, store } = await createIngestedThread();
+    readsChanged(store, (snapshot) => ({
+      ...snapshot.domain,
+      comments: snapshot.domain.comments.map((comment) => ({
+        ...comment,
+        body: "Rewritten outside the store.",
+      })),
+    }));
+
+    await expect(
+      maintenance(store, config).redistill({ selector: "all" }),
+    ).rejects.toMatchObject({
+      code: "CLI_REDISTILL_SOURCE_INVALID",
+      message: expect.stringContaining(
+        "thread thread-1 content fingerprint is inconsistent",
+      ),
+    });
   });
 
   it("leaves jobs pending and never invokes a provider when transmission is disabled", async () => {
@@ -383,6 +593,36 @@ async function createKnowledgeFixture() {
   };
 }
 
+/** A store holding one bot review thread and its pending job. */
+async function createIngestedThread(snapshot = botSnapshot()) {
+  const root = await createRoot();
+  const config = RepoKnowledgeConfigSchema.parse({
+    trust: { aiReviewers: { "greptile-apps[bot]": "greptile" } },
+  });
+  await new GitHubIngestService({
+    outputSchemaDigest: OUTPUT_DIGEST,
+    promptDigest: PROMPT_DIGEST,
+    repositoryContext: {},
+    repositoryResolver: new FixedResolver(root),
+    snapshotClient: new OneSnapshotFetcher(snapshot),
+    trust: config.trust,
+  }).ingest({ pr_number: 7, repo: REPOSITORY });
+  return { config, root, store: new CanonicalTransactionStore(root) };
+}
+
+/** Has the store plan mutations on a domain it could not have written. */
+function readsChanged(
+  store: CanonicalTransactionStore,
+  change: (
+    snapshot: CanonicalProjectionSnapshot,
+  ) => CanonicalProjectionSnapshot["domain"],
+): void {
+  vi.spyOn(store, "runLockedMutation").mockImplementation(async (plan) => {
+    const snapshot = await store.readSnapshot();
+    return (await plan({ ...snapshot, domain: change(snapshot) })).value;
+  });
+}
+
 function maintenance(
   store: CanonicalTransactionStore,
   configInput: unknown = {},
@@ -438,11 +678,14 @@ class OneSnapshotFetcher implements CompleteSnapshotFetcher {
   }
 }
 
-function botSnapshot(): CompleteGitHubPullRequestSnapshot {
+function botSnapshot(
+  body = "Use the canonical repository helper.",
+  minute = 1,
+): CompleteGitHubPullRequestSnapshot {
   const comment: GitHubReviewComment = {
     author: actor("Bot", "B_greptile", "greptile-apps[bot]"),
     authorAssociation: "NONE",
-    body: "Use the canonical repository helper.",
+    body,
     createdAt: "2026-08-06T00:00:00.000Z",
     diffHunk: "@@ -1 +1 @@",
     id: "comment-1",
@@ -462,11 +705,11 @@ function botSnapshot(): CompleteGitHubPullRequestSnapshot {
     reviewSummaries: [],
     snapshot: {
       complete: true,
-      observed_at: "2026-08-06T00:01:00.000Z",
+      observed_at: `2026-08-06T00:0${minute}:00.000Z`,
       pr_number: 7,
       repo_id: REPOSITORY_ID,
       review_summary_ids: [],
-      snapshot_id: SNAPSHOT_ID,
+      snapshot_id: `${SNAPSHOT_ID.slice(0, -1)}${minute}`,
       thread_ids: ["thread-1"],
     },
     threads: [

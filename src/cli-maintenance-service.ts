@@ -4,7 +4,11 @@ import {
   normalizeComments,
 } from "./canonical.js";
 import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
-import { CanonicalTransactionStore } from "./canonical-transaction-store.js";
+import {
+  CanonicalTransactionStore,
+  type CanonicalAppendRecordRequest,
+} from "./canonical-transaction-store.js";
+import { asRecord } from "./is-record.js";
 import { computeTrustPolicyDigest } from "./config.js";
 import {
   CommentObservationSchema,
@@ -39,9 +43,9 @@ import {
   computeDistillationInputDigest,
   computeThreadContentFingerprint,
   computeThreadDistillationKey,
+  normalizedActor,
+  normalizedStoredComment,
   reclassifyReviewerIdentity,
-  type NormalizedDistillationActor,
-  type NormalizedDistillationComment,
 } from "./github-snapshot-normalizer.js";
 import { createDomainId } from "./ids.js";
 import type { ProviderPostIngestRunner } from "./ingest-pr-mutation-service.js";
@@ -316,113 +320,23 @@ export class CanonicalCliRepositoryService
       const transactionId = TransactionIdSchema.parse(
         this.nextTransactionId(operation.timestamp),
       );
-      const appendRecords: Array<{
-        readonly record: CanonicalJsonlRecord;
-        readonly targetPath: string;
-      }> = [];
-      let createdJobs = 0;
-      let reclassifiedComments = 0;
-      let resetJobs = 0;
-      let unchanged = 0;
-
-      for (const thread of selected) {
-        const source = currentThreadSource(
-          snapshot,
-          thread,
-          this.config,
-          this.repositoryContext,
-          this.outputSchemaDigest,
-          this.promptDigest,
-          this.trustPolicyDigest,
-        );
-        if (source === null) {
-          unchanged += 1;
-          continue;
-        }
-        for (const change of source.identityChanges) {
-          const observationId = ObservationIdSchema.parse(
-            this.nextObservationId(operation.timestamp),
-          );
-          const payload = CommentObservationSchema.parse({
-            ...change.comment,
-            actor: change.actor,
-            observation_id: observationId,
-            observed_at: operation.recordedAt,
-          });
-          appendRecords.push({
-            record: observationRecord(
-              payload,
-              transactionId,
-              operation.recordedAt,
-            ),
-            targetPath: RAW_COMMENT_PATH,
-          });
-          reclassifiedComments += 1;
-        }
-
-        const existing = snapshot.domain.distillJobs.find(
-          (job) =>
-            job.repo_id === this.repoId &&
-            job.thread_id === thread.thread_id &&
-            job.distillation_key === source.distillationKey,
-        );
-        if (existing === undefined) {
-          appendRecords.push({
-            record: createDistillationJobEventRecord({
-              eventId: EventIdSchema.parse(
-                this.nextEventId(operation.timestamp),
-              ),
-              payload: {
-                distillation_key: source.distillationKey,
-                job_id: JobIdSchema.parse(this.nextJobId(operation.timestamp)),
-                repo_id: this.repoId,
-                thread_id: thread.thread_id,
-              },
-              recordedAt: operation.recordedAt,
-              transactionId,
-              type: DISTILLATION_JOB_CREATED,
-            }),
-            targetPath: DISTILL_JOB_EVENT_PATH,
-          });
-          createdJobs += 1;
-          continue;
-        }
-        // --outdated only fills in missing current-key jobs; a thread whose
-        // M2 prompt/schema/trust digest already produced a job is up to date
-        // and must never be re-queued by this selector.
-        if (request.selector === "outdated") {
-          unchanged += 1;
-          continue;
-        }
-        if (isTerminal(existing)) {
-          appendRecords.push({
-            record: createDistillationJobEventRecord({
-              eventId: EventIdSchema.parse(
-                this.nextEventId(operation.timestamp),
-              ),
-              payload: {
-                distillation_key: existing.distillation_key,
-                job_id: existing.job_id,
-                lease_generation: existing.lease_generation,
-              },
-              recordedAt: operation.recordedAt,
-              transactionId,
-              type: DISTILLATION_JOB_REDISTILL_REQUESTED,
-            }),
-            targetPath: DISTILL_JOB_EVENT_PATH,
-          });
-          resetJobs += 1;
-          continue;
-        }
-        unchanged += 1;
-      }
-
+      const plans = selected.map((thread) =>
+        this.planRedistill(snapshot, thread, request.selector),
+      );
+      const appendRecords = plans.flatMap((plan) =>
+        this.redistillRecords(plan, operation, transactionId),
+      );
+      const countJobs = (kind: RedistillJobChange["kind"]) =>
+        plans.filter((plan) => plan.jobChange.kind === kind).length;
       const value = {
-        created_jobs: createdJobs,
-        reclassified_comments: reclassifiedComments,
-        reset_jobs: resetJobs,
+        created_jobs: countJobs("create"),
+        reclassified_comments: plans.reduce(
+          (sum, plan) => sum + plan.identityChanges.length,
+          0,
+        ),
+        reset_jobs: countJobs("reset"),
         selected_threads: selected.length,
-        unchanged,
+        unchanged: countJobs("none"),
       };
       return appendRecords.length === 0
         ? { transaction: null, value }
@@ -436,6 +350,88 @@ export class CanonicalCliRepositoryService
             value,
           };
     });
+  }
+
+  private planRedistill(
+    snapshot: CanonicalProjectionSnapshot,
+    thread: ThreadObservation,
+    selector: CliRedistillRequest["selector"],
+  ): ThreadRedistillPlan {
+    const source = currentThreadSource(
+      snapshot,
+      thread,
+      this.config,
+      this.repositoryContext,
+      this.outputSchemaDigest,
+      this.promptDigest,
+      this.trustPolicyDigest,
+    );
+    if (source === null) {
+      return { identityChanges: [], jobChange: { kind: "none" } };
+    }
+    return {
+      identityChanges: source.identityChanges,
+      jobChange: redistillJobChange(
+        snapshot,
+        {
+          distillation_key: source.distillationKey,
+          repo_id: this.repoId,
+          thread_id: thread.thread_id,
+        },
+        selector,
+      ),
+    };
+  }
+
+  /** Issues IDs in record order: reclassified comments, then the job event. */
+  private redistillRecords(
+    { identityChanges, jobChange }: ThreadRedistillPlan,
+    operation: ReturnType<typeof operationTime>,
+    transactionId: string,
+  ): readonly CanonicalAppendRecordRequest[] {
+    const commentRecords = identityChanges.map((change) => ({
+      record: observationRecord(
+        CommentObservationSchema.parse({
+          ...change.comment,
+          actor: change.actor,
+          observation_id: ObservationIdSchema.parse(
+            this.nextObservationId(operation.timestamp),
+          ),
+          observed_at: operation.recordedAt,
+        }),
+        transactionId,
+        operation.recordedAt,
+      ),
+      targetPath: RAW_COMMENT_PATH,
+    }));
+    if (jobChange.kind === "none") {
+      return commentRecords;
+    }
+    const event = {
+      eventId: EventIdSchema.parse(this.nextEventId(operation.timestamp)),
+      recordedAt: operation.recordedAt,
+      transactionId,
+    };
+    const record =
+      jobChange.kind === "create"
+        ? createDistillationJobEventRecord({
+            ...event,
+            payload: {
+              ...jobChange.job,
+              job_id: JobIdSchema.parse(this.nextJobId(operation.timestamp)),
+            },
+            type: DISTILLATION_JOB_CREATED,
+          })
+        : createDistillationJobEventRecord({
+            ...event,
+            payload: {
+              distillation_key: jobChange.job.distillation_key,
+              job_id: jobChange.job.job_id,
+              lease_generation: jobChange.job.lease_generation,
+            },
+            type: DISTILLATION_JOB_REDISTILL_REQUESTED,
+          });
+    return [...commentRecords, { record, targetPath: DISTILL_JOB_EVENT_PATH }];
   }
 
   async reconcileDerivedMetadata(): Promise<CliReconcileResult> {
@@ -562,6 +558,41 @@ interface CurrentThreadSource {
   }[];
 }
 
+type NewJobTarget = Pick<
+  DistillJob,
+  "distillation_key" | "repo_id" | "thread_id"
+>;
+
+/** What redistill does with a thread's job for the current context. */
+type RedistillJobChange =
+  | { readonly job: NewJobTarget; readonly kind: "create" }
+  | { readonly job: DistillJob; readonly kind: "reset" }
+  | { readonly kind: "none" };
+
+interface ThreadRedistillPlan {
+  readonly identityChanges: CurrentThreadSource["identityChanges"];
+  readonly jobChange: RedistillJobChange;
+}
+
+function redistillJobChange(
+  snapshot: CanonicalProjectionSnapshot,
+  target: NewJobTarget,
+  selector: CliRedistillRequest["selector"],
+): RedistillJobChange {
+  const existing = snapshot.domain.distillJobs.find(
+    (job) =>
+      job.repo_id === target.repo_id &&
+      job.thread_id === target.thread_id &&
+      job.distillation_key === target.distillation_key,
+  );
+  if (existing === undefined) return { job: target, kind: "create" };
+  // --outdated only fills in missing current-key jobs; a thread whose
+  // M2 prompt/schema/trust digest already produced a job is up to date
+  // and must never be re-queued by this selector.
+  if (selector === "outdated" || !isTerminal(existing)) return { kind: "none" };
+  return { job: existing, kind: "reset" };
+}
+
 function currentThreadSource(
   snapshot: CanonicalProjectionSnapshot,
   thread: ThreadObservation,
@@ -571,42 +602,7 @@ function currentThreadSource(
   promptDigest: string,
   trustPolicyDigest: string,
 ): CurrentThreadSource | null {
-  const commentsById = new Map(
-    snapshot.domain.comments.map((comment) => [comment.comment_id, comment]),
-  );
-  const working = normalizeComments(
-    thread.comment_ids.map((commentId) => {
-      const comment = commentsById.get(commentId);
-      if (
-        comment === undefined ||
-        comment.thread_id !== thread.thread_id ||
-        comment.snapshot_id !== thread.snapshot_id
-      ) {
-        throw new CliMaintenanceError(
-          "CLI_REDISTILL_SOURCE_INVALID",
-          `thread ${thread.thread_id} has an incomplete canonical comment set`,
-        );
-      }
-      const actor = reclassifyReviewerIdentity(comment.actor, config.trust);
-      const normalized: NormalizedDistillationComment = {
-        body: comment.body,
-        createdAt: comment.created_at,
-        ...(comment.diff_hunk === undefined
-          ? {}
-          : { diffHunk: comment.diff_hunk }),
-        id: comment.comment_id,
-        updatedAt: comment.updated_at,
-      };
-      return {
-        actor,
-        comment,
-        createdAt: comment.created_at,
-        excluded: classifyCommentExclusion(comment.body, actor) !== null,
-        id: comment.comment_id,
-        normalized,
-      };
-    }),
-  );
+  const working = reclassifiedComments(snapshot, thread, config);
   const included = working.filter((item) => !item.excluded);
   if (included.length === 0) return null;
   const normalizedComments = included.map((item) => item.normalized);
@@ -622,18 +618,8 @@ function currentThreadSource(
       `thread ${thread.thread_id} content fingerprint is inconsistent`,
     );
   }
-  const normalizedActors: NormalizedDistillationActor[] = included.map(
-    ({ actor }) => ({
-      actor_id: actor.actor_id ?? null,
-      actor_kind: actor.actor_kind,
-      authorAssociation: actor.author_association ?? null,
-      login: actor.login,
-      provider: actor.provider,
-      trust: actor.trust,
-    }),
-  );
   const distillationInputDigest = computeDistillationInputDigest({
-    normalizedActors,
+    normalizedActors: included.map(({ actor }) => normalizedActor(actor)),
     normalizedComments,
     path: thread.path ?? null,
     repositoryContext,
@@ -655,37 +641,63 @@ function currentThreadSource(
   };
 }
 
-function selectRedistillThreads(
+/** The thread's comments, with each author judged by today's trust config. */
+function reclassifiedComments(
+  snapshot: CanonicalProjectionSnapshot,
+  thread: ThreadObservation,
+  config: RepoKnowledgeConfig,
+) {
+  const commentsById = new Map(
+    snapshot.domain.comments.map((comment) => [comment.comment_id, comment]),
+  );
+  return normalizeComments(
+    thread.comment_ids.map((commentId) => {
+      const comment = commentsById.get(commentId);
+      if (
+        comment === undefined ||
+        comment.thread_id !== thread.thread_id ||
+        comment.snapshot_id !== thread.snapshot_id
+      ) {
+        throw new CliMaintenanceError(
+          "CLI_REDISTILL_SOURCE_INVALID",
+          `thread ${thread.thread_id} has an incomplete canonical comment set`,
+        );
+      }
+      const actor = reclassifyReviewerIdentity(comment.actor, config.trust);
+      return {
+        actor,
+        comment,
+        createdAt: comment.created_at,
+        excluded: classifyCommentExclusion(comment.body, actor) !== null,
+        id: comment.comment_id,
+        normalized: normalizedStoredComment(comment),
+      };
+    }),
+  );
+}
+
+function selectedThreadIds(
   snapshot: CanonicalProjectionSnapshot,
   repoId: string,
   request: CliRedistillRequest,
-): ThreadObservation[] {
-  const currentIds = new Set(
-    currentPullRequestSnapshots(snapshot, repoId).flatMap((item) => [
-      ...item.thread_ids,
-      ...item.review_summary_ids,
-    ]),
-  );
-  let selectedIds: Set<string>;
+  currentIds: ReadonlySet<string>,
+): ReadonlySet<string> {
   switch (request.selector) {
     case "all":
     case "outdated":
-      selectedIds = currentIds;
-      break;
+      return currentIds;
     case "author":
-      selectedIds = new Set(
+      return new Set(
         snapshot.domain.comments
           .filter((comment) => comment.actor.login === request.author)
           .map((comment) => comment.thread_id),
       );
-      break;
     case "failed":
-      selectedIds = new Set(
+      return new Set(
         snapshot.domain.distillJobs
           .filter((job) => job.repo_id === repoId && job.state === "failed")
           .map((job) => job.thread_id),
       );
-      break;
     case "prompt-version": {
       const knowledgeIds = new Set(
         snapshot.knowledge
@@ -697,7 +709,7 @@ function selectRedistillThreads(
           )
           .map((document) => String(document.frontmatter.id)),
       );
-      selectedIds = new Set(
+      return new Set(
         snapshot.domain.evidence
           .filter(
             (evidence) =>
@@ -706,9 +718,22 @@ function selectRedistillThreads(
           )
           .map((evidence) => evidence.thread_id),
       );
-      break;
     }
   }
+}
+
+function selectRedistillThreads(
+  snapshot: CanonicalProjectionSnapshot,
+  repoId: string,
+  request: CliRedistillRequest,
+): ThreadObservation[] {
+  const currentIds = new Set(
+    currentPullRequestSnapshots(snapshot, repoId).flatMap((item) => [
+      ...item.thread_ids,
+      ...item.review_summary_ids,
+    ]),
+  );
+  const selectedIds = selectedThreadIds(snapshot, repoId, request, currentIds);
   return snapshot.domain.threads
     .filter(
       (thread) =>
@@ -896,10 +921,4 @@ function operationTime(
     throw new TypeError("CLI operation clock is invalid");
   }
   return { recordedAt: new Date(timestamp).toISOString(), timestamp };
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }

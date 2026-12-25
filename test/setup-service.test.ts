@@ -86,6 +86,7 @@ describe("guided setup service", () => {
       ],
     });
     const confirmations: string[] = [];
+    const trustQuestions: object[] = [];
     const progress: string[] = [];
 
     const result = await current.service.run(
@@ -93,6 +94,7 @@ describe("guided setup service", () => {
       {
         async confirm(request) {
           confirmations.push(request.id);
+          if (request.id === "trust.U_alice") trustQuestions.push(request);
           return request.id === "trust.U_alice";
         },
         progress(update) {
@@ -105,6 +107,13 @@ describe("guided setup service", () => {
       "transmission.provider",
       "transmission.host-assisted",
       "trust.U_alice",
+    ]);
+    expect(trustQuestions).toEqual([
+      {
+        defaultValue: false,
+        id: "trust.U_alice",
+        message: "Trust human reviewer alice (U_alice, 4 observed comment(s))?",
+      },
     ]);
     expect(progress).toEqual([
       "setup.resolve:started",
@@ -740,7 +749,13 @@ describe("guided setup service", () => {
         { repo: REPOSITORY, workspacePath: current.workspacePath },
         { confirm: async () => false },
       ),
-    ).rejects.toMatchObject({ code: "SETUP_REPOSITORY_MISMATCH" });
+    ).rejects.toMatchObject({
+      code: "SETUP_REPOSITORY_MISMATCH",
+      details: { requested: REPOSITORY, workspace: current.workspacePath },
+      message: expect.stringContaining(
+        `workspace ${current.workspacePath} is already mapped to other/repository`,
+      ),
+    });
 
     expect(await loadRepoKnowledgeConfig(current.configPath)).toEqual(before);
     expect(current.prepareRepository).not.toHaveBeenCalled();
@@ -816,6 +831,11 @@ describe("setup trust candidates", () => {
       trust: { trustedLogins: ["alice", "first-alias"] },
     });
 
+    expect(
+      collectSetupTrustCandidates(comments.toReversed(), config).map(
+        ({ actorId }) => actorId,
+      ),
+    ).toEqual(["U_alice", "U_alias"]);
     expect(collectSetupTrustCandidates(comments, config)).toEqual([
       {
         actorId: "U_alice",

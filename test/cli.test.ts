@@ -790,7 +790,29 @@ describe("repo-knowledge CLI", () => {
     });
   });
 
+  it("puts only the given options in an edit's patch", () => {
+    const patchOf = (...options: readonly string[]) => {
+      const command = parseRepoKnowledgeCliArguments(
+        ["edit", KNOWLEDGE_ID, ...options],
+        true,
+      );
+      return command.kind === "edit" ? command.patch : null;
+    };
+
+    expect(patchOf("--category", "test")).toStrictEqual({
+      category: "test",
+    });
+    expect(patchOf("--severity", "should")).toStrictEqual({
+      severity: "should",
+    });
+    expect(() => patchOf("--category", "unknown")).toThrow("category");
+    expect(() => patchOf("--severity", "unknown")).toThrow("severity");
+    expect(() => patchOf()).toThrow("at least one patch option");
+  });
+
   it.each([
+    [["edit", "--rule", "Rule"], "edit "],
+    [["edit", KNOWLEDGE_ID, "extra", "--rule", "Rule"], "edit "],
     [["setup", "--json=false"], "--json does not accept a value"],
     [["setup", "--json", "--json"], "--json was repeated"],
     [

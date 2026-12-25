@@ -521,40 +521,25 @@ function parseEdit(args: readonly string[]): ParsedCliCommand {
     values: ["repo", "workspace", "category", "detail", "rule", "severity"],
   });
   assertPositionalCount(parsed, 1, 1, "edit");
-  const patch: Record<string, unknown> = {};
-  setParsedPatchValue(
-    patch,
-    "category",
-    parsed.values.get("category"),
-    KnowledgeCategorySchema,
-  );
-  setParsedPatchValue(
-    patch,
-    "detail",
-    parsed.values.get("detail"),
-    NonEmptyStringSchema,
-  );
-  setParsedPatchValue(
-    patch,
-    "rule",
-    parsed.values.get("rule"),
-    NonEmptyStringSchema,
-  );
-  setParsedPatchValue(
-    patch,
-    "severity",
-    parsed.values.get("severity"),
-    SeveritySchema,
-  );
-  const scopes = parsed.repeated.get("scope");
-  if (scopes !== undefined) patch.scope = scopes;
+  const category = optionalValue(parsed, "category", KnowledgeCategorySchema);
+  const detail = optionalValue(parsed, "detail", NonEmptyStringSchema);
+  const rule = optionalValue(parsed, "rule", NonEmptyStringSchema);
+  const severity = optionalValue(parsed, "severity", SeveritySchema);
+  const scope = parsed.repeated.get("scope");
+  const patch: KnowledgeRevisionPatch = {
+    ...(category === undefined ? {} : { category }),
+    ...(detail === undefined ? {} : { detail }),
+    ...(rule === undefined ? {} : { rule }),
+    ...(severity === undefined ? {} : { severity }),
+    ...(scope === undefined ? {} : { scope: [...scope] }),
+  };
   if (Object.keys(patch).length === 0) {
     throw usage("edit requires at least one patch option");
   }
   return {
     id: parseSchema(KnowledgeIdSchema, parsed.positionals[0], "knowledge ID"),
     kind: "edit",
-    patch: patch as KnowledgeRevisionPatch,
+    patch,
     selection: selection(parsed),
   };
 }
@@ -779,35 +764,51 @@ function parsePurgeCriteria(
   }
 }
 
-interface CollectedOptions {
-  readonly booleans: Set<string>;
-  readonly repeated: Map<string, string[]>;
-  readonly values: Map<string, string>;
-}
+/** One option as written, before it is checked against the earlier ones. */
+type OptionToken =
+  | { readonly kind: "boolean"; readonly name: string }
+  | {
+      readonly kind: "repeated" | "single";
+      readonly name: string;
+      readonly value: string;
+      /** Whether the value was the next token instead of following `=`. */
+      readonly valueIsNextToken: boolean;
+    };
 
 function parseOptions(
   args: readonly string[],
   definition: OptionDefinition,
 ): ParsedOptions {
-  const parsed: CollectedOptions = {
-    booleans: new Set(),
-    repeated: new Map(),
-    values: new Map(),
-  };
+  const booleans = new Set<string>();
+  const repeated = new Map<string, readonly string[]>();
+  const values = new Map<string, string>();
   const positionals: string[] = [];
   let positionalOnly = false;
   for (let index = 0; index < args.length; index += 1) {
     const token = args[index]!;
     if (token === "--") {
       positionalOnly = true;
-    } else if (positionalOnly || !token.startsWith("--")) {
+      continue;
+    }
+    if (positionalOnly || !token.startsWith("--")) {
       assertPositionalToken(token, positionalOnly);
       positionals.push(token);
-    } else {
-      index += collectOption(args, index, definition, parsed);
+      continue;
     }
+    const option = readOption(args, index, definition);
+    const { name } = option;
+    if (option.kind === "repeated") {
+      repeated.set(name, [...(repeated.get(name) ?? []), option.value]);
+    } else if (booleans.has(name) || values.has(name)) {
+      throw usage(`--${name} was repeated`);
+    } else if (option.kind === "boolean") {
+      booleans.add(name);
+    } else {
+      values.set(name, option.value);
+    }
+    if (option.kind !== "boolean" && option.valueIsNextToken) index += 1;
   }
-  return { ...parsed, positionals };
+  return { booleans, positionals, repeated, values };
 }
 
 function assertPositionalToken(token: string, positionalOnly: boolean): void {
@@ -816,22 +817,18 @@ function assertPositionalToken(token: string, positionalOnly: boolean): void {
   }
 }
 
-/** Returns the number of additional tokens consumed by this option. */
-function collectOption(
+function readOption(
   args: readonly string[],
   index: number,
   definition: OptionDefinition,
-  parsed: CollectedOptions,
-): number {
+): OptionToken {
   const token = args[index]!;
   const equal = token.indexOf("=");
   const name = token.slice(2, equal < 0 ? undefined : equal);
   if (name.length === 0) throw usage("empty option name");
   if (definition.booleans?.includes(name)) {
     if (equal >= 0) throw usage(`--${name} does not accept a value`);
-    if (parsed.booleans.has(name)) throw usage(`--${name} was repeated`);
-    parsed.booleans.add(name);
-    return 0;
+    return { kind: "boolean", name };
   }
   const repeated = definition.repeated?.includes(name) === true;
   if (!repeated && !definition.values?.includes(name)) {
@@ -842,24 +839,12 @@ function collectOption(
       ? token.slice(equal + 1)
       : requireOptionValue(args, index + 1, name);
   if (value.length === 0) throw usage(`--${name} requires a value`);
-  collectOptionValue(parsed, name, value, repeated);
-  return equal >= 0 ? 0 : 1;
-}
-
-function collectOptionValue(
-  parsed: CollectedOptions,
-  name: string,
-  value: string,
-  repeated: boolean,
-): void {
-  if (repeated) {
-    const existing = parsed.repeated.get(name) ?? [];
-    existing.push(value);
-    parsed.repeated.set(name, existing);
-    return;
-  }
-  if (parsed.values.has(name)) throw usage(`--${name} was repeated`);
-  parsed.values.set(name, value);
+  return {
+    kind: repeated ? "repeated" : "single",
+    name,
+    value,
+    valueIsNextToken: equal < 0,
+  };
 }
 
 function requireOptionValue(
@@ -941,15 +926,15 @@ function parseSchema<T>(
   return parsed.data as T;
 }
 
-function setParsedPatchValue<T>(
-  patch: Record<string, unknown>,
+function optionalValue<T>(
+  parsed: Pick<ParsedOptions, "values">,
   name: string,
-  value: string | undefined,
   schema: {
     safeParse(value: unknown): { data?: T; error?: Error; success: boolean };
   },
-): void {
-  if (value !== undefined) patch[name] = parseSchema(schema, value, name);
+): T | undefined {
+  const value = parsed.values.get(name);
+  return value === undefined ? undefined : parseSchema(schema, value, name);
 }
 
 function usage(message: string, cause?: unknown): RepoKnowledgeCliError {

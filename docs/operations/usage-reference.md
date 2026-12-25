@@ -37,6 +37,7 @@ repository を位置引数と `--repo` の両方で指定しないでくださ�
 
 `redistill --outdated` は現在の prompt、schema、trust policy に対応する job がない thread だけを対象にします。
 既存 job の強制リセットには使えません。
+編集してから元に戻したコメントや、いったん消えてから戻った thread の job は、取り込みの時点で `skipped`（`superseded_context` または `source_removed`）になっています。通常の `distill` では処理されないため、`redistill --all` か `--author` で再度 queue に入れてください。
 再処理待ちの job は、選択した Provider Adapter または host-assisted の経路で処理してください。
 失敗した job は通常の `distill` だけでは再処理されません。canonical `events/distillation.jsonl` の `last_error` と provider の診断を確認して原因を直し、`repo-knowledge redistill owner/repository --failed` で再度 queue に入れた後、`repo-knowledge distill owner/repository` を実行します。
 active rule がなく失敗した job だけが残る場合、MCP の `readiness.state` は `learning` のままで、`next_action` がこの復旧手順を示します。

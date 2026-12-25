@@ -388,6 +388,41 @@ export class GuidedSetupService {
         return setupConfig(current, repository, transmission);
       },
     );
+    const rollback = () =>
+      rollbackConfig(
+        this.dependencies,
+        storage.configPath,
+        config,
+        configBeforeSetup,
+      );
+    await this.prepareStore(repository, prompt, rollback);
+    await this.runPreflight(repository, prompt, rollback);
+
+    const now = this.clock().toISOString();
+    state ??= {
+      created_at: now,
+      initial_since: initialSince,
+      phase: "configured",
+      repo_id: repository.repoId,
+      repository: repository.currentName,
+      schema_version: 1,
+      updated_at: now,
+      workspace_path: repository.workspacePath ?? null,
+    };
+    state = await stateStore.write({
+      ...state,
+      repository: repository.currentName,
+      updated_at: now,
+      workspace_path: repository.workspacePath ?? state.workspace_path,
+    });
+    return { config, state };
+  }
+
+  private async prepareStore(
+    repository: RepositoryResolution,
+    prompt: GuidedSetupPrompt,
+    rollback: () => Promise<void>,
+  ): Promise<void> {
     await runSetupActivity(
       prompt,
       "setup.prepare",
@@ -396,12 +431,7 @@ export class GuidedSetupService {
         try {
           await this.dependencies.prepareRepository(repository);
         } catch (error) {
-          await rollbackConfig(
-            this.dependencies,
-            storage.configPath,
-            config,
-            configBeforeSetup,
-          );
+          await rollback();
           throw new GuidedSetupError(
             "SETUP_PREPARATION_FAILED",
             "repository preparation failed; config changes were rolled back",
@@ -411,6 +441,13 @@ export class GuidedSetupService {
         }
       },
     );
+  }
+
+  private async runPreflight(
+    repository: RepositoryResolution,
+    prompt: GuidedSetupPrompt,
+    rollback: () => Promise<void>,
+  ): Promise<void> {
     try {
       await runSetupActivity(
         prompt,
@@ -432,12 +469,7 @@ export class GuidedSetupService {
         },
       );
     } catch (error) {
-      await rollbackConfig(
-        this.dependencies,
-        storage.configPath,
-        config,
-        configBeforeSetup,
-      );
+      await rollback();
       if (error instanceof GuidedSetupError) throw error;
       throw new GuidedSetupError(
         "SETUP_DOCTOR_FAILED",
@@ -446,25 +478,6 @@ export class GuidedSetupService {
         { cause: error },
       );
     }
-
-    const now = this.clock().toISOString();
-    state ??= {
-      created_at: now,
-      initial_since: initialSince,
-      phase: "configured",
-      repo_id: repository.repoId,
-      repository: repository.currentName,
-      schema_version: 1,
-      updated_at: now,
-      workspace_path: repository.workspacePath ?? null,
-    };
-    state = await stateStore.write({
-      ...state,
-      repository: repository.currentName,
-      updated_at: now,
-      workspace_path: repository.workspacePath ?? state.workspace_path,
-    });
-    return { config, state };
   }
 
   private async syncInitial(
@@ -519,21 +532,7 @@ export class GuidedSetupService {
       "Finding human reviewer trust candidates",
       () => this.dependencies.readTrustCandidates(repository, config),
     );
-    const selected: SetupTrustCandidate[] = [];
-    for (const candidate of candidates) {
-      if (candidate.alreadyTrusted) continue;
-      if (
-        await prompt.confirm({
-          defaultValue: false,
-          id: `trust.${candidate.actorId}`,
-          message:
-            `Trust human reviewer ${candidate.login} (${candidate.actorId}, ` +
-            `${String(candidate.commentCount)} observed comment(s))?`,
-        })
-      ) {
-        selected.push(candidate);
-      }
-    }
+    const selected = await selectTrustedReviewers(candidates, prompt);
 
     let configBeforeTrust = config;
     if (selected.length > 0) {
@@ -541,20 +540,7 @@ export class GuidedSetupService {
         storage.configPath,
         (current) => {
           configBeforeTrust = current;
-          return {
-            ...current,
-            trust: {
-              ...current.trust,
-              trustedActorIds: sortAndDedupeStrings([
-                ...current.trust.trustedActorIds,
-                ...selected.map((candidate) => candidate.actorId),
-              ]),
-              trustedLogins: sortAndDedupeStrings([
-                ...current.trust.trustedLogins,
-                ...selected.map((candidate) => candidate.login),
-              ]),
-            },
-          };
+          return withTrustedReviewers(current, selected);
         },
       );
     }
@@ -656,42 +642,37 @@ export function collectSetupTrustCandidates(
   comments: readonly CommentObservation[],
   config: RepoKnowledgeConfig,
 ): readonly SetupTrustCandidate[] {
-  const humans = comments.filter(isSetupHumanObservation);
-  const actorsByLogin = new Map<string, Set<string>>();
-  for (const comment of humans) {
-    const actorId = comment.actor.actor_id!;
-    const login = comment.actor.login!;
-    addSetValue(actorsByLogin, login, actorId);
-  }
-
-  const observationsByActor = new Map<
-    string,
-    Array<{ login: string; observedAt: string; updatedAt: string }>
-  >();
-  for (const comment of humans) {
-    const actorId = comment.actor.actor_id!;
-    const login = comment.actor.login!;
-    if (actorsByLogin.get(login)?.size !== 1) continue;
-    const observations = observationsByActor.get(actorId) ?? [];
-    observations.push({
-      login,
-      observedAt: comment.observed_at,
-      updatedAt: comment.updated_at,
-    });
-    observationsByActor.set(actorId, observations);
-  }
-  return [...observationsByActor.entries()]
-    .map(([actorId, observations]): SetupTrustCandidate => {
+  const observations = comments
+    .filter(isSetupHumanObservation)
+    .map(({ actor, observed_at, updated_at }) => ({
+      actorId: actor.actor_id!,
+      login: actor.login!,
+      observedAt: observed_at,
+      updatedAt: updated_at,
+    }));
+  const ambiguousLogins = new Set(
+    [...Map.groupBy(observations, ({ login }) => login)]
+      .filter(([, own]) => new Set(own.map(({ actorId }) => actorId)).size > 1)
+      .map(([login]) => login),
+  );
+  const observationsByActor = Map.groupBy(
+    observations.filter(({ login }) => !ambiguousLogins.has(login)),
+    ({ actorId }) => actorId,
+  );
+  return [...observationsByActor]
+    .map(([actorId, ownObservations]): SetupTrustCandidate => {
       const aliases = sortAndDedupeStrings(
-        observations.map((observation) => observation.login),
+        ownObservations.map(({ login }) => login),
       );
-      const current = [...observations].sort(compareHumanObservations).at(-1)!;
+      const current = ownObservations
+        .toSorted(compareHumanObservations)
+        .at(-1)!;
       return {
         actorId,
         alreadyTrusted:
           config.trust.trustedActorIds.includes(actorId) ||
           aliases.some((login) => config.trust.trustedLogins.includes(login)),
-        commentCount: observations.length,
+        commentCount: ownObservations.length,
         login: current.login,
       };
     })
@@ -765,6 +746,48 @@ function initialSyncRequest(
   }
   return {
     since: ALL_HISTORY_SYNC_BOUNDARY,
+  };
+}
+
+async function selectTrustedReviewers(
+  candidates: readonly SetupTrustCandidate[],
+  prompt: GuidedSetupPrompt,
+): Promise<readonly SetupTrustCandidate[]> {
+  const selected: SetupTrustCandidate[] = [];
+  for (const candidate of candidates) {
+    if (candidate.alreadyTrusted) continue;
+    if (
+      await prompt.confirm({
+        defaultValue: false,
+        id: `trust.${candidate.actorId}`,
+        message:
+          `Trust human reviewer ${candidate.login} (${candidate.actorId}, ` +
+          `${String(candidate.commentCount)} observed comment(s))?`,
+      })
+    ) {
+      selected.push(candidate);
+    }
+  }
+  return selected;
+}
+
+function withTrustedReviewers(
+  config: RepoKnowledgeConfig,
+  reviewers: readonly SetupTrustCandidate[],
+): RepoKnowledgeConfig {
+  return {
+    ...config,
+    trust: {
+      ...config.trust,
+      trustedActorIds: sortAndDedupeStrings([
+        ...config.trust.trustedActorIds,
+        ...reviewers.map((reviewer) => reviewer.actorId),
+      ]),
+      trustedLogins: sortAndDedupeStrings([
+        ...config.trust.trustedLogins,
+        ...reviewers.map((reviewer) => reviewer.login),
+      ]),
+    },
   };
 }
 
@@ -892,6 +915,24 @@ async function readProviderModel(
   }
 }
 
+function assertWorkspaceUnclaimed(
+  config: RepoKnowledgeConfig,
+  { currentName, workspacePath }: RepositoryResolution,
+): void {
+  if (workspacePath === undefined) return;
+  const mapped = config.workspaceMappings[workspacePath];
+  if (
+    mapped !== undefined &&
+    mapped.toLocaleLowerCase("en-US") !== currentName.toLocaleLowerCase("en-US")
+  ) {
+    throw new GuidedSetupError(
+      "SETUP_REPOSITORY_MISMATCH",
+      `workspace ${workspacePath} is already mapped to ${mapped}`,
+      { requested: currentName, workspace: workspacePath },
+    );
+  }
+}
+
 /** Applies chosen global opt-ins and repository selection while preserving overrides. */
 function setupConfig(
   current: RepoKnowledgeConfig,
@@ -905,20 +946,7 @@ function setupConfig(
   },
 ): unknown {
   const workspacePath = repository.workspacePath;
-  if (workspacePath !== undefined) {
-    const mapped = current.workspaceMappings[workspacePath];
-    if (
-      mapped !== undefined &&
-      mapped.toLocaleLowerCase("en-US") !==
-        repository.currentName.toLocaleLowerCase("en-US")
-    ) {
-      throw new GuidedSetupError(
-        "SETUP_REPOSITORY_MISMATCH",
-        `workspace ${workspacePath} is already mapped to ${mapped}`,
-        { requested: repository.currentName, workspace: workspacePath },
-      );
-    }
-  }
+  assertWorkspaceUnclaimed(current, repository);
   return {
     ...current,
     defaultRepo: current.defaultRepo ?? repository.currentName,
@@ -1112,14 +1140,4 @@ function isExternalAssociation(value: string | undefined): boolean {
     value === "FIRST_TIME_CONTRIBUTOR" ||
     value === "FIRST_TIMER"
   );
-}
-
-function addSetValue(
-  target: Map<string, Set<string>>,
-  key: string,
-  value: string,
-): void {
-  const values = target.get(key) ?? new Set<string>();
-  values.add(value);
-  target.set(key, values);
 }
