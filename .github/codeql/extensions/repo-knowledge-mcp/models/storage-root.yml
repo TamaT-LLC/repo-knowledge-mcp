@@ -1,0 +1,14 @@
+# 保存先の REPO_KNOWLEDGE_HOME は、CLI と MCP server を起動する利用者本人が決める。
+# どのディレクトリを選んでもよい設定なので、js/path-injection に限って信頼する。
+# 他の環境変数、引数、ファイル、通信から来たパスは、これまでどおり検査される。
+# REPO_KNOWLEDGE_HOME に信頼できない値を連結したパスも、その値の側から検出される。
+extensions:
+  - addsTo:
+      pack: codeql/javascript-all
+      extensible: barrierModel
+    data:
+      - [
+          "global",
+          "Member[process].Member[env].Member[REPO_KNOWLEDGE_HOME]",
+          "path-injection",
+        ]

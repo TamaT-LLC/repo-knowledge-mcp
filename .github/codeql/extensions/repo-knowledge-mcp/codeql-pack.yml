@@ -1,0 +1,8 @@
+# CodeQL の default setup は .github/codeql/extensions/ の model pack を自動で読み込む。
+name: tamat-llc/repo-knowledge-mcp-codeql-models
+version: 0.0.1
+library: true
+extensionTargets:
+  codeql/javascript-all: "*"
+dataExtensions:
+  - models/**/*.yml
