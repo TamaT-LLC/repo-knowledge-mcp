@@ -134,10 +134,15 @@ function renderConversationReview(conversation: ConversationReview): string[] {
       ...renderComparedRule(conversation.current_rule),
     );
   }
+  const aboutCurrentRule = conversation.compared_text === "current_rule";
+  const conflictLine = (other: string, newer: "other" | "this") =>
+    aboutCurrentRule
+      ? `The current rule conflicts with ${other} · newer evidence: ${newer === "this" ? "the current rule" : "the other rule"} · this proposal was not compared with it`
+      : `WARNING: conflicts with ${other} · recommended: ${newer === "this" ? "this rule" : "the other rule"} (newer evidence)`;
   for (const conflict of conversation.conflicts) {
     lines.push(
       "",
-      `WARNING: conflicts with another rule · recommended: ${newerLabel(conflict.newer)}`,
+      conflictLine("another rule", conflict.newer),
       ...renderComparedRule(conflict.other),
     );
   }
@@ -147,8 +152,10 @@ function renderConversationReview(conversation: ConversationReview): string[] {
     lines.push(
       "",
       relation.newer === null
-        ? "Similar rule in another store"
-        : `WARNING: conflicts with a rule in another store · recommended: ${newerLabel(relation.newer)}`,
+        ? aboutCurrentRule
+          ? "Rule in another store similar to the current rule"
+          : "Similar rule in another store"
+        : conflictLine("a rule in another store", relation.newer),
       ...(other.state === "found"
         ? renderComparedRule(other.rule)
         : [
@@ -186,19 +193,18 @@ function renderConversationReview(conversation: ConversationReview): string[] {
       `Note: repoPolicies refuses transmission for ${terminalList(conversation.unrecorded_conflicts)}, so conflicts between its rules and global rules are not recorded and get_rules returns both.`,
     );
   }
-  if (conversation.unreadable_stores.length > 0) {
+  if (!conversation.stores_listed) {
+    lines.push(
+      "",
+      "Note: the other stores could not be listed, so conflicts recorded there may not be shown; run repo-knowledge doctor.",
+    );
+  } else if (conversation.unreadable_stores.length > 0) {
     lines.push(
       "",
       `Note: ${terminalList(conversation.unreadable_stores)} could not be read, so conflicts recorded there are not shown; run repo-knowledge doctor.`,
     );
   }
   return lines;
-}
-
-function newerLabel(newer: "other" | "this"): string {
-  return newer === "this"
-    ? "this rule (newer evidence)"
-    : "the other rule (newer evidence)";
 }
 
 function relatedRuleLine(

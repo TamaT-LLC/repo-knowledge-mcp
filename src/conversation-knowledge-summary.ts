@@ -92,49 +92,55 @@ export function openConflicts(
 }
 
 /** True when some rule could be held, so the thresholds have to be read. */
-export function hasProposedConversationKnowledge(
-  snapshot: Pick<CanonicalProjectionSnapshot, "knowledge">,
+export function hasHoldableKnowledge(
+  snapshot: CanonicalProjectionSnapshot,
 ): boolean {
-  return snapshot.knowledge.some(({ frontmatter }) =>
-    isProposedConversationKnowledge(frontmatter),
-  );
+  return holdableKnowledge(snapshot).length > 0;
 }
 
-function isProposedConversationKnowledge(
-  frontmatter: KnowledgeFrontmatter,
-): boolean {
-  return (
-    frontmatter.status === "proposed" && isConversationKnowledge(frontmatter)
+/**
+ * The rules the thresholds decide about: proposed conversation rules. One
+ * that a pull-request review also supports is never held, as the thresholds
+ * are about conversations alone.
+ */
+function holdableKnowledge(
+  snapshot: CanonicalProjectionSnapshot,
+): KnowledgeFrontmatter[] {
+  const reviewed = new Set(
+    snapshot.domain.evidence
+      .filter((item) => item.status === "active")
+      .map((item) => item.knowledge_id),
   );
+  return snapshot.knowledge
+    .map((document) => document.frontmatter)
+    .filter(
+      (frontmatter) =>
+        frontmatter.status === "proposed" &&
+        isConversationKnowledge(frontmatter) &&
+        !reviewed.has(frontmatter.id),
+    );
 }
 
 /**
  * Proposed conversation rules below the thresholds (design: 保留), which the
  * review inbox leaves out. Decided at every read and never stored, so a new
- * threshold applies at once. A rule that a pull-request review also supports
- * is not held: the thresholds are about conversations alone.
+ * threshold applies at once.
  */
 export function heldKnowledgeIds(
   snapshot: CanonicalProjectionSnapshot,
   storeId: string,
   thresholds: ConversationThresholds,
 ): Set<string> {
-  const { conversationCounts, evidence } = snapshot.domain;
   const counts = new Map(
-    conversationCounts.map((entry) => [entry.knowledge_id, entry]),
-  );
-  const reviewed = new Set(
-    evidence
-      .filter((item) => item.status === "active")
-      .map((item) => item.knowledge_id),
+    snapshot.domain.conversationCounts.map((entry) => [
+      entry.knowledge_id,
+      entry,
+    ]),
   );
   return new Set(
-    snapshot.knowledge
-      .map((document) => document.frontmatter)
+    holdableKnowledge(snapshot)
       .filter(
         (frontmatter) =>
-          isProposedConversationKnowledge(frontmatter) &&
-          !reviewed.has(frontmatter.id) &&
           !meetsThreshold(
             counts.get(frontmatter.id) ?? thresholdCounts([]),
             storeId,
