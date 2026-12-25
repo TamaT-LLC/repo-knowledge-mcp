@@ -1,6 +1,7 @@
 import type { CommandIo } from "./command-io.js";
 import { resolve } from "node:path";
 
+import { readJsonInput } from "./read-json-input.js";
 import { isConversationGoldenBaseline } from "./conversation-golden-baseline.js";
 import {
   ConversationQualityThresholdsSchema,
@@ -22,7 +23,6 @@ import {
   assertQualityGateBaselineBinding,
   evaluateQualityGate,
 } from "./quality-gate.js";
-import { readJsonInput } from "./read-json-input.js";
 
 export async function runGoldenCli(
   argv: readonly string[],

@@ -1,5 +1,5 @@
 import type { CommandIo } from "./command-io.js";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { AnthropicProviderAdapter } from "./anthropic-provider.js";
@@ -12,7 +12,6 @@ import {
   createRecordedPredictionProvider,
   type BaselinePredictionProvider,
 } from "./golden-baseline.js";
-import { readJsonInput } from "./read-json-input.js";
 
 const USAGE = [
   "Usage:",
@@ -53,12 +52,10 @@ export async function runGoldenBaselineCli(
   try {
     const parsed = parseArguments(argv);
     assertLiveModePreconditions(parsed, env);
-    const corpus = await readJsonInput(parsed.corpusPath);
+    const corpus = await readJson(parsed.corpusPath);
     const prompt = await loadDistillationPrompt(resolve(parsed.promptPath));
     const trust = TrustConfigSchema.parse(
-      parsed.trustPath === undefined
-        ? {}
-        : await readJsonInput(parsed.trustPath),
+      parsed.trustPath === undefined ? {} : await readJson(parsed.trustPath),
     );
     const { measuredAt, predictionProvider } = await buildProvider(
       parsed,
@@ -229,7 +226,7 @@ async function buildProvider(
     };
   }
   const provider = createRecordedPredictionProvider(
-    await readJsonInput(parsed.replayPath!),
+    await readJson(parsed.replayPath!),
   );
   const corpusId = (corpus as { corpus_id?: unknown }).corpus_id;
   if (provider.recorded.corpus_id !== corpusId) {
@@ -242,4 +239,8 @@ async function buildProvider(
     measuredAt: provider.recorded.recorded_at,
     predictionProvider: provider,
   };
+}
+
+async function readJson(path: string): Promise<unknown> {
+  return JSON.parse(await readFile(resolve(path), "utf8")) as unknown;
 }
