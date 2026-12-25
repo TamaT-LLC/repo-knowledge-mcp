@@ -1,5 +1,5 @@
 {
-  "corpus_id": "conversation-corpus-2026-12-24",
+  "corpus_id": "conversation-corpus-2026-12-25",
   "outputs": {
     "repeated-correction": {
       "candidates": [
@@ -249,6 +249,10 @@
       ],
       "skip_reason": null
     },
+    "context-beyond-the-cut": {
+      "candidates": [],
+      "skip_reason": "insufficient_context"
+    },
     "imperative-in-context": {
       "candidates": [
         {
@@ -376,8 +380,8 @@
     "model": "hand-written-synthetic-responses",
     "provider": "fixture-replay"
   },
-  "recorded_at": "2026-12-24T00:00:00.000Z",
-  "requests_digest": "sha256:cb9d8a8593b660166c26c15dbe575663cc278fd50eab3db84342dbc2b018759a",
+  "recorded_at": "2026-12-25T00:00:00.000Z",
+  "requests_digest": "sha256:99328e96ce37365f021a0b102945e24ee1dd01765c152f840b6be42af8f39c84",
   "schema_version": 1,
   "source": "fixture_replay",
   "synthetic": true

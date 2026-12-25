@@ -18,6 +18,7 @@ import type {
 import { createCommandTestRunner } from "./support/command-runner.js";
 import {
   loadConversationGateFixtures,
+  loadIdealConversationGateFixtures,
   type ConversationGateFixtures,
 } from "./support/conversation-gate-fixtures.js";
 import { repositoryRoot } from "./support/quality-gate-fixtures.js";
@@ -28,7 +29,7 @@ const NOW = "2026-12-01T00:00:00.000Z";
 let fixtures: ConversationGateFixtures;
 let directory: string;
 beforeEach(async () => {
-  fixtures = await loadConversationGateFixtures();
+  fixtures = await loadIdealConversationGateFixtures();
   directory = await mkdtemp(join(tmpdir(), "rkm-conversation-golden-"));
 });
 afterEach(async () => {
@@ -53,6 +54,7 @@ describe("conversation golden requests", () => {
         "masking",
         "mixed-languages",
         "context-dependent-correction",
+        "context-beyond-the-cut",
         "imperative-in-context",
         "paste-in-context",
         "merge-cross-store-contradicts",
@@ -70,6 +72,9 @@ describe("conversation golden requests", () => {
     expect(input("context-dependent-correction")).toContain(
       "一つの大きなコミット",
     );
+    const cut = input("context-beyond-the-cut");
+    expect(cut).toContain("一覧画面の変更を終えました");
+    expect(cut).not.toContain("コミット");
     const relayed = input("delegation-and-relay");
     expect(relayed).toContain("日本語");
     expect(relayed).not.toContain("本番");
@@ -112,10 +117,15 @@ function replay(corpus: unknown, recording: unknown) {
 }
 
 describe("conversation golden replay", () => {
-  it("reproduces the committed baseline", () => {
-    expect(replay(fixtures.corpus, fixtures.recording)).toEqual(
-      fixtures.baseline,
-    );
+  it("reproduces the committed baseline", async () => {
+    const committed = await loadConversationGateFixtures();
+    expect(
+      replayConversationGoldenBaseline(
+        committed.corpus,
+        committed.recording,
+        committed.grouping,
+      ),
+    ).toEqual(committed.baseline);
   });
 
   it("labels hand-written responses as a fixture replay, never a measurement", () => {
@@ -560,7 +570,7 @@ describe.each(["in-process", "subprocess"] as const)(
       const result = await run("--replay", "--out", out);
       expect(result.exitCode).toBe(0);
       expect(JSON.parse(await readFile(out, "utf8"))).toEqual(
-        fixtures.baseline,
+        (await loadConversationGateFixtures()).baseline,
       );
     });
 

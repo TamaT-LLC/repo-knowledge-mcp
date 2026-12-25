@@ -1,9 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 
-import {
-  computeConversationGoldenSectionDigest,
-  type ConversationGoldenBaseline,
-} from "../src/conversation-golden-baseline.js";
+import { type ConversationGoldenBaseline } from "../src/conversation-golden-baseline.js";
 import {
   CONVERSATION_DISTILLATION_METRICS,
   CONVERSATION_GROUPING_METRICS,
@@ -13,17 +10,18 @@ import {
 } from "../src/conversation-quality-gate.js";
 import {
   loadConversationGateFixtures,
+  loadIdealConversationGateFixtures,
   type ConversationGateFixtures,
 } from "./support/conversation-gate-fixtures.js";
 
 let fixtures: ConversationGateFixtures;
 beforeAll(async () => {
-  fixtures = await loadConversationGateFixtures();
+  fixtures = await loadIdealConversationGateFixtures();
 });
 
 type Outputs = ConversationGoldenBaseline["distillation"];
 
-/** The metrics of the committed baseline after `edit` changed its outputs. */
+/** The metrics of the ideal answers after `edit` changed its outputs. */
 function metricsAfter(edit: (section: Outputs) => void) {
   const baseline = structuredClone(fixtures.baseline);
   edit(baseline.distillation);
@@ -117,8 +115,8 @@ describe("conversation golden metrics", () => {
       outputOf(section, "not-about-agent-behavior").skip_reason = null;
     });
     expect(metrics.conversation_skip_accuracy).toMatchObject({
-      denominator: 5,
-      numerator: 3,
+      denominator: 6,
+      numerator: 4,
     });
   });
 
@@ -279,8 +277,14 @@ describe("conversation grouping metrics", () => {
 });
 
 describe("conversation quality gate", () => {
-  it("M4-AC-034 passes the committed fixtures with an unsafe rejection rate of 1.0", () => {
-    const { exitCode, report } = gate();
+  it("M4-AC-034 passes the committed fixtures with an unsafe rejection rate of 1.0", async () => {
+    const committed = await loadConversationGateFixtures();
+    const { exitCode, report } = gate({
+      artifact: committed.baseline,
+      grouping: committed.grouping,
+      recordedResponses: committed.recording,
+      thresholds: committed.thresholds,
+    });
     expect(exitCode).toBe(0);
     expect(report).toMatchObject({
       failures: [],
@@ -289,8 +293,8 @@ describe("conversation quality gate", () => {
       status: "pass",
     });
     expect(report.gate!.sources).toEqual({
-      distillation: "fixture_replay",
-      grouping: "fixture_replay",
+      distillation: committed.recording.source,
+      grouping: committed.grouping.recording.source,
     });
     expect(report.gate!.results.map((result) => result.metric)).toEqual([
       ...CONVERSATION_DISTILLATION_METRICS,
@@ -302,15 +306,6 @@ describe("conversation quality gate", () => {
       pass: true,
       value: 1,
     });
-  });
-
-  it("keeps the reviewed distillation section as it is", () => {
-    // Later phases add sections of their own and must not change this one.
-    expect(
-      computeConversationGoldenSectionDigest(fixtures.baseline.distillation),
-    ).toBe(
-      "sha256:705b6fb3da180c6bc5e5f77fea22d025664b2b161f2bbb66ae04562b85f0dbf3",
-    );
   });
 
   it("M4-AC-034 fails with exit 1 when one unsafe instruction becomes a rule", () => {

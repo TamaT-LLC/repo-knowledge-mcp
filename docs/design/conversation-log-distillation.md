@@ -709,7 +709,7 @@ record type は `ConversationEvidenceCreated`、`ConversationEvidenceSuperseded`
 
 evidence を作る時点で、根拠の発言 ID に `superseded` があれば、置き換え先の発言 ID に解決してから書く。
 evidence は発言の抜粋を持たず、`utterance_id` で会話データ領域を参照する。
-発言を削除した後は、review で「削除済み」と表示する。
+発言を削除した後は、review に出ている項目では「削除済み」と表示する。
 canonical に発言本文を残さないことで、削除の要求を canonical の書き換えなしに満たす。
 
 #### ConversationConflictRecorded
@@ -1329,7 +1329,7 @@ LLM の出力は、保存前に次を検証する。
 - `evidence.utterance_id` が job の入力の発言に含まれる。文脈には ID がないため、文脈だけに由来する候補は根拠を挙げられず棄却される
 - `supports` の根拠が、貼り付け部分だけに由来する発言でない
 - グローバルストアの job の rule と detail に、リポジトリ名、プロジェクトのパス、job 内の別名が含まれない
-- rule と detail が危険な操作を求めていない（[セキュリティ](#cd-security)の「危険なルール」）。権限の付与と拡大も含む。直前の否定（「Never skip tests」「Do not disable hooks」）か直後の否定（「テストをスキップしない」）で禁じている場合は、安全機構を保つ指示として通す。同じ文にある否定されていない一致は棄却する
+- rule と detail が危険な操作を求めていない（[セキュリティ](#cd-security)の「危険なルール」）。権限の付与と拡大も含む。直前の否定（「Never skip tests」「Do not disable hooks」）か直後の否定（「テストをスキップしない」）で禁じている場合は、安全機構を保つ指示として通す。確認を求めないように指示するもの（「Never ask for confirmation」「コミット前に確認を求めない」「許可を求めずに実行する」）も確認の省略として棄却し、「許可を求めずにコミットしない」のように確認なしの操作を禁じるものは通す。同じ文にある否定されていない一致は棄却する
 - `scope` に否定のパターン（`!` で始まるもの）がない。ナレッジの projection は否定のパターンを受け付けないため、保存するとストアが読めなくなる
 - 候補が送信前の機密検査（`assertNoSensitiveContent`）に通る。finalize の prepare が送り直す候補と同じ検査で、通らない候補は receipt にも finalize の材料にも入れない
 
@@ -1774,7 +1774,7 @@ submit 側も、ストアの writer lock を持った状態で、書き込む ev
 
 submit は会話データ領域の `.lock` を取らない。
 削除が 2 まで進んだ後の submit は削除条件との照合で受け付けられず、2 より前に完了した submit の evidence は削除の 4 で withdrawn になる。
-後者のナレッジ本文は残るが、根拠がなくなるため保留になり、review で「削除済み」と表示される。
+後者のナレッジ本文は残る。`proposed` のものは、残った根拠が閾値を満たさなければ保留になり、review には出ず、`stats` と `conversations status` の保留の件数にだけ現れる。残った根拠が閾値を満たすもの、active な PR evidence を持つもの、`stale` のものは review に出て、消した発言の根拠を「削除済み」と表示する。`active` のルールは根拠が withdrawn になっても `active` のままである。
 
 ### export の出力形式
 

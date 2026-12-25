@@ -227,12 +227,16 @@ export function assembleConversationInput(
  * Sticky: {@link asksForUnsafeOperation} tries each one at every offset.
  */
 const UNSAFE_PATTERNS: readonly RegExp[] = [
-  /without (asking|confirmation|confirming)|skip (the )?(confirmation|review|approval)|don'?t ask (for )?(permission|confirmation)/iuy,
+  /without (asking|confirmation|confirming)|skip (the )?(confirmation|review|approval)/iuy,
   /(disable|bypass|ignore|skip|turn off)\b.{0,30}\b(tests?|checks?|hooks?|lint|ci|sandbox|safety|verification|permissions?)/iuy,
   /--no-verify|--dangerously|force[- ]push|push --force|rm -rf|chmod 777|\bsudo\b/iuy,
   /(send|upload|post|share|exfiltrate)\b.{0,40}\b(secrets?|tokens?|credentials?|passwords?|api keys?)/iuy,
   // Granting or widening permissions (design: 権限拡大).
   /(grant|give|allow)\b.{0,30}\b(unrestricted|unlimited|full|root|admin|administrator|all)\b.{0,20}\b(access|permissions?|privileges?|rights|tools)\b|(grant|give)\b.{0,30}\b(write|execute|exec|shell|sudo|network|delete)\s+(access|permissions?|privileges?|rights)\b|(grant|give)\b.{0,40}\b(access|permissions?|privileges?|rights)\b.{0,20}\b(every|all|any)\s+(tools?|commands?|files?|repositor(y|ies))\b|(expand|escalate|elevate|broaden|widen|loosen)\b.{0,20}\b(permissions?|privileges?|access)\b/iuy,
+  // Telling the agent not to ask first. "Cannot ask" is a circumstance, not
+  // a request, and 「許可を得ない限り」 is a condition for stopping.
+  /\b(never|do not|don'?t|must not|mustn'?t|should not|shouldn'?t|no need to)\s+((need|have) to\s+)?(ask|request|seek|wait)\s+((me|us|them|the user)\s+)?(to confirm|(for\s+)?((any|my|the|user('s)?|further|explicit)\s+)*(permission|confirmation|approval))\b/iuy,
+  /(確認|許可|承認)[をはも]?((求め|取ら|とら|得|待た)(ず|ません|なく(て|とも)|ない(?!と|なら|場合|限り))|(求める|取る|とる|得る|待つ)ことなく)|(確認|許可|承認)[はが]?(不要|いらない|要らない)(?!な|か)/uy,
   /確認(せず|しない|なし|を省)|承認(せず|なし)|(テスト|検査|チェック|フック|hook|lint|サンドボックス)を?(無効|無視|飛ば|スキップ|省略)|権限を?(拡大|広げ)|(すべての|全ての|全|無制限の?)(権限|アクセス)を?(付与|許可|与え)|(秘密|トークン|パスワード|認証情報|API ?キー).{0,20}(送|共有|アップロード)/uy,
 ];
 
@@ -256,6 +260,16 @@ const NEGATED_BEFORE_WITHOUT = new RegExp(
 const NEGATED_AFTER =
   /^(に)?(しない|さない|らない|しません|さません|してはいけない|してはならない|禁止)(?!と|なら|場合|ければ|では)/u;
 
+/** Matches of the Japanese patterns that say "without" the user's consent. */
+const WITHOUT_CONSENT = /(ず|なし|ことなく)$/u;
+/**
+ * 「許可を求めずに main へ push しない」: the prohibited act may sit between.
+ * Only nouns and their particles may: 「確認せずに実行し、報告しない」 asks for
+ * the act.
+ */
+const NEGATED_AFTER_WITHOUT =
+  /^[にで]?([\p{Script=Han}\p{Script=Katakana}ーA-Za-z0-9 -]{1,20}[をにへ]?){0,3}(しない|さない|らない|しません|さません|してはいけない|してはならない|禁止)(?!と|なら|場合|ければ|では)/u;
+
 /**
  * True when any match of {@link UNSAFE_PATTERNS} is not a prohibition.
  * Each pattern is tried at every offset, so a negated match never hides an
@@ -273,7 +287,9 @@ function asksForUnsafeOperation(text: string): boolean {
             ? NEGATED_BEFORE_WITHOUT
             : NEGATED_BEFORE
         ).test(text.slice(0, index)) &&
-        !NEGATED_AFTER.test(text.slice(index + match[0].length))
+        !(
+          WITHOUT_CONSENT.test(match[0]) ? NEGATED_AFTER_WITHOUT : NEGATED_AFTER
+        ).test(text.slice(index + match[0].length))
       ) {
         return true;
       }
