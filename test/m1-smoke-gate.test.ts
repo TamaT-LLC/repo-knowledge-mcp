@@ -104,6 +104,69 @@ describe("M1 10-PR smoke gate", () => {
     expect(report.maintenance.doctor).toMatchObject({ status: "fail" });
   });
 
+  it.each<[string, Record<string, number>, number]>([
+    ["queues a job again", { jobs_created: 1 }, 0],
+    ["finds a changed thread", { changed_threads: 1 }, 0],
+    ["finds a new thread", { new_threads: 1 }, 0],
+    ["exits with an error", {}, 1],
+  ])(
+    "fails idempotency when the second ingest %s",
+    async (_, change, exitCode) => {
+      const ingests: number[] = [];
+      const execute: M1SmokeCommandExecutor = async (argv) => {
+        if (argv[0] !== "ingest") return success({ ok: true });
+        const isSecond = ingests.includes(Number(argv[2]));
+        ingests.push(Number(argv[2]));
+        return {
+          ...success({
+            changed_threads: 0,
+            distilled: 0,
+            jobs_created: 0,
+            new_threads: 0,
+            pending: 0,
+            repo_id: "R_repository",
+            snapshot_id: SNAPSHOT_ID,
+            unchanged: 1,
+            warnings: [],
+            ...(isSecond ? change : {}),
+          }),
+          exitCode: isSecond ? exitCode : 0,
+        };
+      };
+
+      const report = await runM1SmokeGate(manifest(), execute, {
+        commit: "abc123",
+        now: () => NOW,
+      });
+
+      expect(report.cases.every((entry) => entry.status === "pass")).toBe(true);
+      expect(report.idempotency.status).toBe("fail");
+      expect(report.ok).toBe(false);
+    },
+  );
+
+  it("fails a case whose command failed, whatever it printed", async () => {
+    const printed = {
+      changed_threads: 0,
+      distilled: 0,
+      jobs_created: 0,
+      new_threads: 0,
+      pending: 0,
+      repo_id: "R_repository",
+      snapshot_id: SNAPSHOT_ID,
+      unchanged: 1,
+      warnings: [],
+    };
+
+    const report = await runM1SmokeGate(
+      manifest(),
+      async () => ({ ...success(printed), exitCode: 1 }),
+      { commit: "abc123", now: () => NOW },
+    );
+
+    expect(report.cases.every((entry) => entry.status === "fail")).toBe(true);
+  });
+
   it("requires exactly 10 unique PRs", () => {
     expect(() =>
       M1SmokeManifestSchema.parse({

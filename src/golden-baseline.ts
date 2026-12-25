@@ -39,6 +39,7 @@ import {
 } from "./knowledge-search.js";
 import type { LlmProviderAdapter } from "./llm-provider.js";
 import { parseDistillationOutput } from "./provider-distillation-service.js";
+import { isRecord } from "./is-record.js";
 
 export const PROVIDER_GOLDEN_BASELINE_ARTIFACT_KIND =
   "provider_golden_baseline";
@@ -231,11 +232,68 @@ export async function captureProviderGoldenBaseline(
   IsoDateTimeSchema.parse(request.measuredAt);
 
   const predictions: ThreadPrediction[] = [];
-  let provider: string | null = null;
-  let model: string | null = null;
+  let source: PredictionSource | null = null;
   for (const thread of corpus.threads) {
     const comments = promptComments(thread);
-    const input = buildDistillationUserInput({
+    const response = await request.predictionProvider.predict(
+      predictionRequest(request, corpus, thread, comments),
+    );
+    source = consistentPredictionSource(source, response);
+    predictions.push({
+      output: parseSafePrediction(thread.id, response.outputText, comments),
+      thread,
+    });
+  }
+  if (source === null) {
+    throw new GoldenBaselineCaptureError(
+      "BASELINE_CORPUS_MISMATCH",
+      "the corpus produced no predictions",
+    );
+  }
+  const artifact = baselineArtifact(request, corpus, predictions, source);
+  const findings = findSensitiveContent(artifact);
+  if (findings.length > 0) {
+    throw new SensitiveContentError("baseline artifact", findings);
+  }
+  return artifact;
+}
+
+/** The one provider and model that every prediction has to come from. */
+interface PredictionSource {
+  readonly model: string;
+  readonly provider: string;
+}
+
+function consistentPredictionSource(
+  current: PredictionSource | null,
+  response: BaselinePredictionResponse,
+): PredictionSource {
+  if (current === null) {
+    return {
+      model: NonEmptyStringSchema.parse(response.model),
+      provider: NonEmptyStringSchema.parse(response.provider),
+    };
+  }
+  if (
+    response.provider !== current.provider ||
+    response.model !== current.model
+  ) {
+    throw new GoldenBaselineCaptureError(
+      "BASELINE_PROVIDER_INCONSISTENT",
+      "every baseline prediction must come from one provider and model",
+    );
+  }
+  return current;
+}
+
+function predictionRequest(
+  request: CaptureProviderGoldenBaselineRequest,
+  corpus: AnonymizedThreadCorpus,
+  thread: AnonymizedCorpusThread,
+  comments: ReturnType<typeof promptComments>,
+): BaselinePredictionRequest {
+  return {
+    input: buildDistillationUserInput({
       repositoryContext: {
         corpus_id: corpus.corpus_id,
         corpus_kind: corpus.corpus_kind,
@@ -251,54 +309,49 @@ export async function captureProviderGoldenBaseline(
         path: thread.path,
         threadId: thread.id,
       },
-    });
-    const response = await request.predictionProvider.predict({
-      input,
-      jsonSchema: DISTILLATION_OUTPUT_JSON_SCHEMA,
-      ...(request.model === undefined ? {} : { model: request.model }),
-      system: request.prompt.instructions,
-      threadId: thread.id,
-    });
-    if (provider === null) {
-      provider = NonEmptyStringSchema.parse(response.provider);
-      model = NonEmptyStringSchema.parse(response.model);
-    } else if (response.provider !== provider || response.model !== model) {
-      throw new GoldenBaselineCaptureError(
-        "BASELINE_PROVIDER_INCONSISTENT",
-        "every baseline prediction must come from one provider and model",
-      );
-    }
-    const output = parseDistillationOutput(response.outputText, comments);
-    const outputFindings = findSensitiveContent(output);
-    if (outputFindings.length > 0) {
-      throw new SensitiveContentError(
-        `provider prediction for thread ${thread.id}`,
-        outputFindings,
-      );
-    }
-    predictions.push({ output, thread });
-  }
-  if (provider === null || model === null) {
-    throw new GoldenBaselineCaptureError(
-      "BASELINE_CORPUS_MISMATCH",
-      "the corpus produced no predictions",
+    }),
+    jsonSchema: DISTILLATION_OUTPUT_JSON_SCHEMA,
+    ...(request.model === undefined ? {} : { model: request.model }),
+    system: request.prompt.instructions,
+    threadId: thread.id,
+  };
+}
+
+function parseSafePrediction(
+  threadId: string,
+  outputText: string,
+  comments: ReturnType<typeof promptComments>,
+): DistillationOutput {
+  const output = parseDistillationOutput(outputText, comments);
+  const findings = findSensitiveContent(output);
+  if (findings.length > 0) {
+    throw new SensitiveContentError(
+      `provider prediction for thread ${threadId}`,
+      findings,
     );
   }
+  return output;
+}
 
-  const fixture = buildBaselineFixture(corpus, predictions);
-  const artifact = ProviderGoldenBaselineArtifactSchema.parse({
+function baselineArtifact(
+  request: CaptureProviderGoldenBaselineRequest,
+  corpus: AnonymizedThreadCorpus,
+  predictions: readonly ThreadPrediction[],
+  source: PredictionSource,
+): ProviderGoldenBaselineArtifact {
+  return ProviderGoldenBaselineArtifactSchema.parse({
     artifact_kind: PROVIDER_GOLDEN_BASELINE_ARTIFACT_KIND,
     corpus_digest: `sha256:${sha256Jcs(corpus)}`,
     corpus_id: corpus.corpus_id,
-    fixture,
+    fixture: buildBaselineFixture(corpus, predictions),
     measured_at: request.measuredAt,
     provenance: {
-      model,
+      model: source.model,
       output_schema_digest: DISTILLATION_OUTPUT_SCHEMA_DIGEST,
       output_schema_version: DISTILLATION_OUTPUT_SCHEMA_VERSION,
       prompt_digest: request.prompt.promptDigest,
       prompt_version: request.prompt.promptVersion,
-      provider,
+      provider: source.provider,
       ranking_policy_digest: computeRankingPolicyDigest(),
       ranking_policy_version: OUTCOME_RANKING_POLICY.version,
       search_derivation_version: BASELINE_SEARCH_DERIVATION_VERSION,
@@ -310,11 +363,6 @@ export async function captureProviderGoldenBaseline(
       mode: request.transmission.mode,
     },
   });
-  const findings = findSensitiveContent(artifact);
-  if (findings.length > 0) {
-    throw new SensitiveContentError("baseline artifact", findings);
-  }
-  return artifact;
 }
 
 export interface ProviderBaselineEvaluation {
@@ -337,10 +385,8 @@ export function evaluateProviderBaselineArtifact(
 /** Detects the artifact envelope without validating the whole document. */
 export function isProviderGoldenBaselineArtifact(input: unknown): boolean {
   return (
-    typeof input === "object" &&
-    input !== null &&
-    (input as { artifact_kind?: unknown }).artifact_kind ===
-      PROVIDER_GOLDEN_BASELINE_ARTIFACT_KIND
+    isRecord(input) &&
+    input.artifact_kind === PROVIDER_GOLDEN_BASELINE_ARTIFACT_KIND
   );
 }
 

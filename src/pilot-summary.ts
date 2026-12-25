@@ -119,15 +119,7 @@ export function summarizePilotLog(
       "the pilot log has no records to summarize",
     );
   }
-  const expected = new Set(expectedDates);
-  for (const record of records) {
-    if (!expected.has(record.date)) {
-      throw new PilotRecordError(
-        "PILOT_DATE_OUT_OF_WINDOW",
-        `record date ${record.date} is outside the declared pilot window ${expectedDates[0]!}..${expectedDates.at(-1)!}`,
-      );
-    }
-  }
+  assertInsideWindow(records, expectedDates);
   const observed = records.filter(
     (record): record is ObservedPilotDailyRecord =>
       record.status === "observed",
@@ -139,31 +131,9 @@ export function summarizePilotLog(
   const unrecordedDates = expectedDates.filter(
     (date) => !recordedDates.has(date),
   );
-  const lastObserved = observed.at(-1) ?? null;
-  const pendingJobsByDay = observed.map((record) => ({
-    date: record.date,
-    pending_jobs: record.backlog.pending_jobs,
-  }));
-  const backlogSeriesGaps = listBacklogSeriesGaps(expectedDates, observed);
+  const lastObserved = observed.at(-1);
   return {
-    backlog: {
-      backlog_series_gaps: backlogSeriesGaps,
-      final_failed_jobs: lastObserved?.backlog.failed_jobs ?? null,
-      final_pending_jobs: lastObserved?.backlog.pending_jobs ?? null,
-      max_failed_jobs: maxOf(observed, (record) => record.backlog.failed_jobs),
-      max_pending_jobs: maxOf(
-        observed,
-        (record) => record.backlog.pending_jobs,
-      ),
-      pending_jobs_by_day: pendingJobsByDay,
-      // An interrupted series cannot prove or disprove a monotone trend:
-      // the backlog may have moved during the gap, so fail closed to
-      // "indeterminate" instead of judging the spliced samples.
-      pending_jobs_monotonically_increasing:
-        backlogSeriesGaps.length > 0
-          ? null
-          : isMonotonicallyIncreasing(pendingJobsByDay),
-    },
+    backlog: summarizeBacklog(expectedDates, observed),
     coverage: {
       complete: unrecordedDates.length === 0,
       days_expected: expectedDates.length,
@@ -187,6 +157,47 @@ export function summarizePilotLog(
       end_date: expectedDates.at(-1)!,
       start_date: expectedDates[0]!,
     },
+  };
+}
+
+function assertInsideWindow(
+  records: readonly PilotDailyRecord[],
+  expectedDates: readonly string[],
+): void {
+  const expected = new Set(expectedDates);
+  const outside = records.find((record) => !expected.has(record.date));
+  if (outside !== undefined) {
+    throw new PilotRecordError(
+      "PILOT_DATE_OUT_OF_WINDOW",
+      `record date ${outside.date} is outside the declared pilot window ${expectedDates[0]!}..${expectedDates.at(-1)!}`,
+    );
+  }
+}
+
+function summarizeBacklog(
+  expectedDates: readonly string[],
+  observed: readonly ObservedPilotDailyRecord[],
+): PilotSummaryReport["backlog"] {
+  const lastObserved = observed.at(-1);
+  const pendingJobsByDay = observed.map((record) => ({
+    date: record.date,
+    pending_jobs: record.backlog.pending_jobs,
+  }));
+  const backlogSeriesGaps = listBacklogSeriesGaps(expectedDates, observed);
+  return {
+    backlog_series_gaps: backlogSeriesGaps,
+    final_failed_jobs: lastObserved?.backlog.failed_jobs ?? null,
+    final_pending_jobs: lastObserved?.backlog.pending_jobs ?? null,
+    max_failed_jobs: maxOf(observed, (record) => record.backlog.failed_jobs),
+    max_pending_jobs: maxOf(observed, (record) => record.backlog.pending_jobs),
+    pending_jobs_by_day: pendingJobsByDay,
+    // An interrupted series cannot prove or disprove a monotone trend:
+    // the backlog may have moved during the gap, so fail closed to
+    // "indeterminate" instead of judging the spliced samples.
+    pending_jobs_monotonically_increasing:
+      backlogSeriesGaps.length > 0
+        ? null
+        : isMonotonicallyIncreasing(pendingJobsByDay),
   };
 }
 

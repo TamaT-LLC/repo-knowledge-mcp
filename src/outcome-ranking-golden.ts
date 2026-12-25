@@ -156,61 +156,24 @@ export function evaluateOutcomeRankingFixture(
   input: unknown,
 ): OutcomeRankingReport {
   const fixture = OutcomeRankingFixtureSchema.parse(input);
-  let baselineMrr = 0;
-  let baselineNdcg = 0;
-  let baselineRubricPassed = 0;
-  let outcomeMrr = 0;
-  let outcomeNdcg = 0;
-  let outcomeRubricPassed = 0;
-  let rubricChecks = 0;
-
-  const queries = fixture.queries.map((query): OutcomeRankingQueryReport => {
-    const baselineRanking = rankCandidates(query, "baseline");
-    const outcomeRanking = rankCandidates(query, "outcome");
-    baselineMrr += rankingReciprocalRank(baselineRanking, query.relevance);
-    baselineNdcg += rankingNdcg(baselineRanking, query.relevance);
-    outcomeMrr += rankingReciprocalRank(outcomeRanking, query.relevance);
-    outcomeNdcg += rankingNdcg(outcomeRanking, query.relevance);
-
-    const rubric = query.rubric.map((entry): OutcomeRankingRubricResult => {
-      const baselinePass = ranksHigher(baselineRanking, entry);
-      const outcomePass = ranksHigher(outcomeRanking, entry);
-      rubricChecks += 1;
-      if (baselinePass) baselineRubricPassed += 1;
-      if (outcomePass) outcomeRubricPassed += 1;
-      return {
-        baseline_pass: baselinePass,
-        description: entry.description,
-        id: entry.id,
-        outcome_pass: outcomePass,
-      };
-    });
-
-    return {
-      baseline_ranking: baselineRanking,
-      id: query.id,
-      outcome_ranking: outcomeRanking,
-      rubric,
-    };
-  });
-
-  const queryCount = fixture.queries.length;
-  const baseline: OutcomeRankingPolicyMetrics = {
-    policy_version: OUTCOME_RANKING_BASELINE_POLICY_VERSION,
-    rubric_pass_rate: goldenMetric(baselineRubricPassed, rubricChecks, 1),
-    search_mrr: goldenMetric(baselineMrr, queryCount),
-    search_ndcg: goldenMetric(baselineNdcg, queryCount),
-  };
-  const outcome: OutcomeRankingPolicyMetrics = {
-    policy_version: OUTCOME_RANKING_POLICY.version,
-    rubric_pass_rate: goldenMetric(outcomeRubricPassed, rubricChecks, 1),
-    search_mrr: goldenMetric(outcomeMrr, queryCount),
-    search_ndcg: goldenMetric(outcomeNdcg, queryCount),
-  };
+  const queries = fixture.queries.map(evaluateQuery);
+  const rubric = queries.flatMap((query) => query.rubric);
+  const baseline = policyMetrics(
+    OUTCOME_RANKING_BASELINE_POLICY_VERSION,
+    fixture.queries,
+    queries.map((query) => query.baseline_ranking),
+    rubric.map((entry) => entry.baseline_pass),
+  );
+  const outcome = policyMetrics(
+    OUTCOME_RANKING_POLICY.version,
+    fixture.queries,
+    queries.map((query) => query.outcome_ranking),
+    rubric.map((entry) => entry.outcome_pass),
+  );
 
   return {
     baseline,
-    counts: { queries: queryCount, rubric_checks: rubricChecks },
+    counts: { queries: queries.length, rubric_checks: rubric.length },
     delta: {
       rubric_pass_rate: roundDelta(
         outcome.rubric_pass_rate.value - baseline.rubric_pass_rate.value,
@@ -227,6 +190,51 @@ export function evaluateOutcomeRankingFixture(
     policy: OUTCOME_RANKING_POLICY,
     queries,
     schema_version: 1,
+  };
+}
+
+function evaluateQuery(query: OutcomeRankingQuery): OutcomeRankingQueryReport {
+  const baselineRanking = rankCandidates(query, "baseline");
+  const outcomeRanking = rankCandidates(query, "outcome");
+  return {
+    baseline_ranking: baselineRanking,
+    id: query.id,
+    outcome_ranking: outcomeRanking,
+    rubric: query.rubric.map((entry) => ({
+      baseline_pass: ranksHigher(baselineRanking, entry),
+      description: entry.description,
+      id: entry.id,
+      outcome_pass: ranksHigher(outcomeRanking, entry),
+    })),
+  };
+}
+
+/** `rankings` holds one ranking per query, in the order of `queries`. */
+function policyMetrics(
+  policyVersion: string,
+  queries: readonly OutcomeRankingQuery[],
+  rankings: readonly (readonly string[])[],
+  rubricPasses: readonly boolean[],
+): OutcomeRankingPolicyMetrics {
+  const total = (
+    score: (
+      ranking: readonly string[],
+      relevance: OutcomeRankingQuery["relevance"],
+    ) => number,
+  ): number =>
+    queries.reduce(
+      (sum, query, index) => sum + score(rankings[index]!, query.relevance),
+      0,
+    );
+  return {
+    policy_version: policyVersion,
+    rubric_pass_rate: goldenMetric(
+      rubricPasses.filter(Boolean).length,
+      rubricPasses.length,
+      1,
+    ),
+    search_mrr: goldenMetric(total(rankingReciprocalRank), queries.length),
+    search_ndcg: goldenMetric(total(rankingNdcg), queries.length),
   };
 }
 
