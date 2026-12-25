@@ -16,6 +16,7 @@ import {
   type LlmProviderErrorCode,
 } from "../src/llm-provider.js";
 import { GlobalStore } from "../src/global-store.js";
+import { HostAssistedConversationService } from "../src/host-assisted-conversation-service.js";
 import { ModelPlaneKnowledgeService } from "../src/model-plane-knowledge-service.js";
 import { withPosixFileLock } from "../src/posix-file-lock.js";
 import { RepositoryRegistry } from "../src/repository-registry.js";
@@ -616,6 +617,17 @@ describe("distillation by the provider", () => {
     expect(await harness.groupingRecords()).toEqual([]);
   });
 
+  it.each([1, 20])(
+    "reports the episodes --plan showed, with a limit of %i",
+    async (limit) => {
+      await harness.save(harness.draft(ASK), harness.draft(ASK));
+      const planned = await harness.distill({ limit, plan: true });
+      expect(planned.new_episodes).toBe(2);
+      expect((await harness.distill({ limit })).new_episodes).toBe(2);
+      expect((await harness.distill({ limit })).new_episodes).toBe(0);
+    },
+  );
+
   it("sends only the jobs of the chosen store", async () => {
     await harness.save(
       harness.draft(ASK),
@@ -652,6 +664,100 @@ describe("what a job sends", () => {
     for (const { request } of harness.sent.slice(1)) {
       expect(request.input).not.toContain(context);
     }
+  });
+
+  it("M4-AC-035: cuts a stored context to a limit lowered since", async () => {
+    const context = `Committed ${"[REDACTED]".repeat(2)} without the suite.`;
+    await harness.save(
+      harness.draft(ASK, { assistant_context: context }),
+      harness.draft(ASK, { assistant_context: context }),
+    );
+    // Ends inside the second placeholder, which is left out as a whole.
+    await harness.configureConversations({
+      assistantContext: { enabled: true, maxCharacters: 25 },
+    });
+    await harness.distill();
+    const { utterances } = harness.requests("extract")[0]!;
+    expect(utterances).toMatchObject([
+      { context: "Committed [REDACTED]" },
+      { context: "Committed [REDACTED]" },
+    ]);
+    expect(await harness.admin().status()).toMatchObject({
+      transmitted_characters: {
+        provider: 2 * ([...ASK].length + "Committed [REDACTED]".length),
+      },
+    });
+  });
+
+  it("M4-AC-014: sends nothing chosen before a denial, and goes on without it", async () => {
+    await harness.save(
+      harness.draft(`${ASK} 0`, { project: SCRATCH }),
+      harness.draft(`${ASK} 1`, { project: SCRATCH }),
+      harness.draft(`${ASK} 2`, { project: SCRATCH }),
+      harness.draft(`${ASK} 3`, { project: SECRET }),
+    );
+    let denied = false;
+    const { prepare } = HostAssistedConversationService.prototype;
+    vi.spyOn(
+      HostAssistedConversationService.prototype,
+      "prepare",
+    ).mockImplementation(async function (
+      this: HostAssistedConversationService,
+      ...args
+    ) {
+      const prepared = await prepare.apply(this, args);
+      if (
+        !denied &&
+        prepared.state === "prepared" &&
+        prepared.jobs.length > 0
+      ) {
+        denied = true;
+        await harness.configure({
+          llm: { mode: "anthropic" },
+          repoPolicies: { "octo/secret": { allowCloudTransmission: false } },
+        });
+      }
+      return prepared;
+    });
+    expect(jobsOf(await harness.distill())).toMatchObject([
+      { code: "CONVERSATION_CONTENT_WITHHELD", state: "failed" },
+    ]);
+    expect(harness.sent).toEqual([]);
+
+    harness.now += 1_000;
+    expect(jobsOf(await harness.distill())).toMatchObject([
+      { state: "completed" },
+    ]);
+    expect(
+      harness.requests("extract")[0]!.utterances.map(({ text }) => text),
+    ).not.toContain(`${ASK} 3`);
+  });
+
+  it("M4-AC-014: asks for no merge of candidates whose evidence was denied since", async () => {
+    await harness.save(harness.draft(ASK), harness.draft(ASK));
+    await harness.distill();
+    const other = "コミットする際はテスト一式の成功を確認すること";
+    await harness.save(harness.draft(other), harness.draft(other));
+    const { submit } = HostAssistedConversationService.prototype;
+    vi.spyOn(
+      HostAssistedConversationService.prototype,
+      "submit",
+    ).mockImplementationOnce(async function (
+      this: HostAssistedConversationService,
+      ...args
+    ) {
+      const extracted = await submit.apply(this, args);
+      await harness.configure({
+        llm: { mode: "anthropic" },
+        repoPolicies: { "octo/app": { allowCloudTransmission: false } },
+      });
+      return extracted;
+    });
+    expect(jobsOf(await harness.distill())).toMatchObject([
+      { code: "CONVERSATION_CONTENT_WITHHELD", state: "failed" },
+    ]);
+    expect(harness.requests("extract")).toHaveLength(2);
+    expect(harness.requests("merge")).toEqual([]);
   });
 
   it("M4-AC-014, M4-AC-054: leaves out denied, unregistered and unresolved utterances", async () => {

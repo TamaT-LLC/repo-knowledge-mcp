@@ -26,6 +26,7 @@ import {
   parseConversationMergeOutput,
 } from "./conversation-provider-prompt.js";
 import {
+  ConversationContentWithheldError,
   ConversationProviderSession,
   ConversationTransmissionRefusedError,
   isUnusableAnswer,
@@ -248,10 +249,13 @@ export class ProviderConversationDistillationService {
     const stoppedBy = stop === undefined ? undefined : stopReason(stop);
     // Jobs are created even when the provider stopped before any was sent.
     planned ??= await this.#plan(request, null);
+    const groupingReport = (await grouping?.finish()) ?? null;
     return {
       ...planned,
+      // Whichever step came first stored them.
+      new_episodes: planned.new_episodes + (grouping?.newEpisodes ?? 0),
       provider: {
-        grouping: (await grouping?.finish()) ?? null,
+        grouping: groupingReport,
         jobs: outcomes,
         mode,
         state: stoppedBy === undefined ? "completed" : "stopped",
@@ -355,11 +359,14 @@ export class ProviderConversationDistillationService {
     if (job.phase === "finalize") {
       material = job;
     } else {
-      const response = await this.#session.send({
-        input: buildConversationDistillationInput(job),
-        jsonSchema: CONVERSATION_OUTPUT_JSON_SCHEMA,
-        system: CONVERSATION_PROMPT_INSTRUCTIONS,
-      });
+      const response = await this.#session.send(
+        {
+          input: buildConversationDistillationInput(job),
+          jsonSchema: CONVERSATION_OUTPUT_JSON_SCHEMA,
+          system: CONVERSATION_PROMPT_INSTRUCTIONS,
+        },
+        () => this.#jobs.maySend(job),
+      );
       provenance = { model: response.model, provider: response.provider };
       const extracted = await this.#jobs.submit({
         ...submission("extract"),
@@ -374,7 +381,7 @@ export class ProviderConversationDistillationService {
       {
         ...submission("finalize"),
         candidate_set_sha256: material.candidate_set_sha256,
-        decisions: await this.#mergeDecisions(material),
+        decisions: await this.#mergeDecisions(job.job_id, material),
         finalize_handle: material.finalize_handle,
         match_set_digest: material.match_set_digest,
       },
@@ -395,10 +402,13 @@ export class ProviderConversationDistillationService {
   }
 
   /** Without any existing rule to match, there is nothing to ask. */
-  async #mergeDecisions({
-    candidates,
-    possible_matches: possibleMatches,
-  }: ConversationFinalizeMaterial): Promise<ConversationMergeDecision[]> {
+  async #mergeDecisions(
+    jobId: string,
+    {
+      candidates,
+      possible_matches: possibleMatches,
+    }: ConversationFinalizeMaterial,
+  ): Promise<ConversationMergeDecision[]> {
     if (possibleMatches.every((set) => set.possible_matches.length === 0)) {
       return candidates.map(({ candidate_id }) => ({
         candidate_id,
@@ -407,11 +417,14 @@ export class ProviderConversationDistillationService {
     }
     // Not counted: rules drawn from what was already counted, not
     // conversation content.
-    const response = await this.#session.send({
-      input: buildConversationMergeInput({ candidates, possibleMatches }),
-      jsonSchema: CONVERSATION_MERGE_OUTPUT_JSON_SCHEMA,
-      system: CONVERSATION_MERGE_SYSTEM_PROMPT,
-    });
+    const response = await this.#session.send(
+      {
+        input: buildConversationMergeInput({ candidates, possibleMatches }),
+        jsonSchema: CONVERSATION_MERGE_OUTPUT_JSON_SCHEMA,
+        system: CONVERSATION_MERGE_SYSTEM_PROMPT,
+      },
+      () => this.#jobs.maySend({ candidates, job_id: jobId }),
+    );
     return parseConversationMergeOutput(response.outputText);
   }
 }
@@ -445,6 +458,7 @@ function classifyFailure(error: unknown): {
     return { code: "PROVIDER_OUTPUT_INVALID", kind: "model", stops: false };
   }
   if (
+    error instanceof ConversationContentWithheldError ||
     error instanceof HostAssistedConversationError ||
     error instanceof DistillJobCoordinatorError ||
     error instanceof SensitiveContentTransmissionError

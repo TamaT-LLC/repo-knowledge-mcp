@@ -634,7 +634,7 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - prepare は、削除条件の照合から最後の lease と送信字数の記録までを会話データ領域の `.lock` の下で行う（[同時実行](#cd-concurrency)）。削除、取り込み、`reset-key` の実行中は、それが終わるまで待つ
 - 鍵がない間に `project_path_prefix` の削除条件が保存されていると、その条件は照合できない。prepare と extract の submit はこれを削除に当たったとはみなさず `CONVERSATION_KEY_MISSING` で拒み、送信も記録もしない。job は lease が切れた後、鍵が戻れば prepare し直せる
 - `path_prefix_hmacs` は発言を保存したときの鍵の値なので、別の世代の `local.key`（バックアップから戻したものなど）ではパスの条件が一致しなくなる。job の `key_id` が現在の鍵と異なれば、prepare と submit は `CONVERSATION_KEY_MISMATCH` で拒み、送信も記録もしない。別の鍵で保存した発言が残っている間は、`distill-conversations` と、パスを条件にした purge（事前の件数の確認を含む）も同じコードで拒む。purge は条件を保存せず、何も消さない。job の `key_id` を、構成発言の HMAC を作った鍵と必ず一致させるためである。どちらも元の鍵を戻すか、`reset-key` で解消する。二つの鍵で保存した発言が混ざった後は、`reset-key` でだけ解消できる
-- prepare と extract の submit は、それぞれの lock を取った後に送信の設定を読み直す。lock を待つ間にも設定は変わりうるためである。extract の submit までに同意が取り消されていれば、`CONVERSATION_TRANSMISSION_DISABLED` で拒み、候補も既存ナレッジも返さず、記録もしない。確定済みの依頼の再送には receipt の応答だけを返す。receipt は依頼に含まれていた候補だけを持ち、既存ナレッジを含まない。finalize の submit は、応答に ID しか含まないため同意を確かめ直さない。Provider 経路の submit は応答を外へ送らないので確かめ直さない。送る依頼の一つずつが、送る直前に同意を確かめる。確かめてから送るまでの間に lock を待つ処理は置かない。ほかのストアのルールを返すかどうかも、読み直した `hostAssisted.allowGlobalStore` で決める。この設定は host-assisted だけのもので、Provider 経路ではほかのストアのルールを読まず、送らない。`repoPolicies`、`excludeProjects`、登録状況も lock を取った後に読み直し、照合する相手のストアを選び直す。候補が引用した発言が lock を待つ間に拒否されていれば、同じ `CONVERSATION_TRANSMISSION_DISABLED` で拒んで記録もしない。同じ依頼を送り直すと、その候補はローカルの検査で落ちる
+- prepare と extract の submit は、それぞれの lock を取った後に送信の設定を読み直す。lock を待つ間にも設定は変わりうるためである。extract の submit までに同意が取り消されていれば、`CONVERSATION_TRANSMISSION_DISABLED` で拒み、候補も既存ナレッジも返さず、記録もしない。確定済みの依頼の再送には receipt の応答だけを返す。receipt は依頼に含まれていた候補だけを持ち、既存ナレッジを含まない。finalize の submit は、応答に ID しか含まないため同意を確かめ直さない。Provider 経路の submit は応答を外へ送らないので確かめ直さない。送る依頼の一つずつが、送る直前に、lock を取らずに読み直した設定で二つを確かめる。同意があることと、依頼に入れた発言（merge では候補が引用した発言、統合では代表発言とラベルの由来）を `repoPolicies`、`excludeProjects`、登録状況、削除条件が今も許すことである。後者を満たさない依頼は送らずに `CONVERSATION_CONTENT_WITHHELD` で失敗にし、残りの発言は後の実行で選び直す。確かめてから送るまでの間に lock を待つ処理は置かない。ほかのストアのルールを返すかどうかも、読み直した `hostAssisted.allowGlobalStore` で決める。この設定は host-assisted だけのもので、Provider 経路ではほかのストアのルールを読まず、送らない。`repoPolicies`、`excludeProjects`、登録状況も lock を取った後に読み直し、照合する相手のストアを選び直す。候補が引用した発言が lock を待つ間に拒否されていれば、同じ `CONVERSATION_TRANSMISSION_DISABLED` で拒んで記録もしない。同じ依頼を送り直すと、その候補はローカルの検査で落ちる
 - `finalize_handle` は、`snap_` ID を前提とする `RuntimeFinalizeContextStore` ではなく、サーバーのプロセス内の表で発行する。サーバーを再起動したら、期限切れを待って prepare からやり直す
 - extract の prepare が送った発言 ID は、job と lease の世代ごとにサーバーのプロセス内の表に控える。submit の根拠の照合は、控えた ID のうち今の方針でも送れるものに対して行う。方針は送った発言を減らすことはあっても増やさない。控えがない lease（サーバーを再起動した後など）の extract は `STALE_LEASE` で拒み、期限切れを待って prepare からやり直す。lease の record の schema は PR 用と共有の厳密なもので、旧版が読めなくなるため ID は canonical に書かない
 - prepare の時点で送れない job（機密情報の検出、送信の拒否、上限超過など）は、lease して同じ transaction で `Failed`（system）にし、`blocked_jobs` に理由を返す。prepare は送信の方針を毎回確かめ直し（job を作った後に登録簿から外したリポジトリの発言も、計画と同じく送れないものに数える）、送れる発言が一つも残らなければ `transmission_denied_by_policy` とする
@@ -903,6 +903,7 @@ interface ConversationSourceAdapter {
 Claude Code では `type: assistant` の行の text ブロックだけを使い、tool_use と thinking は使わない。
 Codex では `role: assistant` の message の出力テキストだけを使う。
 文脈には発言本文と同じマスクと貼り付けの判定を適用し、先頭から `assistantContext.maxCharacters`（既定 500）字に切り詰める。
+上限を下げた後は、保存済みの文脈も送るときに同じ方法で切り詰める。上限を上げても、保存済みの文脈は伸びない。
 文脈はシグナル検出の対象にしない。
 history には直前のアシスタント発言がないため、history 由来の発言の文脈は null とする。
 
@@ -1180,7 +1181,8 @@ PR5 の実装では、次のようにした。
 - 送信できるかどうかは、代表発言が一つでなく、同じ job で同じラベルが付いた代表発言のすべてで判定する。そのため `labeled` と `label_pending` に、元になった発言の ID をすべて残す
 - `label_compared` は、塊の範囲ではなく塊のラベルの ID を残す。ラベルの増減で範囲がずれても、成功した塊を正しく除くためである
 - `sent` は送信の前に書く。応答の前に実行が終わっても、次の実行が繰り越しとして送り直す
-- 応答を待つ間に、入力に使った発言かラベルが purge された場合は、応答を使わない
+- 応答を待つ間に、入力に使った発言かラベルが purge された場合は、応答を使わない。ラベル付けでは、送れなくなった場合（送信の拒否など）も使わない。応答は依頼に含まれるどの文も繰り返しうるため、拒否された発言から作ったラベルが、別の発言を由来とする新しいラベルとして残ってしまうからである。照合では、一つでも purge されていれば別名も照合済みの記録も書かず、残ったラベルを照合し直す
+- `new_episodes` は、統合と job 作成のどちらが先に保存したかによらず、その実行で保存した数の合計とする
 - 既存ナレッジに一致の候補がない場合は、`conversation-merge-v1` を呼ばずに `different` とする
 - 蒸留の job の処理は host-assisted 経路と同じ処理を使い、送信条件、字数の上限、送信前検査の boundary だけを替える。lease は 10 分とする。Provider が原因の失敗は job を失敗にして次の job に進み、認証切れなど、ほかの job でも起きる失敗では実行を止める
 - golden の `grouping` の節に入れた記録済み応答も、PR4d と同じく手書きの合成データである。実際の Provider の応答への置き換えは maintainer が行う

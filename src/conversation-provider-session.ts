@@ -24,6 +24,19 @@ export class ConversationTransmissionRefusedError extends Error {
 }
 
 /**
+ * What a request holds may no longer be sent: a repository was denied, or an
+ * utterance removed, after the request was built. Only that request is lost.
+ */
+export class ConversationContentWithheldError extends Error {
+  readonly code = "CONVERSATION_CONTENT_WITHHELD";
+
+  constructor() {
+    super("the content chosen for this request may no longer be sent");
+    this.name = "ConversationContentWithheldError";
+  }
+}
+
+/**
  * The provider did answer, but not usably: the next request may still work.
  * Judged by the code, because the CLI adapters call every failure `system`.
  */
@@ -43,8 +56,9 @@ export interface ConversationProviderSessionOptions {
 /**
  * The only way conversation content reaches a provider. Every request reads
  * the settings again, so withdrawing the consent or switching `llm.mode`
- * during a run stops the next one. Nothing is waited for between that and the
- * request: the content is counted before, with the choice of what is sent.
+ * during a run stops the next one, and has the caller check its content once
+ * more: locks were waited for since it was chosen. Neither check waits for a
+ * lock, and the content is counted before, with the choice of what is sent.
  */
 export class ConversationProviderSession {
   readonly #options: ConversationProviderSessionOptions;
@@ -65,8 +79,11 @@ export class ConversationProviderSession {
       StructuredCompletionRequest,
       "input" | "jsonSchema" | "system"
     >,
+    /** Whether the content may be sent by the policies as they are now. */
+    maySend: () => Promise<boolean>,
   ): Promise<StructuredCompletionResponse> {
     assertNoSensitiveContent(request.input, "conversation_provider_payload");
+    if (!(await maySend())) throw new ConversationContentWithheldError();
     const config = await loadStorageRootConfig(this.#options.storageRoot);
     const decision = evaluateConversationProviderTransmission(
       config,

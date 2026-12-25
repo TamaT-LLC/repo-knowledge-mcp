@@ -4,6 +4,7 @@ import { compareCodeUnits } from "./canonical.js";
 import { computeOutputSchemaDigest } from "./config.js";
 import type { ConversationDistilledCandidate } from "./conversation-evidence.js";
 import type { UtteranceRecord } from "./conversation-records.js";
+import { truncateMaskedText } from "./conversation-redaction.js";
 import { parseDistillationPrompt } from "./distillation-prompt.js";
 import { ScopePatternSchema } from "./domain-schemas.js";
 
@@ -155,7 +156,11 @@ function codePoints(value: string): number {
 export function assembleConversationInput(
   members: readonly UtteranceRecord[],
   options: {
-    readonly includeContext: boolean;
+    /**
+     * Of each assistant message; 0 leaves them out. Applied here as well as
+     * at ingest: what is stored may date from a higher limit.
+     */
+    readonly contextMaxCharacters: number;
     readonly maxCharacters: number;
     readonly projectKey: (record: UtteranceRecord) => string;
   },
@@ -165,12 +170,13 @@ export function assembleConversationInput(
       Date.parse(left.timestamp) - Date.parse(right.timestamp) ||
       compareCodeUnits(left.utterance_id, right.utterance_id),
   );
-  const withContext = ordered.map(
-    (record) => options.includeContext && record.context !== null,
+  const contexts = ordered.map(({ context }) =>
+    context === null
+      ? ""
+      : truncateMaskedText(context.text, options.contextMaxCharacters),
   );
   const size = (index: number) =>
-    codePoints(ordered[index]!.text) +
-    (withContext[index] ? codePoints(ordered[index]!.context!.text) : 0);
+    codePoints(ordered[index]!.text) + codePoints(contexts[index]!);
   let first = 0;
   let total = ordered.reduce((sum, _record, index) => sum + size(index), 0);
   for (
@@ -178,9 +184,8 @@ export function assembleConversationInput(
     index < ordered.length && total > options.maxCharacters;
     index += 1
   ) {
-    if (!withContext[index]) continue;
-    total -= codePoints(ordered[index]!.context!.text);
-    withContext[index] = false;
+    total -= codePoints(contexts[index]!);
+    contexts[index] = "";
   }
   while (total > options.maxCharacters && ordered.length - first > 1) {
     total -= size(first);
@@ -201,7 +206,9 @@ export function assembleConversationInput(
   };
   const utterances = ordered.slice(first).map((record, offset) => ({
     at: record.timestamp,
-    ...(withContext[first + offset] ? { context: record.context!.text } : {}),
+    ...(contexts[first + offset] === ""
+      ? {}
+      : { context: contexts[first + offset]! }),
     id: record.utterance_id,
     project: alias(projects, options.projectKey(record), "project"),
     session: alias(

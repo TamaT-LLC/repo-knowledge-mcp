@@ -759,14 +759,52 @@ describe("labels that may no longer be sent", () => {
       }
       return undefined;
     };
+    const denied = ownLabel(unlikeText(0));
+    // The answer may repeat the denied label: nothing of it is kept.
+    harness.label = () => denied;
+    const before = await records("labeled");
+    expect(await group({ groupPending: true })).toMatchObject({
+      failed_jobs: 1,
+      labeled_clusters: 0,
+    });
+    expect(harness.requests("label")[0]!.existing_labels).toContain(denied);
+    expect(await records("labeled")).toEqual(before);
+
+    harness.label = (text) => `Late ${text[0]!}`;
+    const { length } = harness.sent;
     await group({ groupPending: true });
-    const [compared] = harness.requests("compare");
-    expect(harness.requests("label")[0]!.existing_labels).toContain(
-      ownLabel(unlikeText(0)),
-    );
-    expect(compared!.other_labels.map(({ label }) => label)).not.toContain(
-      ownLabel(unlikeText(0)),
-    );
+    const later = harness.sent.slice(length);
+    expect(later.map(({ kind }) => kind)).toEqual(["label", "compare"]);
+    for (const { request } of later) {
+      expect(request.input).not.toContain(denied);
+    }
+  });
+
+  it("M4-AC-057: sends no request built before a denial", async () => {
+    const lock = ConversationStore.prototype.withJobPlanningLock;
+    vi.spyOn(
+      ConversationStore.prototype,
+      "withJobPlanningLock",
+    ).mockImplementation(async function <T>(
+      this: ConversationStore,
+      work: Parameters<typeof lock<T>>[0],
+    ) {
+      const result = await lock.call(this, work);
+      if ((result as { kind?: string } | null)?.kind === "labeling") {
+        await harness.configure({
+          llm: { mode: "anthropic" },
+          repoPolicies: { "octo/secret": { allowCloudTransmission: false } },
+        });
+      }
+      return result as T;
+    });
+    expect(await group({ groupPending: true })).toMatchObject({
+      failed_jobs: 1,
+      labeled_clusters: 0,
+    });
+    expect(harness.requests("label")).toEqual([]);
+    // The labels that may go are still compared.
+    expect(sentLabels()).not.toContain(ownLabel(unlikeText(0)));
   });
 
   it("M4-AC-057: judges a label by what expiry left of its utterance", async () => {
@@ -839,6 +877,39 @@ describe("what changes while the provider answers", () => {
     expect(await records("labeled")).toEqual([]);
     // The cluster that is left goes again, by itself.
     expect(await group()).toMatchObject({ labeled_clusters: 1 });
+  });
+
+  it("ties no labels together through one purged during their comparison", async () => {
+    harness.label = ownLabel;
+    await harness.save(harness.draft(unlikeText(0), { session_id: "old" }));
+    await group({ groupPending: true });
+    await harness.save(
+      harness.draft(unlikeText(1)),
+      harness.draft(unlikeText(2)),
+    );
+    harness.intercept = async ({ body, kind }) => {
+      if (kind !== "compare" || harness.requests("compare").length > 1) {
+        return undefined;
+      }
+      await harness.admin().purge({ session_id: "old" });
+      const [purged] = body.other_labels;
+      return JSON.stringify({
+        same_pairs: body.new_labels.map(({ id }) => ({
+          left_id: id,
+          right_id: purged!.id,
+        })),
+      });
+    };
+    expect(await group({ groupPending: true })).toMatchObject({
+      merged_clusters: 0,
+    });
+    expect(await records("aliased")).toEqual([]);
+    // What is left was compared again, without the purged one.
+    expect(harness.requests("compare")).toHaveLength(2);
+    expect(await records("label_compared")).toMatchObject([
+      {},
+      { other_label_ids: [], outcome: "succeeded" },
+    ]);
   });
 
   it("writes nothing about clusters a key reset discarded", async () => {

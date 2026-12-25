@@ -413,7 +413,7 @@ function distillationInput(
   const input = assembleConversationInput(
     records.filter(isDistillableUtterance),
     {
-      includeContext: true,
+      contextMaxCharacters: config.assistantContext.maxCharacters,
       maxCharacters: PROVIDER_MAX_CHARACTERS,
       projectKey: (record) => projects.get(record.utterance_id)!,
     },

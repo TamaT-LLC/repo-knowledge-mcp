@@ -34,8 +34,10 @@ import type {
   DistillConversationsRequest,
 } from "./conversation-job-coordinator.js";
 import { exclusionReason } from "./conversation-job-planner.js";
+import { ConversationStoreError } from "./conversation-key.js";
 import { ConversationProviderOutputError } from "./conversation-provider-prompt.js";
 import {
+  ConversationContentWithheldError,
   isUnusableAnswer,
   type ConversationProviderSession,
 } from "./conversation-provider-session.js";
@@ -117,6 +119,8 @@ interface ComparisonJob {
 /** The state of `grouping-runs.jsonl` against the clusters as they are. */
 interface GroupingView {
   readonly clusterView: ConversationClusterView;
+  /** Whether an utterance, or a label written from it, may be sent now. */
+  readonly maySend: (utteranceId: string) => boolean;
   /** Labels that may be sent now, oldest first (design: 送信できるラベル). */
   readonly sendable: ReadonlyMap<string, GroupingLabel>;
   readonly state: GroupingState;
@@ -146,6 +150,7 @@ export class ConversationGroupingRun {
   #failedJobs = 0;
   #labeled = 0;
   #merged = 0;
+  #newEpisodes = 0;
 
   constructor(options: ConversationGroupingRunOptions) {
     this.#options = options;
@@ -154,6 +159,11 @@ export class ConversationGroupingRun {
   /** Clusters merged so far: what tells the caller to plan again. */
   get mergedClusters(): number {
     return this.#merged;
+  }
+
+  /** Episodes this run stored: a plan made after it finds them assigned. */
+  get newEpisodes(): number {
+    return this.#newEpisodes;
   }
 
   /** Sends up to `limit` jobs; returns how many were sent. */
@@ -268,6 +278,7 @@ export class ConversationGroupingRun {
   async #label(job: LabelingJob): Promise<void> {
     const { listed, utterances } = labelingTexts(job);
     const answer = await this.#ask(
+      job,
       labelingRequest(utterances, listed),
       parseLabelingOutput,
     );
@@ -275,13 +286,13 @@ export class ConversationGroupingRun {
     await this.#withView(async (view, area) => {
       // Reset meanwhile: these clusters are gone with the rest.
       if (!view.state.sentJobIds.has(job.jobId)) return;
-      // An answer may repeat any text the request held. When some of it was
-      // purged meanwhile, nothing of the answer is kept.
-      const stored = new Set(view.clusterView.candidates.keys());
+      // An answer may repeat any text the request held, and a label is kept
+      // as written from its own cluster's utterance alone. When some of the
+      // text was purged or denied meanwhile, nothing of the answer is kept.
       const usable =
         job.clusters.every(({ representative }) =>
-          stored.has(representative.utterance_id),
-        ) && job.listed.every((label) => view.state.labels.has(label.id));
+          view.clusterView.candidates.has(representative.utterance_id),
+        ) && contentMayBeSent(job, view);
       const labeled: LabeledCluster[] = [];
       const failed: string[] = [];
       for (const [index, cluster] of job.clusters.entries()) {
@@ -382,29 +393,34 @@ export class ConversationGroupingRun {
 
   async #compare(job: ComparisonJob): Promise<void> {
     const answer = await this.#ask(
+      job,
       labelComparisonRequest(job.labels, job.others),
       parseLabelComparisonOutput,
     );
     await this.#withView(async (view, area) => {
-      const succeeded = answer.output !== undefined;
-      // Purged or reset meanwhile: there is nothing to keep about it.
-      const labelIds = job.labels
-        .map((label) => label.id)
-        .filter((id) => view.state.labels.has(id));
-      if (labelIds.length > 0) {
-        const pairs = samePairs(answer.output, job.labels, job.others);
-        await area.appendGroupingRecords([
-          ...aliasRecords(job.jobId, pairs, view.state),
-          {
-            completed: succeeded && job.completes,
-            job_id: job.jobId,
-            label_ids: labelIds,
-            other_label_ids: job.others.map((label) => label.id),
-            outcome: succeeded ? "succeeded" : "failed",
-            type: "label_compared",
-          },
-        ]);
+      // One of them was purged, or all were reset, meanwhile: the answer
+      // could tie the others together through it. They are compared again.
+      if (
+        ![...job.labels, ...job.others].every(({ id }) =>
+          view.state.labels.has(id),
+        )
+      ) {
+        this.#failedJobs += 1;
+        return;
       }
+      const succeeded = answer.output !== undefined;
+      const pairs = samePairs(answer.output, job.labels, job.others);
+      await area.appendGroupingRecords([
+        ...aliasRecords(job.jobId, pairs, view.state),
+        {
+          completed: succeeded && job.completes,
+          job_id: job.jobId,
+          label_ids: job.labels.map((label) => label.id),
+          other_label_ids: job.others.map((label) => label.id),
+          outcome: succeeded ? "succeeded" : "failed",
+          type: "label_compared",
+        },
+      ]);
       if (succeeded) return;
       this.#failedJobs += 1;
       const others = job.others.map((label) => label.id);
@@ -422,11 +438,14 @@ export class ConversationGroupingRun {
    * once the job is recorded as failed.
    */
   async #ask<T>(
+    job: ComparisonJob | LabelingJob,
     request: Parameters<ConversationProviderSession["send"]>[0],
     parse: (outputText: string) => T,
   ): Promise<{ readonly output?: T; readonly stop?: unknown }> {
     try {
-      const response = await this.#options.session.send(request);
+      const response = await this.#options.session.send(request, () =>
+        this.#mayStillSend(job),
+      );
       return { output: parse(response.outputText) };
     } catch (error) {
       if (
@@ -437,6 +456,7 @@ export class ConversationGroupingRun {
         return {};
       }
       return error instanceof ConversationProviderOutputError ||
+        error instanceof ConversationContentWithheldError ||
         error instanceof SensitiveContentTransmissionError ||
         (error instanceof LlmProviderError && isUnusableAnswer(error))
         ? {}
@@ -444,15 +464,29 @@ export class ConversationGroupingRun {
     }
   }
 
+  /** Asked right before the request, so without waiting for a lock. */
+  async #mayStillSend(job: ComparisonJob | LabelingJob): Promise<boolean> {
+    try {
+      return await this.#withView(async (view) => contentMayBeSent(job, view), {
+        plan: true,
+      });
+    } catch (error) {
+      // A purge or a key reset is under way: what it removes is not known.
+      if (error instanceof ConversationStoreError) return false;
+      throw error;
+    }
+  }
+
   async #withView<T>(
     work: (view: GroupingView, area: ConversationPlanningArea) => Promise<T>,
+    /** With `plan`, waits for no lock and writes nothing. */
+    { plan } = { plan: this.#options.request.plan },
   ): Promise<T> {
-    const { conversations, coordinator, loadConfig, policies, request } =
-      this.#options;
+    const { conversations, coordinator, loadConfig, policies } = this.#options;
     return coordinator.withClusterView(
       conversations,
       {
-        plan: request.plan,
+        plan,
         // Read again for each job: a repository denied during the run is
         // left out of the next request.
         settings: async () => ({
@@ -461,6 +495,7 @@ export class ConversationGroupingRun {
         }),
       },
       async (clusterView, area, { repoIdsNamed }) => {
+        if (!plan) this.#newEpisodes += clusterView.newEpisodes;
         const state = readGroupingState(await area.readGroupingRecords());
         const maySend = await this.#sendableUtterances(
           clusterView,
@@ -475,7 +510,10 @@ export class ConversationGroupingRun {
         const unlabeled = unlabeledClusters(clusterView, state, maySend);
         this.#trigger ??= this.#triggerOf(unlabeled, clusterView, state);
         const trigger = unlabeled.length === 0 ? null : this.#trigger;
-        return work({ clusterView, sendable, state, trigger, unlabeled }, area);
+        return work(
+          { clusterView, maySend, sendable, state, trigger, unlabeled },
+          area,
+        );
       },
     );
   }
@@ -627,6 +665,22 @@ function contentOf(job: ComparisonJob | LabelingJob): readonly string[] {
   return job.kind === "labeling"
     ? Object.values(labelingTexts(job)).flat()
     : [...job.labels, ...job.others].map(({ text }) => text);
+}
+
+/** Whether everything {@link contentOf} the job may be sent now. */
+function contentMayBeSent(
+  job: ComparisonJob | LabelingJob,
+  { maySend, sendable }: GroupingView,
+): boolean {
+  const labels =
+    job.kind === "labeling" ? job.listed : [...job.labels, ...job.others];
+  return (
+    labels.every((label) => sendable.has(label.id)) &&
+    (job.kind === "comparison" ||
+      job.clusters.every(({ representative }) =>
+        maySend(representative.utterance_id),
+      ))
+  );
 }
 
 function countCharacters(texts: readonly string[]): number {

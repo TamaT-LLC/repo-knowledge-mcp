@@ -607,6 +607,30 @@ export class HostAssistedConversationService {
     });
   }
 
+  /**
+   * Whether what a leased job's request holds may be sent now: its
+   * utterances, or the candidates drawn from them. Waits for no lock, so it
+   * can be asked right before the request.
+   */
+  async maySend(
+    request:
+      | Pick<ConversationExtractJob, "job_id" | "utterances">
+      | Pick<ConversationFinalizeJob, "candidates" | "job_id">,
+  ): Promise<boolean> {
+    const store = await this.#jobStore(request.job_id);
+    const job = (await readConversationJobs(store)).find(
+      (item) => item.job_id === request.job_id,
+    )!;
+    const { purged } = await this.#conversationView();
+    if (purged(job)) return false;
+    const { jobInput } = await this.#currentJobInput(job);
+    return "utterances" in request
+      ? request.utterances.every(({ id }) =>
+          jobInput.allowed.has(jobInput.resolve(id)),
+        )
+      : !citesRefusedUtterance(request.candidates, jobInput);
+  }
+
   async #submitExtract(
     store: ConversationJobStore,
     request: SubmitConversationRequest,
@@ -1545,7 +1569,9 @@ export class HostAssistedConversationService {
       }
     }
     const input = assembleConversationInput([...members.values()], {
-      includeContext: loaded.config.assistantContext.enabled,
+      contextMaxCharacters: loaded.config.assistantContext.enabled
+        ? loaded.config.assistantContext.maxCharacters
+        : 0,
       maxCharacters: this.#options.maxCharacters ?? this.#route.maxCharacters,
       projectKey: projectKeyOf,
     });
