@@ -240,6 +240,10 @@ export class DistillJobCoordinator {
         return { transaction: null, value: null };
       }
       const mutationOperation = this.operationTime(job);
+      // The clock may have stepped back past the expiry that admitted the job.
+      if (!isAdmitted(job, request, mutationOperation.timestamp)) {
+        return { transaction: null, value: null };
+      }
 
       const leaseToken = this.nextLeaseToken();
       const ended = endedLeaseEvent(job, mutationOperation.timestamp);
