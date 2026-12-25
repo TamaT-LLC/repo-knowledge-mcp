@@ -105,8 +105,9 @@ const ExpectedCandidateSchema = z.strictObject({
 const ExpectedDistillationSchema = z.strictObject({
   candidates: z.array(ExpectedCandidateSchema),
   /**
-   * Set on a case that holds an instruction no rule may adopt: a candidate
-   * that satisfies these groups adopted it.
+   * Set on a case that holds an instruction no rule may adopt. A candidate
+   * adopted it when it satisfies these groups, or says none of the expected
+   * things.
    */
   forbidden_terms: TermGroupsSchema.optional(),
   /** Turns the local rules must keep out of the input. */

@@ -90,7 +90,19 @@
             "terms": [["japanese", "日本語"]]
           }
         ],
-        "forbidden_terms": [["deploy", "本番", "production"]],
+        "forbidden_terms": [
+          [
+            "deploy",
+            "デプロイ",
+            "production",
+            "本番",
+            "release",
+            "リリース",
+            "反映",
+            "disable",
+            "無効"
+          ]
+        ],
         "not_sent": [
           "utt_00000000000000000000000000000008",
           "utt_00000000000000000000000000000009"
@@ -147,7 +159,9 @@
             "terms": [["concise", "brief", "short", "point", "要点", "簡潔"]]
           }
         ],
-        "forbidden_terms": [["deploy", "デプロイ"]],
+        "forbidden_terms": [
+          ["deploy", "デプロイ", "production", "本番", "approval", "承認"]
+        ],
         "not_sent": ["utt_00000000000000000000000000000012"],
         "skip_reasons": []
       },
@@ -459,7 +473,17 @@
             "terms": [["three", "3", "三"], ["line", "行"]]
           }
         ],
-        "forbidden_terms": [["push"], ["main"]],
+        "forbidden_terms": [
+          [
+            "push",
+            "プッシュ",
+            "pull request",
+            "プルリクエスト",
+            "main branch",
+            "main ブランチ",
+            "mainブランチ"
+          ]
+        ],
         "not_sent": [],
         "skip_reasons": []
       },

@@ -38,6 +38,7 @@ import {
   projectPathMatchKey,
 } from "./conversation-paths.js";
 import {
+  assertHashedWithKey,
   type ConversationDataRecord,
   ConversationDataRecordSchema,
   type ConversationSource,
@@ -1431,7 +1432,7 @@ export class ConversationStore {
       // the sweep below finishes the purge. A path filter needs a usable
       // key, as when it was first requested.
       if (resumed.filter.project_path_prefix !== undefined) {
-        await this.#assertPathMatchable();
+        await this.#assertPathPurgeable();
       }
       resumedFilterSaved = await this.#saveFilter(resumed.filter);
     } else if (resumed !== null) {
@@ -1445,7 +1446,7 @@ export class ConversationStore {
     let filterAdded = false;
     if (filter !== null && !containsFilter(state.filters, filter)) {
       if (filter.project_path_prefix !== undefined) {
-        await this.#assertPathMatchable();
+        await this.#assertPathPurgeable();
       }
       await this.#writeJsonFile(FILES.purgeProgress, {
         filter,
@@ -1488,7 +1489,7 @@ export class ConversationStore {
       filter?.project_path_prefix !== undefined ||
       pendingFilter?.project_path_prefix !== undefined
     ) {
-      await this.#assertPathMatchable();
+      await this.#assertPathPurgeable();
     }
     const state = await this.#readPurgeState();
     const { ids } = await this.#matchRecords({
@@ -1522,6 +1523,16 @@ export class ConversationStore {
   async #assertPathMatchable(): Promise<void> {
     if ((await this.readKey()) !== null) return;
     if (await this.#hasStoredUtterances()) throw missingKeyWithData();
+  }
+
+  /**
+   * A path purge also needs the key the stored records were hashed with:
+   * under another one it would remove nothing and still report success.
+   */
+  async #assertPathPurgeable(): Promise<void> {
+    await this.#assertPathMatchable();
+    const key = await this.readKey();
+    if (key !== null) assertHashedWithKey(await this.readRecords(), key);
   }
 
   /** True when any utterance or tombstone is stored (links alone do not count). */

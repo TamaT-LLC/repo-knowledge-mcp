@@ -2,6 +2,7 @@ import type { RunRepoKnowledgeCliOptions } from "../src/cli-types.js";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  FileLockTimeoutError,
   REPO_KNOWLEDGE_BOOTSTRAP_INSTRUCTION,
   REPO_KNOWLEDGE_CLI_EXIT,
   REPO_KNOWLEDGE_CLI_HELP,
@@ -147,6 +148,33 @@ describe("repo-knowledge CLI", () => {
     ]) {
       expect(() => parseRepoKnowledgeCliArguments(argv, true)).toThrow();
     }
+  });
+  it("opens the global inbox only for review --global on a terminal", async () => {
+    const tty = { stdinIsTTY: true, stdoutIsTTY: true };
+    const reviewInbox = vi.fn().mockResolvedValue({
+      items: [],
+      next_cursor: null,
+      repo: "rk:global",
+      total_count: 0,
+    });
+    const globalReview = vi.fn().mockResolvedValue({ admin: {}, reviewInbox });
+    const current = fixture(["review", "--global"], tty);
+    expect(
+      await runRepoKnowledgeCli({ ...current.options, globalReview }),
+    ).toBe(0);
+    expect(current.stdout()).toContain("Review inbox is empty.");
+    expect(current.resolveOperations).not.toHaveBeenCalled();
+
+    const piped = fixture(["review", "--global"]);
+    expect(await runRepoKnowledgeCli({ ...piped.options, globalReview })).toBe(
+      1,
+    );
+    expect(globalReview).toHaveBeenCalledOnce();
+    const unavailable = fixture(["review", "--global"], tty);
+    expect(await runRepoKnowledgeCli(unavailable.options)).toBe(1);
+    expect(() =>
+      parseRepoKnowledgeCliArguments(["review", "--global", REPOSITORY], true),
+    ).toThrow();
   });
   it("routes ingest through the same mutation service resolver as MCP", async () => {
     const current = fixture(["ingest", REPOSITORY, "42"]);
@@ -1106,6 +1134,71 @@ describe("repo-knowledge CLI", () => {
       const plain = withIngest(["sync", REPOSITORY]);
       await expect(runRepoKnowledgeCli(plain.options)).resolves.toBe(0);
       expect(plain.ingest).not.toHaveBeenCalled();
+    });
+
+    it("skips a busy ingest after sync and keeps the sync exit code", async () => {
+      const argv = ["sync", REPOSITORY, "--ingest-conversations"];
+      const lockError = new FileLockTimeoutError(
+        "/storage/conversations/.lock",
+      );
+      const current = withIngest(argv);
+      current.ingest.mockRejectedValueOnce(lockError);
+
+      await expect(runRepoKnowledgeCli(current.options)).resolves.toBe(0);
+      const lines = current.stdout().trim().split("\n");
+      expect(lines).toHaveLength(2);
+      expect(JSON.parse(lines[1]!)).toEqual({
+        reason: "CONVERSATION_INGEST_ALREADY_RUNNING",
+        skipped: true,
+      });
+      expect(current.stderr()).toBe("");
+
+      const standalone = withIngest(["ingest-conversations"]);
+      standalone.ingest.mockRejectedValueOnce(lockError);
+      await expect(runRepoKnowledgeCli(standalone.options)).resolves.toBe(
+        REPO_KNOWLEDGE_CLI_EXIT.failure,
+      );
+      expect(standalone.stderr()).toContain("LOCK_TIMEOUT");
+    });
+
+    it("reports a busy ingest even when sync throws", async () => {
+      const current = withIngest([
+        "sync",
+        REPOSITORY,
+        "--ingest-conversations",
+      ]);
+      current.syncRepo.mockRejectedValueOnce(
+        Object.assign(new Error("GITHUB_UNREACHABLE: offline"), {
+          code: "GITHUB_UNREACHABLE",
+        }),
+      );
+      current.ingest.mockRejectedValueOnce(
+        new FileLockTimeoutError("/storage/conversations/.lock"),
+      );
+
+      await expect(runRepoKnowledgeCli(current.options)).resolves.toBe(
+        REPO_KNOWLEDGE_CLI_EXIT.failure,
+      );
+      expect(JSON.parse(current.stdout())).toEqual({
+        reason: "CONVERSATION_INGEST_ALREADY_RUNNING",
+        skipped: true,
+      });
+      expect(current.stderr()).toContain("GITHUB_UNREACHABLE");
+      expect(current.stderr()).not.toContain("LOCK_TIMEOUT");
+    });
+
+    it("reports other ingest failures after a successful sync", async () => {
+      const current = withIngest([
+        "sync",
+        REPOSITORY,
+        "--ingest-conversations",
+      ]);
+      current.ingest.mockRejectedValueOnce(new Error("ingest broke"));
+
+      await expect(runRepoKnowledgeCli(current.options)).resolves.toBe(
+        REPO_KNOWLEDGE_CLI_EXIT.failure,
+      );
+      expect(current.stderr()).toContain("ingest broke");
     });
 
     it("ingests even when the sync fails, and keeps the sync's result", async () => {

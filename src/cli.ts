@@ -21,11 +21,13 @@ import {
   executeReviewSession,
 } from "./cli-review-session.js";
 import type {
+  CliReviewOperations,
   ParsedCliCommand,
   RepoKnowledgeCliIo,
   RunRepoKnowledgeCliOptions,
 } from "./cli-types.js";
 import { REPO_KNOWLEDGE_BOOTSTRAP_INSTRUCTION } from "./mcp-server.js";
+import { FileLockTimeoutError } from "./posix-file-lock.js";
 import { SyncRepoError } from "./sync-repo-service.js";
 import type { SyncScheduleSpec } from "./sync-schedule.js";
 
@@ -48,6 +50,7 @@ export type {
   CliRepositoryOperations,
   CliRepositoryOperationsResolver,
   CliRepositorySelection,
+  CliReviewOperations,
   ParsedCliCommand,
   RepoKnowledgeCliIo,
   RepoKnowledgeServeRequest,
@@ -95,6 +98,7 @@ Commands:
   add --active <fields>         Add active manual knowledge (TTY only)
   add --global <fields>         Add an active personal rule (TTY only)
   reindex --global              Rebuild the personal rule index
+  review --global               Review pending personal rules in one session
   always-return add|remove <id> Change a personal rule's always-return setting
   always-return list            Show settings, origin, date and rule status
   serve --allow-always-return-changes
@@ -282,13 +286,19 @@ async function executeCliCommand(
       return;
     }
 
-    case "review": {
+    case "review":
+    case "review-global": {
       assertReviewTerminal(options.io);
+      const open: (() => Promise<CliReviewOperations>) | undefined =
+        command.kind === "review"
+          ? () => options.operationsResolver.resolve(command.selection)
+          : options.globalReview;
+      if (open === undefined) throw new Error("Global store unavailable");
       const service = await runCliActivity(
         options.io,
         "review.open",
         "Opening the review inbox",
-        () => options.operationsResolver.resolve(command.selection),
+        open,
       );
       return executeReviewSession(service, options.io);
     }
@@ -437,11 +447,26 @@ async function executeSyncCommand(
     exit = await executeRepositorySync(command, options);
   } catch (error) {
     // Ingest still runs; an ingest failure here is secondary to the sync's.
-    await executeIngestConversations({}, options).catch(() => undefined);
+    await executeSyncConversationIngest(options).catch(() => undefined);
     throw error;
   }
-  const ingest = await executeIngestConversations({}, options);
+  const ingest = await executeSyncConversationIngest(options);
   return exit ?? ingest;
+}
+
+async function executeSyncConversationIngest(
+  options: RunRepoKnowledgeCliOptions,
+): Promise<number | undefined> {
+  try {
+    return await executeIngestConversations({}, options);
+  } catch (error) {
+    if (!(error instanceof FileLockTimeoutError)) throw error;
+    writeJson(options.io, {
+      reason: "CONVERSATION_INGEST_ALREADY_RUNNING",
+      skipped: true,
+    });
+    return;
+  }
 }
 
 async function executeRepositorySync(

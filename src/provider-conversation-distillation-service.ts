@@ -157,6 +157,9 @@ export class ProviderConversationDistillationService {
         boundary: "conversation_provider_payload",
         countedAs: "provider",
         maxCharacters: PROVIDER_MAX_CHARACTERS,
+        // `hostAssisted.allowGlobalStore` is a consent for the current agent
+        // only, and the provider consent names conversation content only.
+        mayReadRemoteRules: () => false,
         missingSettings: async () => {
           const decision = await this.#session.transmission();
           return decision.allowed ? [] : decision.missing_settings;

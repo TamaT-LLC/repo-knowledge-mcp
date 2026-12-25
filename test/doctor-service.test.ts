@@ -8,7 +8,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
@@ -37,6 +37,7 @@ import {
   createProjectionConsistencyContext,
 } from "../src/doctor/checks-projection.js";
 import { DoctorReportBuilder } from "../src/doctor/report-builder.js";
+import { GlobalStore } from "../src/global-store.js";
 
 const REPOSITORY = "owner/repository";
 const REPOSITORY_ID = "R_repository";
@@ -421,6 +422,42 @@ describe("RepoKnowledgeDoctor", () => {
       { repository: REPOSITORY, enabled: true, repository_override: true },
     );
   });
+
+  it.each([
+    [
+      "a damaged event file",
+      "events/broken.jsonl",
+      "{half a line",
+      "events/broken.jsonl",
+    ],
+    [
+      "an unfinished transaction",
+      "transactions/tx_1/manifest.json",
+      "{}",
+      "transactions/tx_1",
+    ],
+  ])(
+    "names %s of the global store when a repository is healthy",
+    async (_, file, content, reported) => {
+      const fixture = await createFixture();
+      const global = new GlobalStore(fixture.storageRoot);
+      await global.initialize();
+      const readable = await fixture.doctor().run({ repo: REPOSITORY });
+      expect(check(readable, "global.canonical").status).toBe("pass");
+
+      const path = join(global.reference.absolutePath, file);
+      await mkdir(dirname(path), { mode: 0o700, recursive: true });
+      await writeFile(path, content, { mode: 0o600 });
+      const result = await fixture.doctor().run({ repo: REPOSITORY });
+      expect(result.ok).toBe(false);
+      expect(check(result, "canonical.files").status).toBe("pass");
+      expect(check(result, "global.canonical")).toMatchObject({
+        path: join(global.reference.absolutePath, reported),
+        remedy: expect.stringContaining("reindex --global"),
+        status: "fail",
+      });
+    },
+  );
 
   it("labels diagnostics as global-only when no repository can be selected", async () => {
     const fixture = await createFixture({

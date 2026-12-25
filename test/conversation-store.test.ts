@@ -21,7 +21,10 @@ import {
   parseConversationDistillationConfig,
 } from "../src/conversation-config.js";
 import type { GroupingRecord } from "../src/conversation-grouping-state.js";
-import { ConversationKey } from "../src/conversation-key.js";
+import {
+  ConversationKey,
+  encodeConversationKeyFile,
+} from "../src/conversation-key.js";
 import {
   matchesPurgeFilter,
   rawMatchTarget,
@@ -901,6 +904,40 @@ describe("purge", () => {
     await expect(
       store().previewPurge({ project_path_prefix: "/Users/alice" }),
     ).rejects.toMatchObject({ code: "CONVERSATION_KEY_MISSING" });
+  });
+
+  it("refuses a path purge when local.key is not the key the utterances were saved with", async () => {
+    await store().saveUtterances([draft({ session_id: "s1" })], config());
+    const keyPath = join(root, "conversations", "local.key");
+    const key = await readFile(keyPath);
+    await writeFile(keyPath, encodeConversationKeyFile(Buffer.alloc(32, 7)));
+    const before = await rawData();
+    const criteria = { project_path_prefix: "/Users/alice" };
+
+    await expect(store().previewPurge(criteria)).rejects.toMatchObject({
+      code: "CONVERSATION_KEY_MISMATCH",
+    });
+    await expect(store().purge(criteria)).rejects.toMatchObject({
+      code: "CONVERSATION_KEY_MISMATCH",
+    });
+    expect(await rawData()).toBe(before);
+    expect(await store().readPurgeFilters()).toEqual([]);
+
+    await writeFile(keyPath, key);
+    await expect(store().purge(criteria)).resolves.toMatchObject({
+      removed_utterances: 1,
+    });
+  });
+
+  it("purges by session under a key the utterances were not saved with", async () => {
+    await store().saveUtterances([draft({ session_id: "s1" })], config());
+    await writeFile(
+      join(root, "conversations", "local.key"),
+      encodeConversationKeyFile(Buffer.alloc(32, 7)),
+    );
+    await expect(store().purge({ session_id: "s1" })).resolves.toMatchObject({
+      removed_utterances: 1,
+    });
   });
 
   it("matches a deep filter and excludeProjects through the same HMACs", async () => {

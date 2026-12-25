@@ -323,6 +323,18 @@ export class AdminPlaneService {
     );
   }
 
+  /** Retires an already-rendered rule in use, with exact CAS binding. */
+  async deprecateReviewedKnowledge(
+    expected: AdminKnowledgeReviewBinding,
+  ): Promise<KnowledgeDocument> {
+    this.assertInteractiveTerminal();
+    return this.mutateKnowledgeStatus(
+      parseKnowledgeBinding(expected),
+      "deprecated",
+      false,
+    );
+  }
+
   /** Edits an already-rendered knowledge candidate without resolving it. */
   async editReviewedKnowledge(
     expected: AdminKnowledgeReviewBinding,
@@ -434,7 +446,7 @@ export class AdminPlaneService {
 
   private async mutateKnowledgeStatus(
     expected: AdminKnowledgeReviewBinding,
-    status: "active" | "rejected",
+    status: "active" | "deprecated" | "rejected",
     humanActivation: boolean,
   ): Promise<KnowledgeDocument> {
     return this.repository.runLockedMutation((snapshot) => {

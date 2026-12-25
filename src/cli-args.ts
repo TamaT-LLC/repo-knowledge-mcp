@@ -80,6 +80,8 @@ function parseNamedCommand(
     case "list":
       return parseList(args);
     case "review":
+      if (args.length === 1 && args[0] === "--global")
+        return { kind: "review-global" };
       return parseRepositoryOnly("review", args);
     case "reindex":
       if (args.length === 1 && args[0] === "--global")

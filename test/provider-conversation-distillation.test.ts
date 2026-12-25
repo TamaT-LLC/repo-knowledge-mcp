@@ -15,6 +15,8 @@ import {
   LlmProviderError,
   type LlmProviderErrorCode,
 } from "../src/llm-provider.js";
+import { GlobalStore } from "../src/global-store.js";
+import { ModelPlaneKnowledgeService } from "../src/model-plane-knowledge-service.js";
 import { withPosixFileLock } from "../src/posix-file-lock.js";
 import { RepositoryRegistry } from "../src/repository-registry.js";
 import { evaluateConversationProviderTransmission } from "../src/provider-transmission.js";
@@ -450,6 +452,35 @@ describe("distillation by the provider", () => {
       state: "stopped",
       stopped_by: { code: "AUTHENTICATION_MISSING" },
     });
+  });
+
+  it("sends no rule of another store, whatever a host agent may receive", async () => {
+    const rule = "Run the test suite before committing; global-marker.";
+    const global = new GlobalStore(harness.root);
+    await global.initialize();
+    await new ModelPlaneKnowledgeService({
+      repo: "octo/global",
+      repoId: "rk:global",
+      repository: global.store,
+    }).addKnowledge({
+      category: "test",
+      detail: "Synthetic.",
+      rule,
+      scope: ["src/**"],
+      severity: "should",
+    });
+    await harness.configureConversations({
+      hostAssisted: {
+        allowConversationContentTransmission: true,
+        allowGlobalStore: true,
+        enabled: true,
+      },
+    });
+    await harness.save(harness.draft(ASK), harness.draft(ASK));
+    expect(jobsOf(await harness.distill())).toMatchObject([
+      { state: "completed", store_id: "R_app" },
+    ]);
+    expect(JSON.stringify(harness.sent)).not.toContain("global-marker");
   });
 
   it("does not retire a job while no provider can be used", async () => {

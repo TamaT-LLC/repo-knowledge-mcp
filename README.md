@@ -383,7 +383,7 @@ MCP plane には承認・却下を直接指示する tool を公開しません�
 | `sync [repo]` | 更新された Pull Request を増分同期。`--max-prs <n>` で 1 回の件数を制限 |
 | `schedule install <repo>` | OS の scheduler で sync を定期実行（既定 60 分、`--interval <minutes>`）。macOS は launchd、Linux は crontab 行を出力 |
 | `distill [repo]` | Provider Adapter で pending job を処理 |
-| `review [repo]` | proposed knowledge を一つの TTY session で処理 |
+| `review [repo]` | proposed knowledge を一つの TTY session で処理。`review --global` は複数のリポジトリに共通する候補を処理 |
 | `list [repo]` | canonical knowledge を列挙 |
 | `stats [repo]` | versioned aggregate を JSON で出力 |
 | `doctor [repo]` | installation と canonical state を診断 |

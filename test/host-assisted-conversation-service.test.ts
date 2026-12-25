@@ -420,7 +420,12 @@ describe("host-assisted conversation distillation", () => {
   });
 
   it("replays a committed finalize without writing it again", async () => {
-    const context = await setup();
+    let readable = true;
+    const context = await setup({
+      onPolicies: async () => {
+        if (!readable) throw new Error("config.json is broken");
+      },
+    });
     const job = await preparedJob(context);
     const extractRequest = {
       job_id: job.job_id,
@@ -456,7 +461,12 @@ describe("host-assisted conversation distillation", () => {
       submission_id: "finalize-once",
     };
     const first = await context.service.submit(request);
+    // The result is stored: replaying it needs no settings or policies.
+    readable = false;
     await expect(context.service.submit(request)).resolves.toEqual(first);
+    await expect(context.service.submit(extractRequest)).resolves.toEqual(
+      replayedExtract,
+    );
     expect(await readdir(join(await appRoot(), "knowledge"))).toHaveLength(1);
     expect((await domain(await appRoot())).conversationEvidence).toHaveLength(
       2,
@@ -1883,6 +1893,24 @@ describe("settings, key, and policies changed after prepare", () => {
       state: "disabled",
     });
     expect(await onlyJob()).toMatchObject({ state: "pending" });
+  });
+
+  it("has counted what it sends when prepare releases the lock", async () => {
+    await save([draft(), draft()]);
+    const context = await setup();
+    await distill(context);
+    const { withDataAreaLock } = ConversationStore.prototype;
+    let countedAtRelease = 0;
+    vi.spyOn(context.conversations, "withDataAreaLock").mockImplementation(
+      async function (this: ConversationStore, work) {
+        const result = await withDataAreaLock.call(this, work);
+        countedAtRelease = await sentToHost(context);
+        return result as never;
+      },
+    );
+    const [job] = (await prepareOne(context)).jobs as ConversationExtractJob[];
+    expect(countedAtRelease).toBe(job!.conversation_content_characters);
+    expect(countedAtRelease).toBeGreaterThan(0);
   });
 
   it("returns nothing when consent is withdrawn while an extract waits for the lock", async () => {

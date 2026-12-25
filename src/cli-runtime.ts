@@ -20,9 +20,14 @@ import {
   consentToConversationProvider,
   enableConversationSources,
   loadConversationDistillationConfig,
+  loadConversationThresholds,
 } from "./conversation-config.js";
 import { createConfiguredProviderAdapter } from "./configured-provider-adapter.js";
 import { ConversationAdminService } from "./conversation-admin-service.js";
+import {
+  createConversationReviewRuntime,
+  openGlobalReview,
+} from "./conversation-review-runtime.js";
 import { createDefaultConversationIngestService } from "./conversation-ingest-runtime.js";
 import { createConversationDistillationTools } from "./host-assisted-conversation-runtime.js";
 import { loadDistillationPrompt } from "./distillation-prompt.js";
@@ -112,6 +117,7 @@ export async function createDefaultCliRuntime(
   const allowedWorkspaceRoots = Object.keys(storage.config.workspaceMappings);
   const applicationFactory = new DefaultRepositoryApplicationFactory({
     config: storage.config,
+    conversationReviews: createConversationReviewRuntime(storage.rootPath),
     ghRunner,
     prompt,
     repositoryContext: options.repositoryContext ?? {},
@@ -133,9 +139,10 @@ export async function createDefaultCliRuntime(
     ...resolverOptions,
     operationsFactory: applicationFactory,
   });
-  const readServiceResolver = new CanonicalKnowledgeReadServiceResolver(
-    resolverOptions,
-  );
+  const readServiceResolver = new CanonicalKnowledgeReadServiceResolver({
+    ...resolverOptions,
+    conversationThresholds: () => loadConversationThresholds(storage.rootPath),
+  });
   return {
     mutationServiceResolver,
     operationsResolver,
@@ -201,6 +208,7 @@ export async function runDefaultRepoKnowledgeCli(
     return runtime;
   };
   return runRepoKnowledgeCli({
+    globalReview: () => openGlobalReview(storageRoot),
     globalStore: new GlobalStore(storageRoot),
     argv: options.argv ?? process.argv.slice(2),
     conversations: new ConversationAdminService(storageRoot, {
