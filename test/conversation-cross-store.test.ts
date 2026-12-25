@@ -311,6 +311,28 @@ describe("M4-AC-040: recording contradictions across stores", () => {
     expect(result).not.toHaveProperty("cross_store_conflicts");
   });
 
+  it("returns no global rule when allowGlobalStore is turned off while an extract waits for the lock", async () => {
+    const own = await harness.writeRule("R_app");
+    const global = await harness.writeRule(GLOBAL);
+    await harness.plan(APP_DRAFTS);
+    const [job] = (await harness.prepare("R_app")).jobs;
+    const { conversations } = harness;
+    const readRecords = conversations.readRecords.bind(conversations);
+    // The submit's first read, after the settings and before its lock.
+    vi.spyOn(conversations, "readRecords").mockImplementationOnce(() => {
+      harness.configure({
+        hostAssisted: {
+          ...CONVERSATION_CONFIG.hostAssisted,
+          allowGlobalStore: false,
+        },
+      });
+      return readRecords();
+    });
+    const material = await harness.extract(job as ConversationExtractJob);
+    expect(JSON.stringify(material.possible_matches)).toContain(own);
+    expect(JSON.stringify(material.possible_matches)).not.toContain(global);
+  });
+
   it("takes no writer lock but the job store's, over extract and finalize", async () => {
     const target = await harness.writeRule("R_app");
     await harness.plan(GLOBAL_DRAFTS);

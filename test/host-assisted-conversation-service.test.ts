@@ -1773,6 +1773,302 @@ describe("conversation key generations", () => {
   );
 });
 
+describe("settings, key, and policies changed after prepare", () => {
+  const OTHER_KEY = `${"ab".repeat(32)}\n`;
+  const DAY_MS = 86_400_000;
+
+  /** Swaps `local.key` for a valid key of another generation. */
+  async function restoreOtherKey() {
+    await writeFile(join(root, "conversations", "local.key"), OTHER_KEY);
+  }
+
+  function answer(job: ConversationExtractJob, overrides = {}) {
+    return {
+      candidates: [
+        candidate(
+          job.utterances.map((u) => u.id),
+          overrides,
+        ),
+      ],
+      skip_reason: null,
+    };
+  }
+
+  async function onlyJob() {
+    return (await domain(await appRoot())).conversationJobs[0]!;
+  }
+
+  /** Two sessions in octo/app and two in octo/secret: one global job. */
+  async function globalJob(context: Setup, overrides = {}) {
+    await save([
+      draft(overrides),
+      draft(overrides),
+      draft({ project: DENIED, ...overrides }),
+      draft({ project: DENIED, ...overrides }),
+    ]);
+    await distill(context);
+    const prepared = await context.service.prepare({
+      target: { kind: "global" },
+    });
+    if (prepared.state !== "prepared") throw new Error("not prepared");
+    return prepared.jobs[0] as ConversationExtractJob;
+  }
+
+  it("returns no existing knowledge once the global store's consent is withdrawn", async () => {
+    const options = { config: globalConfig() };
+    const context = await setup(options);
+    const first = await globalJob(context);
+    const extracted = await extract(context, first, answer(first));
+    await finalize(context, first, extracted as never, (id) => ({
+      candidate_id: id,
+      relation: "different",
+    }));
+    now += 3_600_000;
+    const job = await globalJob(context);
+    options.config = config();
+    const request = {
+      job_id: job.job_id,
+      lease_generation: job.lease_generation,
+      lease_token: job.lease_token,
+      output: answer(job),
+      phase: "extract" as const,
+      submission_id: "consent-withdrawn",
+    };
+    await expect(context.service.submit(request)).rejects.toMatchObject({
+      code: "CONVERSATION_TRANSMISSION_DISABLED",
+      message: expect.stringContaining("hostAssisted.allowGlobalStore"),
+    });
+    // Nothing was recorded: the same submission goes through once allowed.
+    options.config = globalConfig();
+    const committed = await context.service.submit(request);
+    expect(committed).toMatchObject({
+      possible_matches: [
+        {
+          possible_matches: [
+            expect.objectContaining({ rule: expect.any(String) }),
+          ],
+        },
+      ],
+      state: "merge_decision_required",
+    });
+    // A replay repeats the receipt, which holds only what the host sent.
+    options.config = config();
+    const replayed = await context.service.submit(request);
+    expect(replayed).toMatchObject({ state: "merge_decision_required" });
+    expect(replayed).not.toHaveProperty("possible_matches");
+  });
+
+  it("refuses an extract submit once the settings file is gone", async () => {
+    const options = { present: true };
+    const context = await setup(options);
+    const job = await preparedJob(context);
+    options.present = false;
+    await expect(extract(context, job, answer(job))).rejects.toMatchObject({
+      code: "CONVERSATION_TRANSMISSION_DISABLED",
+      message: expect.stringContaining("conversation-distillation.json"),
+    });
+    expect(await onlyJob()).toMatchObject({ state: "processing" });
+  });
+
+  /** The settings as first read, then as changed while a lock was awaited. */
+  function changing(...configs: ConversationDistillationConfig[]) {
+    return {
+      get config() {
+        return configs.length > 1 ? configs.shift()! : configs[0]!;
+      },
+    };
+  }
+
+  it("sends nothing when consent is withdrawn while prepare waits for the lock", async () => {
+    await save([draft(), draft()]);
+    await distill(await setup());
+    const withdrawn = config({ hostAssisted: { enabled: true } });
+    const context = await setup(changing(config(), withdrawn));
+    await expect(
+      context.service.prepare({ target: await target() }),
+    ).resolves.toMatchObject({
+      missing_settings: ["hostAssisted.allowConversationContentTransmission"],
+      state: "disabled",
+    });
+    expect(await onlyJob()).toMatchObject({ state: "pending" });
+  });
+
+  it("returns nothing when consent is withdrawn while an extract waits for the lock", async () => {
+    const withdrawn = config({ hostAssisted: { enabled: true } });
+    // Two reads by prepare, then two by the submit.
+    const context = await setup(
+      changing(config(), config(), config(), withdrawn),
+    );
+    const job = await preparedJob(context);
+    await expect(extract(context, job, answer(job))).rejects.toMatchObject({
+      code: "CONVERSATION_TRANSMISSION_DISABLED",
+    });
+    expect(await onlyJob()).toMatchObject({ state: "processing" });
+  });
+
+  it("refuses prepare under another key generation instead of missing a path exclusion", async () => {
+    await save([draft(), draft()]);
+    await distill(await setup());
+    await restoreOtherKey();
+    const context = await setup({
+      config: config({ excludeProjects: ["/home/tester/work/app"] }),
+    });
+    await expect(prepareOne(context)).rejects.toMatchObject({
+      code: "CONVERSATION_KEY_MISMATCH",
+      message: expect.stringContaining("reset-key"),
+    });
+    expect(await onlyJob()).toMatchObject({
+      lease_generation: 0,
+      state: "pending",
+    });
+  });
+
+  it.each([true, false])(
+    "plans no job from utterances another key saved (plan: %s)",
+    async (plan) => {
+      const context = await setup();
+      await save([draft(), draft()]);
+      await restoreOtherKey();
+      await expect(
+        context.coordinator.distill(context.conversations, {
+          config: config({ excludeProjects: ["/home/tester/work/app"] }),
+          isDenied: () => false,
+          isExcluded: () => false,
+          limit: 20,
+          plan,
+          scope: "all",
+        }),
+      ).rejects.toMatchObject({
+        code: "CONVERSATION_KEY_MISMATCH",
+        message: expect.stringContaining("reset-key"),
+      });
+      expect((await domain(await appRoot())).conversationJobs).toEqual([]);
+    },
+  );
+
+  it("refuses extract and finalize submits under another key generation", async () => {
+    const context = await setup();
+    const job = await preparedJob(context);
+    const keyPath = join(root, "conversations", "local.key");
+    const key = await readFile(keyPath);
+    await restoreOtherKey();
+    await expect(extract(context, job, answer(job))).rejects.toMatchObject({
+      code: "CONVERSATION_KEY_MISMATCH",
+    });
+    await writeFile(keyPath, key);
+    const extracted = await extract(context, job, answer(job));
+    await restoreOtherKey();
+    const decide = (id: string) => ({
+      candidate_id: id,
+      relation: "different",
+    });
+    await expect(
+      finalize(context, job, extracted as never, decide),
+    ).rejects.toMatchObject({ code: "CONVERSATION_KEY_MISMATCH" });
+    expect((await domain(await appRoot())).conversationEvidence).toEqual([]);
+    await writeFile(keyPath, key);
+    await expect(
+      finalize(context, job, extracted as never, decide),
+    ).resolves.toMatchObject({ state: "completed" });
+  });
+
+  it.each([
+    ["an excluded path", { excludeProjects: ["/home/tester/work/app"] }, []],
+    ["a denied repository", {}, ["R_app"]],
+  ] as const)(
+    "fails a finalize resume whose candidates cite an expired utterance of %s",
+    async (_label, overrides, denied) => {
+      const context = await setup();
+      const timestamp = new Date(START - 3 * DAY_MS).toISOString();
+      const job = await preparedJob(context, [
+        draft({ timestamp }),
+        draft({ timestamp }),
+      ]);
+      await extract(
+        context,
+        job,
+        answer(job, { rule: "Run the expired-marker suite." }),
+      );
+      await context.conversations.applyRetention(config({ retentionDays: 1 }));
+      now += 6 * 60_000;
+      const result = await prepareOne(
+        await setup({ config: config(overrides), denied }),
+      );
+      expect(result.blocked_jobs).toEqual([
+        expect.objectContaining({
+          job: expect.objectContaining({ state: "failed" }),
+          reason: "transmission_denied_by_policy",
+        }),
+      ]);
+      expect(JSON.stringify(result)).not.toContain("expired-marker");
+    },
+  );
+
+  it.each([
+    ["resumes", [], "finalize"],
+    ["fails", ["R_secret"], undefined],
+  ] as const)(
+    "%s a global finalize whose cited utterances expired, with %j denied",
+    async (_label, denied, phase) => {
+      const context = await setup({ config: globalConfig() });
+      const timestamp = new Date(START - 3 * DAY_MS).toISOString();
+      const job = await globalJob(context, { timestamp });
+      await extract(context, job, answer(job));
+      await context.conversations.applyRetention(config({ retentionDays: 1 }));
+      now += 6 * 60_000;
+      const resumed = await (
+        await setup({ config: globalConfig(), denied })
+      ).service.prepare({ target: { kind: "global" } });
+      if (resumed.state !== "prepared") throw new Error("not prepared");
+      expect(resumed.jobs[0]?.phase).toBe(phase);
+    },
+  );
+
+  it("completes a job retried after its finalize prepare failed, with the new candidates", async () => {
+    const denied: string[] = [];
+    const context = await setup({ denied });
+    const job = await preparedJob(context);
+    await extract(context, job, answer(job, { rule: "Run the old suite." }));
+    now += 6 * 60_000;
+    denied.push("R_app");
+    expect((await prepareOne(context)).blocked_jobs).toHaveLength(1);
+    expect(await onlyJob()).toMatchObject({ attempts: 2, state: "failed" });
+
+    denied.length = 0;
+    await distill(context);
+    const [retried] = (await prepareOne(context))
+      .jobs as ConversationExtractJob[];
+    expect(retried).toMatchObject({ job_id: job.job_id, phase: "extract" });
+    const extracted = await extract(
+      context,
+      retried!,
+      answer(retried!, { rule: "Run the new suite." }),
+    );
+    // A second answer to the same lease is still refused.
+    await expect(
+      extract(context, retried!, answer(retried!)),
+    ).rejects.toMatchObject({ code: "CONVERSATION_PHASE_INVALID" });
+    // The lease expires again: the resume offers the latest candidates.
+    now += 6 * 60_000;
+    const [resumed] = (await prepareOne(context))
+      .jobs as ConversationFinalizeJob[];
+    expect(resumed).toMatchObject({
+      candidates: (extracted as { candidates: unknown[] }).candidates,
+      phase: "finalize",
+    });
+    await expect(
+      finalize(context, resumed!, resumed!, (id) => ({
+        candidate_id: id,
+        relation: "different",
+      })),
+    ).resolves.toMatchObject({
+      created_proposed: [expect.any(String)],
+      state: "completed",
+    });
+    expect(await onlyJob()).toMatchObject({ state: "done" });
+  });
+});
+
 describe("utterance identity", () => {
   it("M4-AC-033: evidence cites the surviving copy of a superseded utterance", async () => {
     const context = await setup();

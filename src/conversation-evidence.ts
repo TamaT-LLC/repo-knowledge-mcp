@@ -7,6 +7,7 @@ import {
   ConversationSourceSchema,
   UtteranceIdSchema,
 } from "./conversation-records.js";
+import { withoutPseudoSessionCopies } from "./conversation-threshold.js";
 import {
   CandidateIdSchema,
   EvidenceIdSchema,
@@ -410,25 +411,33 @@ export interface ConversationEvidenceCounts {
 
 /**
  * Counts active `supports` evidence per knowledge (design: projection): the
- * thresholds count these, and `evidence_count` adds the session count.
+ * thresholds count these, and `evidence_count` adds the session count. As in
+ * job planning, a pseudo-session copy of a real session is not counted.
  */
 export function conversationEvidenceCounts(
   evidence: readonly ConversationEvidence[],
 ): ConversationEvidenceCounts[] {
-  const byKnowledge = new Map<string, ConversationEvidence[]>();
-  for (const item of evidence) {
-    if (item.status !== "active" || item.polarity !== "supports") continue;
-    const list = byKnowledge.get(item.knowledge_id) ?? [];
-    list.push(item);
-    byKnowledge.set(item.knowledge_id, list);
-  }
+  const byKnowledge = Map.groupBy(
+    evidence.filter(
+      (item) => item.status === "active" && item.polarity === "supports",
+    ),
+    (item) => item.knowledge_id,
+  );
   const distinct = (items: readonly ConversationEvidence[]) => ({
     projects: new Set(items.map((item) => item.project_key)).size,
     sessions: new Set(items.map((item) => item.session_key)).size,
   });
   return [...byKnowledge.entries()]
     .sort(([left], [right]) => compareCodeUnits(left, right))
-    .map(([knowledgeId, items]) => {
+    .map(([knowledgeId, supports]) => {
+      const items = withoutPseudoSessionCopies(
+        supports.map((item) => ({
+          item,
+          project: item.project_key,
+          real: item.session_kind === "real",
+          time: Date.parse(item.observed_at),
+        })),
+      ).map((entry) => entry.item);
       const times = items
         .map((item) => item.observed_at)
         .sort((left, right) => Date.parse(left) - Date.parse(right));

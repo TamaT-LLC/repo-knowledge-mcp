@@ -628,11 +628,13 @@ history の行は時刻順に追記されるため、取り込みを分けても
 
 - プロンプトと出力スキーマの digest は実際の値（`conversation-distill-v1`）になり、PR4a の仮の値で作った job は key が変わる
 - 会話用の record は専用の厳密な reducer で読み、PR 用の evidence reducer を通さない。PR 側の自動 stale の判定は、極性を問わず active な会話 evidence が一つでもあるナレッジを stale にしない
-- receipt は `ConversationSubmissionReceipt` として PR 用の receipt と別の表に持つ。依頼の digest は `lease_token` と `finalize_handle` を除いて求め、同じ `submission_id` の再送は確定済みの応答を返す
+- receipt は `ConversationSubmissionReceipt` として PR 用の receipt と別の表に持つ。依頼の digest は `lease_token` と `finalize_handle` を除いて求め、同じ `submission_id` の再送は確定済みの応答を返す。別の `submission_id` の依頼を受け付けるかは job の状態で決める。そのため再試行の job は extract をやり直せて、extract の receipt を複数持つことがある。finalize には最後の extract の候補を使う
 - extract の検証は候補ごとに行う。ローカル検証に通らない候補だけを捨て、件数を receipt の `validation_failures` に残す。schema に合わない出力と、すべての候補が棄却された出力は、job の `Failed`（`json_validation`、再試行 1 回）にする
 - extract の応答は、PR 用と同じく finalize の材料（候補、既存ナレッジの候補、`finalize_handle`、`match_set_digest`）も返す。期限が切れた `awaiting_finalize` の job は prepare が finalize の phase として lease し直す
 - prepare は、削除条件の照合から最後の lease までを会話データ領域の `.lock` の下で行う（[同時実行](#cd-concurrency)）。削除、取り込み、`reset-key` の実行中は、それが終わるまで待つ
 - 鍵がない間に `project_path_prefix` の削除条件が保存されていると、その条件は照合できない。prepare と extract の submit はこれを削除に当たったとはみなさず `CONVERSATION_KEY_MISSING` で拒み、送信も記録もしない。job は lease が切れた後、鍵が戻れば prepare し直せる
+- `path_prefix_hmacs` は発言を保存したときの鍵の値なので、別の世代の `local.key`（バックアップから戻したものなど）ではパスの条件が一致しなくなる。job の `key_id` が現在の鍵と異なれば、prepare と submit は `CONVERSATION_KEY_MISMATCH` で拒み、送信も記録もしない。別の鍵で保存した発言が残っている間は、`distill-conversations` も同じコードで拒む。job の `key_id` を、構成発言の HMAC を作った鍵と必ず一致させるためである。どちらも元の鍵を戻すか、`reset-key` で解消する。二つの鍵で保存した発言が混ざった後は、`reset-key` でだけ解消できる
+- prepare と extract の submit は、それぞれの lock を取った後に送信の設定を読み直す。lock を待つ間にも設定は変わりうるためである。extract の submit までに同意が取り消されていれば、`CONVERSATION_TRANSMISSION_DISABLED` で拒み、候補も既存ナレッジも返さず、記録もしない。確定済みの依頼の再送には receipt の応答だけを返す。receipt は依頼に含まれていた候補だけを持ち、既存ナレッジを含まない。finalize の submit は、応答に ID しか含まないため同意を確かめ直さない。ほかのストアのルールを返すかどうかも、読み直した `hostAssisted.allowGlobalStore` で決める
 - `finalize_handle` は、`snap_` ID を前提とする `RuntimeFinalizeContextStore` ではなく、サーバーのプロセス内の表で発行する。サーバーを再起動したら、期限切れを待って prepare からやり直す
 - extract の prepare が送った発言 ID は、job と lease の世代ごとにサーバーのプロセス内の表に控える。submit の根拠の照合は、控えた ID のうち今の方針でも送れるものに対して行う。方針は送った発言を減らすことはあっても増やさない。控えがない lease（サーバーを再起動した後など）の extract は `STALE_LEASE` で拒み、期限切れを待って prepare からやり直す。lease の record の schema は PR 用と共有の厳密なもので、旧版が読めなくなるため ID は canonical に書かない
 - prepare の時点で送れない job（機密情報の検出、送信の拒否、上限超過など）は、lease して同じ transaction で `Failed`（system）にし、`blocked_jobs` に理由を返す。prepare は送信の方針を毎回確かめ直し（job を作った後に登録簿から外したリポジトリの発言も、計画と同じく送れないものに数える）、送れる発言が一つも残らなければ `transmission_denied_by_policy` とする
@@ -640,7 +642,7 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - `contradicts` の新旧は、双方の `supports` の最も新しい時刻で比べる（対象側は PR evidence の `observed_at` も数える）。同時刻は候補が新しくないとみなし、対象に evidence がなければ候補が新しいとみなす。候補が古いか同時刻の場合と、active な対象への提案の場合は、対象に `contradicts` の evidence を付ける
 - extract と finalize の間に保存期間で消えた発言を根拠にした evidence は作らない。`supports` の発言がすべて消えた候補は、ナレッジも変更提案も作らずに捨てる。変更提案の紐付け record には、新しく作った evidence だけでなく、引用した発言の既存の active な evidence も入れる。finalize で削除条件に当たった job は `Obsoleted` にし、receipt を書かない
 - finalize の材料として返す既存ナレッジ（`possible_matches`）も、候補と同じ送信前の機密検査に通す。PR 用の finalize の prepare と同じく、通らなければ返さずに job を `Failed`（system、`sensitive_content_detected`）にする。extract の submit では receipt を書かずに `SENSITIVE_CONTENT_DETECTED` を返し、lease し直した finalize の prepare では `blocked_jobs` に理由を返す
-- lease が切れた finalize を prepare し直すときは、送信の方針をもう一度当てる。候補が引用した発言のどれかを方針が拒否するようになっていれば、候補の一部だけを送ることはせず（候補の集合は extract の receipt に結ばれている）、job を `transmission_denied_by_policy` で failed にする
+- lease が切れた finalize を prepare し直すときは、送信の方針をもう一度当てる。候補が引用した発言のどれかを方針が拒否するようになっていれば、候補の一部だけを送ることはせず（候補の集合は extract の receipt に結ばれている）、job を `transmission_denied_by_policy` で failed にする。本文が期限切れになった発言も、tombstone のパスで照合する。tombstone はリポジトリの名前だけを持ち `repo_id` を持たないため、リポジトリの発言の tombstone は、job の `project_keys` のリポジトリのどれかを方針が拒否していれば拒否とみなす
 - global の候補の固有名の検査は、送った発言の `owner/name`、名前、パス、パスの末尾を、前後が ASCII の英数字でない語として照合する（`app` は `happy` や `approval` に当たらない）。`owner/name` とパスは大文字小文字を区別せず、名前だけのものは同じ表記に限る（リポジトリ `api` は語の `API` に当たらない）
 - 貼り付けだけの根拠は、`paste` の flag があり修正シグナルがない発言とする
 - 送信した字数は経路ごとに `conversations/transmission-stats.json`（`.lock` の下）に足し、`conversations status` の `transmitted_characters` で示す

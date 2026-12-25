@@ -75,10 +75,13 @@ export async function createConversationDistillationHarness(
   root: string,
   settings: Record<string, unknown> = {},
 ) {
-  const config = parseConversationDistillationConfig({
-    ...CONVERSATION_CONFIG,
-    ...settings,
-  });
+  const parseSettings = (overrides: Record<string, unknown>) =>
+    parseConversationDistillationConfig({
+      ...CONVERSATION_CONFIG,
+      ...overrides,
+    });
+  const config = parseSettings(settings);
+  let loadedConfig = config;
   const clock = { now: START };
   const denied = new Set<string>();
   const registry = new RepositoryRegistry(root);
@@ -108,7 +111,11 @@ export async function createConversationDistillationHarness(
   };
   const service = new HostAssistedConversationService({
     conversations,
-    loadConfig: async () => ({ config, present: true, private: true }),
+    loadConfig: async () => ({
+      config: loadedConfig,
+      present: true,
+      private: true,
+    }),
     now,
     policies: async () => policies,
     stores,
@@ -233,6 +240,11 @@ export async function createConversationDistillationHarness(
     service,
     store,
     storeRoot,
+
+    /** Changes the settings the service reads from now on. */
+    configure(overrides: Record<string, unknown>) {
+      loadedConfig = parseSettings(overrides);
+    },
 
     /** One job from drafts to its committed finalize. */
     async mergeRound(round: MergeRound) {
