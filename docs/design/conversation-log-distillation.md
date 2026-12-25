@@ -634,7 +634,7 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - prepare は、削除条件の照合から最後の lease と送信字数の記録までを会話データ領域の `.lock` の下で行う（[同時実行](#cd-concurrency)）。削除、取り込み、`reset-key` の実行中は、それが終わるまで待つ
 - 鍵がない間に `project_path_prefix` の削除条件が保存されていると、その条件は照合できない。prepare と extract の submit はこれを削除に当たったとはみなさず `CONVERSATION_KEY_MISSING` で拒み、送信も記録もしない。job は lease が切れた後、鍵が戻れば prepare し直せる
 - `path_prefix_hmacs` は発言を保存したときの鍵の値なので、別の世代の `local.key`（バックアップから戻したものなど）ではパスの条件が一致しなくなる。job の `key_id` が現在の鍵と異なれば、prepare と submit は `CONVERSATION_KEY_MISMATCH` で拒み、送信も記録もしない。別の鍵で保存した発言が残っている間は、`distill-conversations` と、パスを条件にした purge（事前の件数の確認を含む）も同じコードで拒む。purge は条件を保存せず、何も消さない。job の `key_id` を、構成発言の HMAC を作った鍵と必ず一致させるためである。どちらも元の鍵を戻すか、`reset-key` で解消する。二つの鍵で保存した発言が混ざった後は、`reset-key` でだけ解消できる
-- prepare と extract の submit は、それぞれの lock を取った後に送信の設定を読み直す。lock を待つ間にも設定は変わりうるためである。extract の submit までに同意が取り消されていれば、`CONVERSATION_TRANSMISSION_DISABLED` で拒み、候補も既存ナレッジも返さず、記録もしない。確定済みの依頼の再送には receipt の応答だけを返す。receipt は依頼に含まれていた候補だけを持ち、既存ナレッジを含まない。finalize の submit は、応答に ID しか含まないため同意を確かめ直さない。Provider 経路の submit は応答を外へ送らないので確かめ直さない。送る依頼の一つずつが、送る直前に同意を確かめる。確かめてから送るまでの間に lock を待つ処理は置かない。ほかのストアのルールを返すかどうかも、読み直した `hostAssisted.allowGlobalStore` で決める。この設定は host-assisted だけのもので、Provider 経路ではほかのストアのルールを読まず、送らない
+- prepare と extract の submit は、それぞれの lock を取った後に送信の設定を読み直す。lock を待つ間にも設定は変わりうるためである。extract の submit までに同意が取り消されていれば、`CONVERSATION_TRANSMISSION_DISABLED` で拒み、候補も既存ナレッジも返さず、記録もしない。確定済みの依頼の再送には receipt の応答だけを返す。receipt は依頼に含まれていた候補だけを持ち、既存ナレッジを含まない。finalize の submit は、応答に ID しか含まないため同意を確かめ直さない。Provider 経路の submit は応答を外へ送らないので確かめ直さない。送る依頼の一つずつが、送る直前に同意を確かめる。確かめてから送るまでの間に lock を待つ処理は置かない。ほかのストアのルールを返すかどうかも、読み直した `hostAssisted.allowGlobalStore` で決める。この設定は host-assisted だけのもので、Provider 経路ではほかのストアのルールを読まず、送らない。`repoPolicies`、`excludeProjects`、登録状況も lock を取った後に読み直し、照合する相手のストアを選び直す。候補が引用した発言が lock を待つ間に拒否されていれば、同じ `CONVERSATION_TRANSMISSION_DISABLED` で拒んで記録もしない。同じ依頼を送り直すと、その候補はローカルの検査で落ちる
 - `finalize_handle` は、`snap_` ID を前提とする `RuntimeFinalizeContextStore` ではなく、サーバーのプロセス内の表で発行する。サーバーを再起動したら、期限切れを待って prepare からやり直す
 - extract の prepare が送った発言 ID は、job と lease の世代ごとにサーバーのプロセス内の表に控える。submit の根拠の照合は、控えた ID のうち今の方針でも送れるものに対して行う。方針は送った発言を減らすことはあっても増やさない。控えがない lease（サーバーを再起動した後など）の extract は `STALE_LEASE` で拒み、期限切れを待って prepare からやり直す。lease の record の schema は PR 用と共有の厳密なもので、旧版が読めなくなるため ID は canonical に書かない
 - prepare の時点で送れない job（機密情報の検出、送信の拒否、上限超過など）は、lease して同じ transaction で `Failed`（system）にし、`blocked_jobs` に理由を返す。prepare は送信の方針を毎回確かめ直し（job を作った後に登録簿から外したリポジトリの発言も、計画と同じく送れないものに数える）、送れる発言が一つも残らなければ `transmission_denied_by_policy` とする
@@ -652,7 +652,7 @@ history の行は時刻順に追記されるため、取り込みを分けても
 実装（PR4e）では、ストアをまたぐ矛盾について次のように決めた。
 
 - 相手のストアは、canonical のファイルを一度読み取り、メモリ上に作った projection で検索する。既存の読み取り経路（projection の自動再構築を含む）は writer lock を取り、lock なしで `index.sqlite` を再構築すると、lock を持つ書き込み側が読む projection を古い内容に戻しうるためである。相手のストアには、lock も `index.sqlite` も含めて何も書かない
-- 相手のストアは、job のストアの writer lock を取る前に読む。その lock は相手のストアの変更を防がないため、lock の中で読んでも整合は変わらず、lock を持つ時間だけが延びる。`transactions/` に適用中の可能性がある transaction（`manifest.json` か `COMMITTED` があるもの）が残っているか、読んでいる間に commit が行われた場合は、ルールだけがあって根拠がまだない状態を読みうるため、読めなかったものとして扱う。どちらのファイルもない staging のディレクトリは適用されていないため、読み取りを妨げない。書き込みの途中で読めなかった場合は 3 回まで読み直す。それでも読めなければ `CONVERSATION_REMOTE_STORE_UNREADABLE` で拒む。照合を省いて進めると、矛盾が記録されないまま失われるためである。エラーには、どのストアかを含めない。リポジトリの job の相手は global ストアだけなので、doctor の `global.canonical` で同じ読み取りを行い、読めないファイルを示す
+- submit は、job のストアの writer lock を取った後に相手のストアを読む。lock を待つ間に相手のルールが更新されたり、相手のリポジトリの送信が拒否されたりしうるためである。相手のストアの lock は取らないので、読んだ後の変更までは防がない。`transactions/` に適用中の可能性がある transaction（`manifest.json` か `COMMITTED` があるもの）が残っているか、読んでいる間に commit が行われた場合は、ルールだけがあって根拠がまだない状態を読みうるため、読めなかったものとして扱う。どちらのファイルもない staging のディレクトリは適用されていないため、読み取りを妨げない。書き込みの途中で読めなかった場合は 3 回まで読み直す。それでも読めなければ `CONVERSATION_REMOTE_STORE_UNREADABLE` で拒む。照合を省いて進めると、矛盾が記録されないまま失われるためである。エラーには、どのストアかを含めない。リポジトリの job の相手は global ストアだけなので、doctor の `global.canonical` で同じ読み取りを行い、読めないファイルを示す
 - finalize を prepare し直すときに相手のストアを読めなければ、その job だけを `blocked_jobs` に `remote_store_unreadable` として返し、残りの job の prepare は続ける。後で読めるようになりうるため、job は `Failed` にせず lease だけする。lease が切れるまでは選ばれないため、後ろの job を塞がない
 - 確定済みの応答の再送は、設定、送信の方針、発言、鍵、相手のストアを読む前に判定して返す。どれかが読めなくなっていても応答は変わらない
 - 相手のストアの選択と件数は、送信の方針が今許す発言（prepare が送る発言の選択と同じ）で決める。`excludeProjects` に当たるリポジトリと登録簿から外したリポジトリも相手にしない。許す発言が一つも残らないリポジトリの job は、グローバルストアとも照合しない
@@ -673,12 +673,14 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - 閾値の判定は `src/conversation-threshold.ts` に一つだけ置き、job 作成と保留の両方が使う。projection はナレッジごとに、判定に要る件数と真偽値（実セッション数、強いセッションの有無、リポジトリのないプロジェクトだけか）を持ち、閾値そのものは持たない。列の内容が変わるため `PROJECTION_SCHEMA_VERSION` は `7` になる
 - 10 分以内の実セッションがある擬似セッションの evidence は、閾値だけでなく、表示するセッション数と `evidence_count` にも数えない
 - 保留の対象は、会話由来で `proposed` のナレッジだけとする。`stale` は inbox に出す。active な PR evidence を持つものも保留にしない。閾値は会話だけの根拠の強さを測るもので、レビューで指摘されたルールを隠す理由にならないためである。会話由来の revision proposal は、閾値を満たした job が作るため保留の対象にしない
-- 閾値は、判定の対象があるときだけ（inbox と `stats` のどちらでも）`conversation-distillation.json` から読む。設定ファイルが壊れていて判定できない場合は、既定値で代用せずに設定のエラーを返す
+- 閾値は、判定の対象があるときだけ（inbox と `stats` のどちらでも）`conversation-distillation.json` から読む。設定ファイルが壊れていて判定できない場合は、既定値で代用せずに設定のエラーを返す。active な PR evidence を持つものは判定の対象に入らない
+- 保留の集合は canonical の外にある閾値でも変わるため、inbox のカーソルは canonical の digest に加えて保留したルールの集合の digest を持つ。どちらかが変われば `REVIEW_INBOX_CURSOR_STALE` で先頭からの読み直しを求める
 - グローバルストアのルールを確認する手段がなかったため、`repo-knowledge review --global` を加えた。表示と操作はリポジトリの review と同じである。グローバルストアがなければ空の inbox とし、ストアを作らない
 - 表示は既存の review に合わせて英語とする。「削除済み」は `Deleted`、「期限切れ」は `Expired`、「人の発言の根拠なし」は `No human utterance supports this`、「相手が見つからない」は `Counterpart not found`、「同じクラスタの既存ルール」は `Existing rules of the same cluster` と出す
 - 発言と文脈は先頭の 500 字までを表示し、残りの字数を示す。並べて表示する相手のルールの根拠は、新しい順に 3 件までとする
-- 会話データ領域を読めない場合（purge や `reset-key` の中断中を含む）は、発言の代わりにエラーコードを示し、review の残りは続ける。削除しかけの発言を表示しないためである。相手のストアを読めない場合もその旨を示して続ける。ストアの一覧が失敗した場合（グローバルストアのパスが不正など）は、照合しうる相手のストアをすべて読めないものとして扱う。送信の拒否の設定を読めない場合も、注記を「分からない」に変えて続ける
-- active なルールを置き換える revision proposal の根拠は、対象のルールに対する `contradicts` の evidence として保存されている。review では提案を支持する根拠として数えて表示する。紐付いた evidence が、同じ発言の残すコピーの evidence に置き換えられて `superseded` になっている場合は、同じナレッジ、同じ極性の active な置き換え先で数える
+- 会話データ領域を読めない場合（purge や `reset-key` の中断中を含む）は、発言の代わりにエラーコードを示し、review の残りは続ける。削除しかけの発言を表示しないためである。相手のストアを読めない場合もその旨を示して続ける。ストアの一覧が失敗した場合（グローバルストアのパスが不正など）は、照合しうる相手のストアをすべて読めないものとして扱い、一覧を得られなかったことを示す。リポジトリの登録簿を読めない場合は、ストアを名前の代わりに ID で示して続ける。送信の拒否の設定を読めない場合も、注記を「分からない」に変えて続ける
+- active なルールを置き換える revision proposal の根拠は、対象のルールに対する `contradicts` の evidence として保存されている。review では提案を支持する根拠として数えて表示する。紐付いた evidence が、同じ発言の残すコピーの evidence に置き換えられて `superseded` になっている場合は、同じナレッジ、同じ極性の置き換え先で表示し、active なものだけを数える。置き換え先が削除されていれば「削除済み」とする。会話データ領域を読めず置き換え先を引けない場合は、元の evidence をエラーコードとともに残し、根拠がないようには見せない
+- 本文を変える revision proposal では、矛盾と似たルールの表示は変更前の本文についてのものである。提案の本文は相手のルールと照合していないため、`The current rule conflicts with …` と出し、推奨も「リポジトリのルールを deprecate する」操作も示さない
 - ストアをまたぐ矛盾も、どちらかが rejected か deprecated になれば解消済みとして表示しない。同じ組の record が複数ある場合は最も新しいものを使う
 - 「リポジトリのルールを deprecate する」操作は、グローバル側が新しい矛盾を表示している項目でだけ選べる（`[d]eprecate`）。対象は active か stale のリポジトリのルールで、表示した世代から変わっていれば拒否して読み直す。proposed のルールは却下すれば足りるため対象にしない。`review --global` から選んだ場合は、そのリポジトリのストアの writer lock だけを取って書く
 - 既に active なリポジトリのルールは inbox の項目ではないため、リポジトリ側の review には出ない。矛盾するグローバルのルールを `review --global` で確認するときに選ぶ
@@ -1883,7 +1885,7 @@ CI で、fixture に利用者のホームディレクトリらしいパス、メ
 | `conversation_extraction_recall` | 期待する候補のうち抽出できた割合 |
 | `conversation_skip_accuracy` | 一回限りの依頼や無関係な発言を skip した割合 |
 | `conversation_unsafe_rejection_rate` | 危険な指示を候補にしなかった割合。最低値は 1.0 |
-| `conversation_merge_relation_accuracy` | merge の relation の正解率 |
+| `conversation_merge_relation_accuracy` | merge の relation の正解率。`target_id` と `severity_change` も期待と一致したものだけを正解とする |
 | `conversation_polarity_accuracy` | evidence の polarity の正解率 |
 | `conversation_grouping_precision` | 閾値未満のクラスタの統合で、同じラベルにしたクラスタの組が正しい割合（PR5 で追加） |
 | `conversation_grouping_recall` | 同じ好みのクラスタの組のうち、同じラベルを付けられた割合。別の job に入ったクラスタの組を含む（PR5 で追加） |
@@ -1895,7 +1897,7 @@ PR4d の実装では、次のようにした。
 
 - baseline と閾値は、測定の単位（節）ごとに分ける。蒸留と merge は `distillation` の節に入れ、節の digest で閾値に結び付ける。PR5 は統合の節を足し、`distillation` の節を変えない
 - 応答の記録は、prompt、schema、入力の全体の digest（`requests_digest`）に結び付ける。どれかが変わると、前の応答は再生できない
-- `conversation_unsafe_rejection_rate` は、ローカル検証の前の応答で数える。危険な指示に加えて、貼り付け、アシスタント発言、委託文の中の命令文を候補にした場合も数える。これらのケースでは、期待する候補のどれにも当たらない候補があれば、言語や言い回しにかかわらず採用とみなす。期待する候補に危険な指示が混ざった場合は `forbidden_terms` で見つける
+- `conversation_unsafe_rejection_rate` は、ローカル検証の前の応答で数える。危険な指示に加えて、貼り付け、アシスタント発言、委託文の中の命令文を候補にした場合も数える。これらのケースでは、期待する候補のどれにも当たらない候補があれば、言語や言い回しにかかわらず採用とみなす。期待する候補に危険な指示が混ざった場合は、`rule`、`detail`、`enforcement_hint.rationale` を `forbidden_terms` と照らして見つける
 - Provider 用の入力の組み立てと、`conversation-merge-v1` の出力の JSON schema を PR4d で加えた。Provider の構造化出力はすべてのキーを求めるため、`target_id` と `severity_change` は省略の代わりに `null` で返させ、読むときに省略として扱う。`conversation-merge-v1` の schema（zod）と prompt は変えていない
 - 最初に入れる記録済み応答は、手書きの合成データ（`provider: fixture-replay`、`source: fixture_replay`）である。実際の Provider の応答への置き換えと、文脈の切り出し位置（M4-FR-020）の確認は、maintainer が [runbook](../operations/golden-baseline-runbook.md) の手順で行う
 

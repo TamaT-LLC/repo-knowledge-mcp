@@ -126,7 +126,8 @@ const CrossStoreRuleSchema = z.discriminatedUnion("state", [
 const CrossStoreRelationReviewSchema = z.strictObject({
   /**
    * The repository rule to deprecate, when the global rule is the newer side
-   * of the conflict and the repository rule is still in use.
+   * of the conflict and the repository rule is still in use. Null on a
+   * proposal that replaces the text the conflict is about.
    */
   deprecation: ReviewDeprecationTargetSchema.nullable(),
   kind: z.enum(["conflict", "link"]),
@@ -142,6 +143,12 @@ export const ConversationReviewSchema = z.strictObject({
     human: TierCountsSchema,
     sdk_allowlisted: TierCountsSchema,
   }),
+  /**
+   * Which text `conflicts` and `cross_store` are about. A proposal that
+   * replaces the text was not compared with those rules: only the rule as it
+   * is was.
+   */
+  compared_text: z.enum(["current_rule", "item"]),
   conflicts: z.array(
     z.strictObject({
       newer: z.enum(["other", "this"]),
@@ -162,6 +169,11 @@ export const ConversationReviewSchema = z.strictObject({
   same_cluster: z.array(RelatedRuleSchema),
   session_count: CountSchema,
   /**
+   * False when the other stores could not be listed, or not named: what they
+   * recorded may be missing, and `unreadable_stores` may not name them all.
+   */
+  stores_listed: z.boolean(),
+  /**
    * Repositories whose conflicts with global rules are not recorded, because
    * `repoPolicies` refuses to send their rules. Null when the settings that
    * say so cannot be read.
@@ -177,6 +189,8 @@ export interface ConversationReviewSubject {
   readonly knowledge: ProjectedKnowledge;
   /** Null when the item is the rule itself. */
   readonly proposalId: string | null;
+  /** True for a proposal that changes what the rule says. */
+  readonly replacesText: boolean;
 }
 
 /** Describes the items of one inbox page; each source is read at most once. */
@@ -212,6 +226,7 @@ interface StoreView {
 }
 
 interface OtherStores {
+  readonly listed: boolean;
   readonly unreadable: ReadonlySet<string>;
   readonly views: ReadonlyMap<string, StoreView>;
 }
@@ -261,10 +276,10 @@ class ReviewPage implements ConversationReviewPage {
   async describe(
     subject: ConversationReviewSubject,
   ): Promise<ConversationReview | undefined> {
-    const { knowledge, proposalId } = subject;
+    const { knowledge, proposalId, replacesText } = subject;
     const evidence = await this.#evidenceOf(subject);
     const conflicts = openConflicts(this.#snapshot, knowledge.id);
-    const crossStore = await this.#crossStoreRelations(knowledge);
+    const crossStore = await this.#crossStoreRelations(subject);
     const document = this.#snapshot.knowledge.find(
       (entry) => entry.frontmatter.id === knowledge.id,
     )!;
@@ -281,6 +296,7 @@ class ReviewPage implements ConversationReviewPage {
 
     const self = await this.#self();
     const names = await this.#storeNames();
+    const others = await this.#readOthers();
     const counted = [...countedConversationEvidence(evidence).values()].flat();
     const [counts] = conversationEvidenceCounts(evidence);
     return ConversationReviewSchema.parse({
@@ -288,6 +304,7 @@ class ReviewPage implements ConversationReviewPage {
         human: { projects: 0, sessions: 0 },
         sdk_allowlisted: { projects: 0, sessions: 0 },
       },
+      compared_text: replacesText ? "current_rule" : "item",
       conflicts: await Promise.all(
         conflicts.map(async (conflict) => {
           const otherId = conflict.knowledge_ids.find(
@@ -324,7 +341,8 @@ class ReviewPage implements ConversationReviewPage {
           : null,
       same_cluster: await this.#sameClusterRules(subject),
       session_count: counts?.session_count ?? 0,
-      unreadable_stores: [...(await this.#readOthers()).unreadable].map(
+      stores_listed: others.listed,
+      unreadable_stores: [...others.unreadable].map(
         (storeId) => names.get(storeId) ?? storeId,
       ),
       unrecorded_conflicts: await this.#unrecordedConflicts(),
@@ -334,7 +352,8 @@ class ReviewPage implements ConversationReviewPage {
   /**
    * A proposal's own `evidence_ids` are empty: its link record names them.
    * Evidence a later job replaced with that of the kept copy of the same
-   * utterance still counts, through its replacement.
+   * utterance is shown, and counts, through its replacement. While that is
+   * not found, as when the data area cannot be read, the replaced one stays.
    */
   async #evidenceOf(
     subject: ConversationReviewSubject,
@@ -342,9 +361,7 @@ class ReviewPage implements ConversationReviewPage {
     const { conversationEvidence, conversationRevisionLinks } =
       this.#snapshot.domain;
     if (subject.proposalId === null) {
-      return conversationEvidence.filter(
-        (item) => item.knowledge_id === subject.knowledge.id,
-      );
+      return currentEvidence(conversationEvidence, subject.knowledge.id);
     }
     const linked = new Set(
       conversationRevisionLinks
@@ -356,17 +373,22 @@ class ReviewPage implements ConversationReviewPage {
     );
     const lookup =
       replaced.length === 0 ? undefined : await this.#readUtterances();
+    const shown = new Set(
+      replaced.flatMap((old) => {
+        const replacements = conversationEvidence.filter(
+          (item) =>
+            item.status !== "superseded" &&
+            old.knowledge_id === item.knowledge_id &&
+            old.polarity === item.polarity &&
+            lookup?.kept(old.utterance_id) === lookup?.kept(item.utterance_id),
+        );
+        return replacements.length === 0 ? [old] : replacements;
+      }),
+    );
     const evidence = conversationEvidence.filter(
       (item) =>
-        linked.has(item.evidence_id) ||
-        (item.status === "active" &&
-          replaced.some(
-            (old) =>
-              old.knowledge_id === item.knowledge_id &&
-              old.polarity === item.polarity &&
-              lookup?.kept(old.utterance_id) ===
-                lookup?.kept(item.utterance_id),
-          )),
+        shown.has(item) ||
+        (linked.has(item.evidence_id) && item.status !== "superseded"),
     );
     // A proposal to replace a rule rests on evidence stored against that
     // rule; what contradicts the rule supports the proposal.
@@ -376,14 +398,11 @@ class ReviewPage implements ConversationReviewPage {
   }
 
   async #reviewEvidence(evidence: readonly ConversationEvidence[]) {
-    // Evidence replaced by another record of the same utterance says nothing new.
-    const shown = evidence
-      .filter((item) => item.status !== "superseded")
-      .sort(
-        (left, right) =>
-          Date.parse(right.observed_at) - Date.parse(left.observed_at) ||
-          compareCodeUnits(left.evidence_id, right.evidence_id),
-      );
+    const shown = evidence.toSorted(
+      (left, right) =>
+        Date.parse(right.observed_at) - Date.parse(left.observed_at) ||
+        compareCodeUnits(left.evidence_id, right.evidence_id),
+    );
     if (shown.length === 0) return [];
     const lookup = await this.#readUtterances();
     return shown.map((item) => ({
@@ -408,9 +427,7 @@ class ReviewPage implements ConversationReviewPage {
   /** The rule with its period and newest excerpts, for a side-by-side view. */
   async #comparedRule(store: StoreView, knowledge: ProjectedKnowledge) {
     const { conversationEvidence, evidence } = store.snapshot.domain;
-    const own = conversationEvidence.filter(
-      (item) => item.knowledge_id === knowledge.id,
-    );
+    const own = currentEvidence(conversationEvidence, knowledge.id);
     const times = [
       ...own.filter((item) => item.polarity === "supports"),
       ...evidence.filter((item) => item.knowledge_id === knowledge.id),
@@ -433,7 +450,10 @@ class ReviewPage implements ConversationReviewPage {
    * rule (design: 読み取り時の扱い). A side that was rejected or deprecated
    * settles its relation.
    */
-  async #crossStoreRelations(knowledge: ProjectedKnowledge) {
+  async #crossStoreRelations({
+    knowledge,
+    replacesText,
+  }: ConversationReviewSubject) {
     const others = await this.#readOthers();
     const names = await this.#storeNames();
     const found: {
@@ -502,7 +522,10 @@ class ReviewPage implements ConversationReviewPage {
           deprecation: null,
           other: {
             id,
-            state: others.unreadable.has(storeId) ? "unreadable" : "missing",
+            state:
+              others.listed && !others.unreadable.has(storeId)
+                ? "missing"
+                : "unreadable",
             store: names.get(storeId) ?? storeId,
           },
         });
@@ -513,7 +536,7 @@ class ReviewPage implements ConversationReviewPage {
       reviews.push({
         ...base,
         deprecation:
-          base.newer !== global
+          base.newer !== global || replacesText
             ? null
             : global === "this"
               ? deprecationTarget(view, other)
@@ -589,15 +612,13 @@ class ReviewPage implements ConversationReviewPage {
     };
   }
 
+  /** Empty when the registry cannot be read: stores are shown by their ID. */
   #storeNames(): Promise<ReadonlyMap<string, string>> {
-    this.#names ??= this.#sources
-      .repositories()
-      .then(
-        (repositories) =>
-          new Map(
-            repositories.map((entry) => [entry.repoId, entry.currentName]),
-          ),
-      );
+    this.#names ??= this.#sources.repositories().then(
+      (repositories) =>
+        new Map(repositories.map((entry) => [entry.repoId, entry.currentName])),
+      () => new Map(),
+    );
     return this.#names;
   }
 
@@ -617,6 +638,7 @@ class ReviewPage implements ConversationReviewPage {
       } catch {
         // One invalid store fails the listing without saying which it is.
         return {
+          listed: false,
           unreadable: new Set(
             kind === "global" ? [GLOBAL_STORE_ID] : names.keys(),
           ),
@@ -637,10 +659,20 @@ class ReviewPage implements ConversationReviewPage {
           unreadable.add(store.repoId);
         }
       }
-      return { unreadable, views };
+      return { listed: true, unreadable, views };
     })();
     return this.#others;
   }
+}
+
+/** Evidence replaced by another record of the same utterance says nothing new. */
+function currentEvidence(
+  evidence: readonly ConversationEvidence[],
+  knowledgeId: string,
+): ConversationEvidence[] {
+  return evidence.filter(
+    (item) => item.knowledge_id === knowledgeId && item.status !== "superseded",
+  );
 }
 
 function findKnowledge(

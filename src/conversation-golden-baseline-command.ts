@@ -1,4 +1,4 @@
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { readdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import type { CommandIo } from "./command-io.js";
@@ -14,6 +14,7 @@ import { assertSyntheticConversationFixture } from "./conversation-golden-record
 import { isCiEnvironment } from "./golden-baseline-command.js";
 import type { LlmProviderAdapter } from "./llm-provider.js";
 import { evaluateConversationProviderTransmission } from "./provider-transmission.js";
+import { readJsonInput } from "./read-json-input.js";
 
 const FIXTURE_DIRECTORY = "test/fixtures/golden";
 /** The corpus and the recorded responses of each baseline section. */
@@ -82,18 +83,18 @@ export async function runConversationGoldenBaselineCli(
         await writeJson(
           values.get("--out") ?? DEFAULT_ARTIFACT_PATH,
           replayConversationGoldenBaseline(
-            await readJson(
+            await readJsonInput(
               values.get("--corpus") ?? DEFAULT_PATHS.distillation.corpus,
             ),
-            await readJson(
+            await readJsonInput(
               values.get("--recorded") ?? DEFAULT_PATHS.distillation.recorded,
             ),
             {
-              corpus: await readJson(
+              corpus: await readJsonInput(
                 values.get("--grouping-corpus") ??
                   DEFAULT_PATHS.grouping.corpus,
               ),
-              recording: await readJson(
+              recording: await readJsonInput(
                 values.get("--grouping-recorded") ??
                   DEFAULT_PATHS.grouping.recorded,
               ),
@@ -140,7 +141,7 @@ async function record(
     throw new UsageError("--section must be distillation or grouping");
   }
   const configPath = join(resolve(storageRoot), "config.json");
-  const corpus = await readJson(
+  const corpus = await readJsonInput(
     values.get("--corpus") ?? DEFAULT_PATHS[section].corpus,
   );
   const config = await loadRepoKnowledgeConfig(configPath);
@@ -186,7 +187,9 @@ async function checkFixtures(directory: string, io: CommandIo): Promise<void> {
   }
   for (const name of names) {
     try {
-      assertSyntheticConversationFixture(await readJson(join(directory, name)));
+      assertSyntheticConversationFixture(
+        await readJsonInput(join(directory, name)),
+      );
     } catch (error) {
       throw new Error(`${name}: ${String(error)}`, { cause: error });
     }
@@ -220,10 +223,6 @@ function parseArguments(argv: readonly string[]): {
     index += 1;
   }
   return { action, values };
-}
-
-async function readJson(path: string): Promise<unknown> {
-  return JSON.parse(await readFile(resolve(path), "utf8")) as unknown;
 }
 
 async function writeJson(

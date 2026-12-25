@@ -544,6 +544,15 @@ describe.each(["in-process", "subprocess"] as const)(
       const refused = await run("--check", "--directory", directory);
       expect(refused.exitCode).toBe(1);
       expect(refused.stderr).toContain("conversation-real.json");
+      // The parser's own message would quote the text it stopped at.
+      await writeFile(
+        join(directory, "conversation-real.json"),
+        "someone@example.com",
+      );
+      const malformed = await run("--check", "--directory", directory);
+      expect(malformed).toMatchObject({ exitCode: 1, stdout: "" });
+      expect(malformed.stderr).toContain("Invalid JSON in");
+      expect(malformed.stderr).not.toContain("someone");
     });
 
     it("replays the committed responses into the committed baseline", async () => {

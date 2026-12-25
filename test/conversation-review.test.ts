@@ -375,7 +375,35 @@ describe("held rules (design: 保留)", () => {
     expect(domain.knowledge[0]!.evidenceCount).toBe(2);
   });
 
-  it("does not hold a conversation rule that a pull-request review supports", async () => {
+  it("ends a page's cursor when a changed threshold returns a held rule to the list", async () => {
+    const [heldId, first, second] = [
+      await conversationRule("R_app", { created_at: minutes(0) }),
+      await conversationRule("R_app", { created_at: minutes(1) }),
+      await conversationRule("R_app", { created_at: minutes(2) }),
+    ];
+    await addEvidence(
+      "R_app",
+      evidenceOf(heldId!, 1),
+      evidenceOf(first!, 1),
+      evidenceOf(first!, 2),
+      evidenceOf(second!, 1),
+      evidenceOf(second!, 2),
+    );
+    const review = repositoryReview();
+    const page = await review.reviewInbox({ limit: 1 });
+    const cursor = page.next_cursor!;
+    expect(page.items[0]?.item_id).toBe(first);
+    expect((await review.reviewInbox({ cursor })).items).toMatchObject([
+      { item_id: second },
+    ]);
+    await writeSettings({ thresholds: { repository: { minSessions: 1 } } });
+    await expect(review.reviewInbox({ cursor })).rejects.toMatchObject({
+      code: "REVIEW_INBOX_CURSOR_STALE",
+    });
+  });
+
+  it("does not hold a conversation rule that a pull-request review supports, nor read the thresholds for it", async () => {
+    await writeFile(join(root, CONVERSATION_CONFIG_FILE_NAME), "{");
     const id = await conversationRule("R_app");
     const actor = {
       actor_kind: "user",
@@ -404,6 +432,7 @@ describe("held rules (design: 保留)", () => {
     const [item] = await items();
     expect(item?.item_id).toBe(id);
     expect(render(item)).toContain("Review evidence\n  - reviewer");
+    expect(await stats()).toMatchObject({ held: 0, knowledge: 1 });
   });
 
   it("reports a broken settings file as such, and only when it is needed", async () => {
@@ -619,7 +648,10 @@ describe("conversation details in review", () => {
     expect(shown).toContain("Run the test suite before committing.");
   });
 
-  it("counts the evidence that replaced what a revision proposal was linked to", async () => {
+  /** A revision proposal whose linked evidence was replaced by that of copies. */
+  async function replacedProposalEvidence(
+    replacementStatus: ConversationEvidence["status"] = "active",
+  ) {
     const target = await harness.writeRule("R_app");
     await harness.mergeRound({
       decision: { relation: "contradicts", target_id: target },
@@ -657,9 +689,14 @@ describe("conversation details in review", () => {
       await addEvidence("R_app", {
         ...item,
         evidence_id: createDomainId("evidence"),
+        status: replacementStatus,
         utterance_id: kept[index]!,
       });
     }
+  }
+
+  it("counts the evidence that replaced what a revision proposal was linked to", async () => {
+    await replacedProposalEvidence();
     const [item] = await items();
     expect(item).toMatchObject({
       conversation: { session_count: 2 },
@@ -667,6 +704,28 @@ describe("conversation details in review", () => {
     });
     expect(item?.conversation?.evidence).toHaveLength(2);
     expect(render(item)).toContain(`User: ${said("Copy.")}`);
+  });
+
+  it("shows a deleted replacement as deleted, and does not count it", async () => {
+    await replacedProposalEvidence("withdrawn");
+    const [item] = await items();
+    expect(item?.conversation).toMatchObject({
+      evidence: [
+        { excerpt: { state: "deleted" } },
+        { excerpt: { state: "deleted" } },
+      ],
+      session_count: 0,
+    });
+  });
+
+  it("says so when the replacement cannot be looked up, rather than showing no evidence", async () => {
+    await replacedProposalEvidence();
+    await writeFile(join(root, "conversations", "utterances.jsonl"), "{}\n");
+    const [item] = await items();
+    expect(item?.conversation?.evidence).toHaveLength(2);
+    const shown = render(item);
+    expect(shown).toContain("Unavailable: CONVERSATION_DATA_CORRUPT");
+    expect(shown).not.toContain("No conversation evidence");
   });
 
   it("lists rules that earlier jobs of the same cluster made", async () => {
@@ -840,6 +899,58 @@ describe("M4-AC-040: conflicts across stores in review", () => {
     expect(shown).toContain(`Note: ${GLOBAL} could not be read`);
   });
 
+  it("shows a proposal that replaces the text the old text's conflicts as such", async () => {
+    const { globalRule, repositoryRule } = await globalConflict();
+    await harness.writeRule(
+      GLOBAL,
+      { origin: CONVERSATION_ORIGIN, status: "active" },
+      globalRule,
+    );
+    await harness.mergeRound({
+      candidate: { rule: "Run the test suite before committing." },
+      decision: { relation: "contradicts", target_id: globalRule },
+      drafts: GLOBAL_DRAFTS,
+      storeId: GLOBAL,
+    });
+    const item = (await items(openGlobalReview(root))).find(
+      (entry) => entry.kind === "revision_proposal",
+    );
+    expect(item?.conversation).toMatchObject({
+      compared_text: "current_rule",
+      cross_store: expect.arrayContaining([
+        expect.objectContaining({
+          deprecation: null,
+          kind: "conflict",
+          newer: "this",
+          other: expect.objectContaining({
+            rule: expect.objectContaining({ id: repositoryRule }),
+          }),
+        }),
+      ]),
+    });
+    const shown = render(item, GLOBAL);
+    expect(shown).toContain(
+      "The current rule conflicts with a rule in another store · newer evidence: the current rule",
+    );
+    expect(shown).not.toContain("WARNING");
+    expect(shown).not.toContain("choose deprecate");
+  });
+
+  it("keeps reviewing under store IDs when the registry cannot be read", async () => {
+    const { repositoryRule } = await globalConflict();
+    await writeFile(join(root, "repositories.json"), "{");
+    const [item] = await items(openGlobalReview(root));
+    expect(item?.conversation).toMatchObject({
+      cross_store: [
+        { other: { id: repositoryRule, state: "unreadable", store: "R_app" } },
+      ],
+      stores_listed: false,
+    });
+    expect(render(item, GLOBAL)).toContain(
+      "Note: the other stores could not be listed",
+    );
+  });
+
   it("keeps reviewing when the global store's path is invalid", async () => {
     await harness.writeRule("R_app", { status: "proposed" });
     const id = await conversationRule("R_app");
@@ -850,7 +961,7 @@ describe("M4-AC-040: conflicts across stores in review", () => {
     expect(listed).toHaveLength(2);
     expect(
       listed.find((item) => item.item_id === id)?.conversation,
-    ).toMatchObject({ unreadable_stores: [GLOBAL] });
+    ).toMatchObject({ stores_listed: false, unreadable_stores: [GLOBAL] });
   });
 
   it("drops a conflict once either side is rejected", async () => {

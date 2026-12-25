@@ -229,6 +229,7 @@ PR 蒸留の gate、閾値、baseline には影響しない。設計は [会話�
 | `conversation-quality-thresholds.json` | 指標ごとの下限。節ごとに `section_digest` で baseline に結び付く |
 
 `npm run golden` と `npm run quality:gate` は、PR 蒸留の検証に続けて会話用も実行する。
+`npm run --silent quality:gate` の stdout には PR 用の report だけが出る（保存した出力を日次記録が一つの JSON として読むため）。会話用の report は stderr に出る。どちらかが不合格なら 0 以外で終わる。
 会話用だけを実行する場合は、`npm run build` の後に次のようにする。
 
 ```console

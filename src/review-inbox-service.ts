@@ -13,7 +13,7 @@ import {
   sortAndDedupeStrings,
 } from "./canonical.js";
 import {
-  hasProposedConversationKnowledge,
+  hasHoldableKnowledge,
   heldKnowledgeIds,
 } from "./conversation-knowledge-summary.js";
 import {
@@ -149,10 +149,12 @@ const ReviewInboxCursorSchema = compileWhenHot(
     canonical_digest: z.string().regex(/^[a-f0-9]{64}$/u),
     created_at: IsoDateTimeSchema,
     filter_sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+    /** The held rules left out of the list; no canonical state has them. */
+    held_sha256: z.string().regex(/^[a-f0-9]{64}$/u),
     item_id: NonEmptyStringSchema,
     kind: ReviewInboxKindSchema,
     repo_id: RepositoryIdSchema,
-    version: z.literal(1),
+    version: z.literal(2),
   }),
 );
 
@@ -266,6 +268,9 @@ export class ReviewInboxService {
       const initial = (await this.repository.readKnowledgeView()).snapshot;
       assertCursorGeneration(cursor, initial.canonicalDigest);
       const held = await this.readHeld(initial);
+      if (cursor !== null && cursor.held_sha256 !== heldDigest(held)) {
+        throw staleCursor();
+      }
       try {
         const result = await this.readPage(
           initial,
@@ -302,10 +307,7 @@ export class ReviewInboxService {
   private async readHeld(
     snapshot: CanonicalProjectionSnapshot,
   ): Promise<ReadonlySet<string>> {
-    if (
-      this.conversations === undefined ||
-      !hasProposedConversationKnowledge(snapshot)
-    ) {
+    if (this.conversations === undefined || !hasHoldableKnowledge(snapshot)) {
       return new Set();
     }
     return heldKnowledgeIds(
@@ -345,6 +347,7 @@ export class ReviewInboxService {
         ? encodeReviewInboxCursor(
             page.at(-1)!,
             snapshot.canonicalDigest,
+            heldDigest(held),
             filterSha256,
             this.repoId,
           )
@@ -367,6 +370,8 @@ export class ReviewInboxService {
         descriptor.kind === "knowledge"
           ? null
           : descriptor.proposal.proposal_id,
+      replacesText:
+        descriptor.kind === "revision_proposal" && replacesRuleText(descriptor),
     });
     if (descriptor.kind === "knowledge") {
       const review = await this.details.getKnowledgeReview(
@@ -678,9 +683,24 @@ function reviewInboxFilterDigest(request: ParsedReviewInboxRequest): string {
   });
 }
 
+function replacesRuleText({
+  knowledge,
+  proposal: { patch },
+}: RevisionInboxDescriptor): boolean {
+  return (
+    (patch.rule !== undefined && patch.rule !== knowledge.rule) ||
+    (patch.detail !== undefined && patch.detail !== knowledge.detail)
+  );
+}
+
+function heldDigest(held: ReadonlySet<string>): string {
+  return sha256Jcs([...held].sort(compareCodeUnits));
+}
+
 function encodeReviewInboxCursor(
   descriptor: InboxDescriptor,
   canonicalDigest: string,
+  heldSha256: string,
   filterSha256: string,
   repoId: string,
 ): string {
@@ -690,10 +710,11 @@ function encodeReviewInboxCursor(
         canonical_digest: canonicalDigest,
         created_at: descriptor.createdAt,
         filter_sha256: filterSha256,
+        held_sha256: heldSha256,
         item_id: descriptor.itemId,
         kind: descriptor.kind,
         repo_id: repoId,
-        version: 1,
+        version: 2,
       }),
     ),
     "utf8",

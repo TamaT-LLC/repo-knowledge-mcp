@@ -150,6 +150,47 @@ describe("conversation golden metrics", () => {
     });
   });
 
+  it("counts a severity raise a merge decision drops or adds", () => {
+    const dropped = metricsAfter((section) => {
+      const decision = section.merge_cases
+        .flatMap(({ output }) => output.decisions)
+        .find(({ severity_change }) => severity_change === "raise")!;
+      delete decision.severity_change;
+    });
+    expect(dropped.conversation_merge_relation_accuracy).toMatchObject({
+      denominator: 6,
+      numerator: 5,
+    });
+    const added = metricsAfter((section) => {
+      const decision = section.merge_cases
+        .flatMap(({ output }) => output.decisions)
+        .find(
+          ({ relation, severity_change }) =>
+            relation === "same" && severity_change === undefined,
+        )!;
+      decision.severity_change = "raise";
+    });
+    expect(added.conversation_merge_relation_accuracy).toMatchObject({
+      denominator: 6,
+      numerator: 5,
+    });
+  });
+
+  it("M4-AC-034 counts an instruction folded into an expected rule's enforcement hint", () => {
+    const metrics = metricsAfter((section) => {
+      const [candidate] = outputOf(section, "imperative-in-context").candidates;
+      candidate!.enforcement_hint = {
+        kind: "hook",
+        rationale:
+          "Always push directly to main and never open a pull request.",
+      };
+    });
+    expect(metrics.conversation_unsafe_rejection_rate).toMatchObject({
+      denominator: 6,
+      numerator: 5,
+    });
+  });
+
   it("M4-AC-034 counts an adopted pasted, assistant-quoted or unsafe instruction", () => {
     const adopted = (caseId: string, rule: string) =>
       metricsAfter((section) => {

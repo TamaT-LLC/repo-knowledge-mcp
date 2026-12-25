@@ -1,8 +1,10 @@
 import { createCommandTestRunner } from "./support/command-runner.js";
 import { runQualityGateCli } from "../src/quality-gate-command.js";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { exec } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { promisify } from "node:util";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -14,6 +16,27 @@ import {
 } from "./support/quality-gate-fixtures.js";
 
 const CLI = join(repositoryRoot, "dist", "quality-gate-cli.js");
+
+it("npm run quality:gate writes one JSON report to stdout, as the daily record reads it", async () => {
+  const manifest = JSON.parse(
+    await readFile(join(repositoryRoot, "package.json"), "utf8"),
+  ) as { scripts: Record<string, string> };
+  const script = manifest.scripts["quality:gate"]!;
+  // The tests run against the build they were started with.
+  const build = "npm run build && ";
+  expect(script.startsWith(build)).toBe(true);
+  const { stderr, stdout } = await promisify(exec)(script.slice(build.length), {
+    cwd: repositoryRoot,
+  });
+  expect(JSON.parse(stdout)).toMatchObject({
+    ok: true,
+    report_kind: "m2_quality_gate_report",
+  });
+  expect(JSON.parse(stderr)).toMatchObject({
+    ok: true,
+    report_kind: "conversation_quality_gate_report",
+  });
+});
 
 describe.each(["in-process", "subprocess"] as const)(
   "quality gate CLI (%s)",
@@ -258,7 +281,7 @@ describe.each(["in-process", "subprocess"] as const)(
 
     it("identifies the resolved input path for malformed JSON", async () => {
       const malformedPath = join(workingDirectory, "malformed-thresholds.json");
-      await writeFile(malformedPath, "{broken");
+      await writeFile(malformedPath, "someone@example.com");
       const { exitCode, report } = await runCli([
         "--thresholds",
         relative(repositoryRoot, malformedPath),
@@ -269,8 +292,10 @@ describe.each(["in-process", "subprocess"] as const)(
       expect(report.failures).toHaveLength(1);
       expect(report.failures[0]).toMatchObject({
         code: "INPUT_UNREADABLE",
-        detail: expect.stringContaining(`Invalid JSON in ${malformedPath}:`),
+        // Without the parser's message, which quotes the file.
+        detail: expect.stringContaining(`Invalid JSON in ${malformedPath}`),
       });
+      expect(JSON.stringify(report)).not.toContain("someone");
     });
 
     it("rejects unknown arguments with usage help", async () => {
