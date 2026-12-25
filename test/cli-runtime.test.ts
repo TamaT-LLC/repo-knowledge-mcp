@@ -2,12 +2,15 @@ import {
   access,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   readdir,
   realpath,
   rm,
   writeFile,
 } from "node:fs/promises";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -56,6 +59,71 @@ describe("default CLI runtime", () => {
     expect(result.stderr).toBe("");
     await expect(access(storageRoot)).rejects.toMatchObject({ code: "ENOENT" });
   });
+
+  it("exits quietly with 0 when the stdout reader closes early", async () => {
+    const storageRoot = join(await temporaryDirectory(), "not-created");
+    const child = spawn(process.execPath, ["dist/bin.js", "--help"], {
+      env: { ...process.env, REPO_KNOWLEDGE_HOME: storageRoot },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    // Close the read end before the CLI writes, like `repo-knowledge ... | head`
+    // after head has exited, so the first stdout write fails with EPIPE.
+    child.stdout.destroy();
+    let stderr = "";
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    const [code, signal] = (await once(child, "close")) as [
+      number | null,
+      NodeJS.Signals | null,
+    ];
+
+    expect({ code, signal, stderr }).toEqual({
+      code: 0,
+      signal: null,
+      stderr: "",
+    });
+  });
+
+  // /dev/full fails every write with ENOSPC; only Linux has it.
+  it.skipIf(process.platform !== "linux")(
+    "leaves serve's stdout errors to the MCP transport, which ends the session with 0",
+    async () => {
+      const storageRoot = join(await temporaryDirectory(), "storage");
+      const full = await open("/dev/full", "w");
+      try {
+        const run = (args: string[], input: string) =>
+          spawnSync(process.execPath, ["dist/bin.js", ...args], {
+            encoding: "utf8",
+            env: { ...process.env, REPO_KNOWLEDGE_HOME: storageRoot },
+            input,
+            stdio: ["pipe", full.fd, "pipe"],
+            timeout: 30_000,
+          });
+        const initialize = `${JSON.stringify({
+          id: 1,
+          jsonrpc: "2.0",
+          method: "initialize",
+          params: {
+            capabilities: {},
+            clientInfo: { name: "test", version: "1" },
+            protocolVersion: "2025-11-25",
+          },
+        })}\n`;
+        const serve = run(["serve"], initialize);
+        const help = run(["--help"], "");
+
+        expect(serve.status).toBe(0);
+        expect(serve.stderr).toContain("MCP stdio transport error");
+        expect(serve.stderr).toContain("ENOSPC");
+        // Any other command still fails when its own output is lost.
+        expect(help.status).toBe(1);
+      } finally {
+        await full.close();
+      }
+    },
+  );
 
   it("shows help on platforms without canonical storage support", async () => {
     const help = output({ stdinIsTTY: true, stdoutIsTTY: true });
