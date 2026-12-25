@@ -29,6 +29,11 @@ import {
   type SubmitExtractMergeResponse,
   type SubmitFinalizeRequest,
 } from "../src/experimental.js";
+import {
+  changeJob,
+  storeSeeing,
+  type DomainChange,
+} from "./support/altered-store.js";
 
 const REPO_ID = "repo-submit-finalize";
 const REPOSITORY_CONTEXT = { language: "TypeScript" } as const;
@@ -248,6 +253,263 @@ describe("SubmitDistillationService finalize", () => {
     },
   );
 
+  it("rejects a token issued for another distillation context", async () => {
+    const fixture = await createPreparedFixture({
+      finalizeTokens: ["original-token", "other-context-token"],
+    });
+    const issued = fixture.contexts.find("original-token")!;
+    const { handle } = fixture.contexts.issue({
+      candidate_set_sha256: issued.candidate_set_sha256,
+      content_fingerprint: issued.content_fingerprint,
+      distillation_key: `sha256:${"8".repeat(64)}`,
+      expires_at: issued.expires_at,
+      job_id: issued.job_id,
+      lease_generation: issued.lease_generation,
+      match_set_digest: issued.match_set_digest,
+      possible_matches: issued.possible_matches,
+      request_sha256: issued.request_sha256,
+      source_snapshot_id: issued.source_snapshot_id,
+    });
+
+    await expect(
+      fixture.service.submitFinalize({
+        ...finalizeRequest(fixture),
+        finalize_token: handle.finalize_token,
+      }),
+    ).rejects.toMatchObject({
+      code: "DISTILLATION_CONTEXT_CHANGED",
+      message: expect.stringContaining(
+        "the prompt, schema, trust policy, or repository context changed",
+      ),
+    });
+    await expectUnfinalized(fixture.store);
+  });
+
+  it.each<readonly [string, string, string, DomainChange]>([
+    [
+      "belongs to another repository",
+      "JOB_CONTEXT_MISMATCH",
+      "was not found in repository",
+      changeJob({ repo_id: "R_other" }),
+    ],
+    [
+      "is gone",
+      "JOB_CONTEXT_MISMATCH",
+      "was not found in repository",
+      () => ({ distillJobs: [] }),
+    ],
+    [
+      "is done, but left no receipt to replay",
+      "JOB_ALREADY_FINALIZED",
+      "is finalized without a replayable receipt",
+      changeJob({ state: "done" }),
+    ],
+    [
+      "has two extract receipts",
+      "FINALIZE_REQUEST_INVALID",
+      "does not have exactly one canonical extract receipt",
+      ({ submissionReceipts }) => ({
+        submissionReceipts: [
+          ...submissionReceipts,
+          {
+            ...submissionReceipts[0]!,
+            receipt_id: createDomainId("receipt"),
+            submission_id: "another-submission",
+          },
+        ],
+      }),
+    ],
+  ])(
+    "refuses to look up a job that %s",
+    async (_, code, message, onMutation) => {
+      const fixture = await createPreparedFixture();
+
+      await expect(
+        submitService(
+          storeSeeing(fixture.store, { onMutation }),
+          fixture.contexts,
+          fixture.clock,
+          fixture.config,
+        ).submitFinalize(finalizeRequest(fixture)),
+      ).rejects.toMatchObject({
+        code,
+        message: expect.stringContaining(message),
+      });
+      await expectUnfinalized(fixture.store);
+    },
+  );
+
+  it.each<readonly [string, string, string, DomainChange]>([
+    [
+      "the job is gone",
+      "JOB_CONTEXT_MISMATCH",
+      "not bound to the extracted repository and thread",
+      () => ({ distillJobs: [] }),
+    ],
+    [
+      "the job moved to another repository",
+      "JOB_CONTEXT_MISMATCH",
+      "not bound to the extracted repository and thread",
+      changeJob({ repo_id: "R_other" }),
+    ],
+    [
+      "the job moved to another thread",
+      "JOB_CONTEXT_MISMATCH",
+      "not bound to the extracted repository and thread",
+      changeJob({ thread_id: "thread-other" }),
+    ],
+    [
+      "another process finalized the job",
+      "JOB_ALREADY_FINALIZED",
+      "is not awaiting finalize",
+      changeJob({ state: "done" }),
+    ],
+    [
+      "the job was reset",
+      "JOB_CONTEXT_MISMATCH",
+      "is not awaiting finalize",
+      changeJob({ state: "pending" }),
+    ],
+    [
+      "another process leased the job",
+      "STALE_LEASE",
+      "",
+      changeJob({ lease_generation: 2 }),
+    ],
+    [
+      "another process leased the job and the review was edited",
+      "STALE_LEASE",
+      "",
+      (domain) => ({
+        ...changeJob({ lease_generation: 2 })(domain),
+        threads: [],
+      }),
+    ],
+    [
+      "the thread is gone",
+      "DISTILLATION_SOURCE_CHANGED",
+      "the review source changed after the finalize token was issued",
+      () => ({ threads: [] }),
+    ],
+    [
+      "the review was edited",
+      "DISTILLATION_SOURCE_CHANGED",
+      "the review source changed after the finalize token was issued",
+      ({ threads }) => ({
+        threads: threads.map((thread) => ({
+          ...thread,
+          content_fingerprint: `sha256:${"7".repeat(64)}`,
+        })),
+      }),
+    ],
+  ])(
+    "refuses to commit when, since the lookup, %s",
+    async (_, code, message, onSearch) => {
+      const fixture = await createPreparedFixture();
+
+      await expect(
+        submitService(
+          storeSeeing(fixture.store, { onSearch }),
+          fixture.contexts,
+          fixture.clock,
+          fixture.config,
+        ).submitFinalize(finalizeRequest(fixture)),
+      ).rejects.toMatchObject({
+        code,
+        message: expect.stringContaining(message),
+      });
+      await expectUnfinalized(fixture.store);
+    },
+  );
+
+  it("refuses to commit at the moment the token expires", async () => {
+    const fixture = await createPreparedFixture();
+    const onSearch: DomainChange = (domain) => {
+      fixture.clock.value = fixture.leaseExpiresAt;
+      // Only the lease was renewed meanwhile, not the token.
+      return changeJob({
+        lease_expires_at: new Date(
+          fixture.leaseExpiresAt + 60_000,
+        ).toISOString(),
+      })(domain);
+    };
+
+    await expect(
+      submitService(
+        storeSeeing(fixture.store, { onSearch }),
+        fixture.contexts,
+        fixture.clock,
+        fixture.config,
+      ).submitFinalize(finalizeRequest(fixture)),
+    ).rejects.toMatchObject({
+      code: "UNKNOWN_FINALIZE_TOKEN",
+      message: expect.stringContaining(
+        "the finalize token expired before canonical commit",
+      ),
+    });
+    await expectUnfinalized(fixture.store);
+  });
+
+  it("finds its own job and thread among others", async () => {
+    const fixture = await createPreparedFixture();
+    const change: DomainChange = ({ distillJobs, threads }) => ({
+      distillJobs: [
+        { ...distillJobs[0]!, job_id: createDomainId("job"), state: "done" },
+        ...distillJobs,
+      ],
+      threads: [
+        { ...threads[0]!, content_fingerprint: "x", repo_id: "R_other" },
+        { ...threads[0]!, content_fingerprint: "x", thread_id: "thread-0" },
+        ...threads,
+      ],
+    });
+
+    await expect(
+      submitService(
+        storeSeeing(fixture.store, { onMutation: change, onSearch: change }),
+        fixture.contexts,
+        fixture.clock,
+        fixture.config,
+      ).submitFinalize(finalizeRequest(fixture)),
+    ).resolves.toMatchObject({ accepted: true });
+  });
+
+  it("asks to resume when the lease ends before the new matches are bound", async () => {
+    const fixture = await createPreparedFixture({
+      finalizeTokens: ["original-token", "unused-token"],
+    });
+    await writeKnowledge(fixture.root);
+
+    await expect(
+      submitService(
+        storeSeeing(fixture.store, {
+          afterSearch: () => {
+            fixture.clock.value = fixture.leaseExpiresAt;
+          },
+        }),
+        fixture.contexts,
+        fixture.clock,
+        fixture.config,
+      ).submitFinalize(finalizeRequest(fixture)),
+    ).rejects.toMatchObject({
+      code: "RESUME_REQUIRED",
+      message: expect.stringContaining(
+        "the lease expired while refreshing changed merge candidates",
+      ),
+    });
+  });
+
+  it("does not take every failure to issue a token for an expired lease", async () => {
+    const fixture = await createPreparedFixture({
+      finalizeTokens: ["same-token", "same-token"],
+    });
+    await writeKnowledge(fixture.root);
+
+    await expect(
+      fixture.service.submitFinalize(finalizeRequest(fixture)),
+    ).rejects.toMatchObject({ code: "FINALIZE_TOKEN_COLLISION" });
+  });
+
   it("returns latest matches and a fresh token when the match set changes", async () => {
     const fixture = await createPreparedFixture({
       finalizeTokens: ["original-finalize-token", "refreshed-finalize-token"],
@@ -263,6 +525,9 @@ describe("SubmitDistillationService finalize", () => {
     }
     expect(changed).toMatchObject({
       code: "MERGE_CANDIDATES_CHANGED",
+      message: expect.stringContaining(
+        "classify the latest matches and retry with a new submission_id",
+      ),
       retry: {
         candidate_set_sha256: fixture.extract.candidate_set_sha256,
         finalize_handle: {
