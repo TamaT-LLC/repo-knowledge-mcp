@@ -1,5 +1,4 @@
 import { canonicalizeJson } from "./canonical.js";
-import { AnthropicProviderAdapter } from "./anthropic-provider.js";
 import { CanonicalFinalizeService } from "./canonical-finalize-service.js";
 import type { CanonicalTransactionStore } from "./canonical-transaction-store.js";
 import {
@@ -22,6 +21,7 @@ import {
   GitHubIngestService,
   type CompleteSnapshotFetcher,
 } from "./github-ingest-service.js";
+import { createConfiguredProviderAdapter } from "./configured-provider-adapter.js";
 import { GitHubPullRequestSnapshotClient } from "./github-pull-request-client.js";
 import { GitHubPullRequestEnumerator } from "./github-pull-request-enumerator.js";
 import type { GhRunnerLike } from "./gh-runner.js";
@@ -30,7 +30,6 @@ import { IngestPrMutationService } from "./ingest-pr-mutation-service.js";
 import { type JevClient, resolveTypeSafeCredential } from "./jev-client.js";
 import { JevMergeRelationClassifier } from "./jev-merge-classifier.js";
 import type { LlmProviderAdapter } from "./llm-provider.js";
-import { OpenAiProviderAdapter } from "./openai-provider.js";
 import {
   type RepositoryMutationPipelineFactory,
   type RepositoryMutationPipelineFactoryContext,
@@ -56,7 +55,6 @@ import {
   SyncRepoService,
   type SyncPullRequestEnumerator,
 } from "./sync-repo-service.js";
-import { XaiProviderAdapter } from "./xai-provider.js";
 
 export interface RepositoryApplicationOperations
   extends RepositoryMutationPipelineOperations,
@@ -327,22 +325,6 @@ export class DefaultRepositoryApplicationFactory
               conversationReviews.deprecateRule(target),
           }),
     };
-  }
-}
-
-function createConfiguredProviderAdapter(
-  config: RepoKnowledgeConfig,
-): LlmProviderAdapter {
-  const options =
-    config.llm.model === null ? {} : { defaultModel: config.llm.model };
-  switch (config.llm.mode) {
-    case "openai":
-      return new OpenAiProviderAdapter(options);
-    case "xai":
-      return new XaiProviderAdapter(options);
-    case "anthropic":
-    case "disabled":
-      return new AnthropicProviderAdapter(options);
   }
 }
 

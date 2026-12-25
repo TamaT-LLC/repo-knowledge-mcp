@@ -622,6 +622,10 @@ npm run golden:baseline:replay
 npm run quality:gate
 ```
 
+どちらの command も、PR 蒸留の検証に続けて会話ログの蒸留の検証を実行します。
+会話用の記録済み応答は手書きの合成データで、実 provider の品質を示しません。
+会話用の baseline は `npm run golden:conversation:replay` で再生成します。
+
 実 provider を使う測定と threshold 更新は [provider golden baseline 測定 runbook](./golden-baseline-runbook.md) に従ってください。
 
 <a id="conversation-data"></a>

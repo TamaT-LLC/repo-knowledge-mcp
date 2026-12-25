@@ -118,6 +118,8 @@ export const CONVERSATION_OUTPUT_SCHEMA_DIGEST = computeOutputSchemaDigest(
 
 /** Characters per job, context included (M4-NFR-007). */
 export const HOST_ASSISTED_MAX_CHARACTERS = 8_000;
+/** The same limit for a provider, whose context holds nothing else. */
+export const PROVIDER_MAX_CHARACTERS = 20_000;
 
 /** One utterance as it is sent; the context carries no ID. */
 export interface ConversationInputUtterance {

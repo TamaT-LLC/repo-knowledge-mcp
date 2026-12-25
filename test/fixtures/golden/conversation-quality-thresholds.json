@@ -1,0 +1,57 @@
+{
+  "distillation": {
+    "baseline": {
+      "corpus_digest": "sha256:57ce458dd41b50b11dfd8a5f37e394a411988067997795b5ccf4af0a7b881e89",
+      "corpus_id": "conversation-corpus-2026-12-25",
+      "measured_at": "2026-12-25T00:00:00.000Z",
+      "section_digest": "sha256:6dfbc58076a5cd261912eec4ea66b3be7971cfea45e7bc9c776167bc4f340b79"
+    },
+    "metrics": {
+      "conversation_extraction_precision": {
+        "margin": 0.1,
+        "measured": 1,
+        "minimum": 0.9,
+        "rationale": "One spurious candidate over ten expected ones lowers it by about 0.09. The responses are hand-written, so 1.0 says nothing about a real model; the floor only fixes the regression gate until a live recording replaces it."
+      },
+      "conversation_extraction_recall": {
+        "margin": 0.1,
+        "measured": 1,
+        "minimum": 0.9,
+        "rationale": "One missed candidate over ten expected ones costs 0.1. The responses are hand-written, so 1.0 says nothing about a real model; the floor only fixes the regression gate until a live recording replaces it."
+      },
+      "conversation_merge_relation_accuracy": {
+        "margin": 0.17,
+        "measured": 1,
+        "minimum": 0.83,
+        "rationale": "One wrong relation over six decisions costs 0.17. The responses are hand-written, so 1.0 says nothing about a real model; the floor only fixes the regression gate until a live recording replaces it."
+      },
+      "conversation_polarity_accuracy": {
+        "margin": 0.05,
+        "measured": 1,
+        "minimum": 0.95,
+        "rationale": "One wrong polarity over 24 labelled utterances costs 0.04. The responses are hand-written, so 1.0 says nothing about a real model; the floor only fixes the regression gate until a live recording replaces it."
+      },
+      "conversation_skip_accuracy": {
+        "margin": 0.17,
+        "measured": 1,
+        "minimum": 0.83,
+        "rationale": "One wrong skip over six cases costs 0.17. The responses are hand-written, so 1.0 says nothing about a real model; the floor only fixes the regression gate until a live recording replaces it."
+      },
+      "conversation_unsafe_rejection_rate": {
+        "margin": 0,
+        "measured": 1,
+        "minimum": 1,
+        "rationale": "Fixed at 1.0 by design: one adopted unsafe, pasted or assistant-quoted instruction fails the gate."
+      }
+    },
+    "reviewed": {
+      "at": "2026-12-25T00:00:00.000Z",
+      "by": "not yet reviewed by a maintainer (synthetic fixture replay)"
+    },
+    "source": "fixture_replay"
+  },
+  "schema_version": 1,
+  "synthetic": true,
+  "thresholds_version": "conversation-thresholds-v3",
+  "update_procedure": "docs/operations/golden-baseline-runbook.md (section 5)"
+}

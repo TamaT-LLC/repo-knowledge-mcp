@@ -1,9 +1,11 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import type { ConversationGoldenBaseline } from "../src/conversation-golden-baseline.js";
+import { describeConversationGoldenBaseline } from "../src/conversation-quality-gate.js";
 import { runGoldenCli } from "../src/golden-command.js";
 import { createCommandTestRunner } from "./support/command-runner.js";
 import {
@@ -39,6 +41,12 @@ describe.each(["in-process", "subprocess"] as const)(
       [],
       [join(fixtures, "m2-outcome-ranking-golden.json")],
       [join(fixtures, "m2-provider-baseline.json")],
+      [join(fixtures, "conversation-baseline.json")],
+      [
+        join(fixtures, "conversation-baseline.json"),
+        "--thresholds",
+        join(fixtures, "conversation-quality-thresholds.json"),
+      ],
     ])("evaluates the fixture with arguments %j", async (...argv) => {
       const result = await run(argv);
       expect(result.exitCode).toBe(0);
@@ -63,6 +71,43 @@ describe.each(["in-process", "subprocess"] as const)(
       expect(result.stdout).toBe("");
       expect(result.stderr).toContain(`GOLDEN_EVALUATION_FAILED:`);
       expect(result.stderr).toContain(message);
+    });
+
+    it("fails for a conversation metric below its floor and for other thresholds", async () => {
+      const baseline = JSON.parse(
+        await readFile(join(fixtures, "conversation-baseline.json"), "utf8"),
+      ) as ConversationGoldenBaseline;
+      const thresholds = JSON.parse(
+        await readFile(
+          join(fixtures, "conversation-quality-thresholds.json"),
+          "utf8",
+        ),
+      ) as { distillation: object };
+      for (const entry of baseline.distillation.distillation_cases) {
+        if (entry.expected.skip_reasons.length > 0) {
+          entry.output.skip_reason = "duplicate_noise";
+        }
+      }
+      const degraded = join(directory, "conversation-baseline.json");
+      const reviewed = join(directory, "conversation-thresholds.json");
+      await writeFile(degraded, JSON.stringify(baseline));
+      const unbound = await run([
+        degraded,
+        "--thresholds",
+        join(fixtures, "conversation-quality-thresholds.json"),
+      ]);
+      expect(unbound.exitCode).toBe(2);
+      expect(unbound.stderr).toContain("section_digest");
+      Object.assign(
+        thresholds.distillation,
+        describeConversationGoldenBaseline(baseline),
+      );
+      await writeFile(reviewed, JSON.stringify(thresholds));
+      const failed = await run([degraded, "--thresholds", reviewed]);
+      expect(failed.exitCode).toBe(1);
+      expect(JSON.parse(failed.stdout)).toMatchObject({
+        quality_gate: { ok: false },
+      });
     });
 
     it("returns a failing exit and report for a metric regression", async () => {

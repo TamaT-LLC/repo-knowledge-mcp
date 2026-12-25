@@ -4,6 +4,7 @@ import {
   RepositoryNameSchema,
   type RepoKnowledgeConfig,
 } from "./domain-schemas.js";
+import type { LoadedConversationConfig } from "./conversation-config.js";
 import type { EnabledLlmProviderMode } from "./llm-provider-config.js";
 
 export type ProviderTransmissionDeniedReason =
@@ -90,4 +91,42 @@ export function evaluateMergeClassifierTransmission(
     allowed: true,
     model: parsed.mergeClassifier.model,
   };
+}
+
+export type ConversationProviderTransmissionDecision =
+  | {
+      readonly allowed: false;
+      /** Settings that keep the content local, in the order to fix them. */
+      readonly missing_settings: readonly string[];
+    }
+  | {
+      readonly allowed: true;
+      readonly mode: EnabledLlmProviderMode;
+      readonly model: string | null;
+    };
+
+/**
+ * Evaluates the conversation content opt-in. It is its own consent: no
+ * review content setting, and neither the host-assisted nor the merge
+ * classifier one, ever stands in for it. The consent names the mode it was
+ * given for, so switching `llm.mode` asks again.
+ */
+export function evaluateConversationProviderTransmission(
+  config: RepoKnowledgeConfig,
+  conversation: LoadedConversationConfig,
+): ConversationProviderTransmissionDecision {
+  const { llm } = config;
+  const { enabled, provider } = conversation.config;
+  const missing = [
+    ...(conversation.present ? [] : ["conversation-distillation.json"]),
+    ...(enabled ? [] : ["enabled"]),
+    ...(provider.allowConversationContentTransmission
+      ? []
+      : ["provider.allowConversationContentTransmission"]),
+    ...(llm.mode === "disabled" ? ["llm.mode"] : []),
+    ...(provider.consentedMode === llm.mode ? [] : ["provider.consentedMode"]),
+  ];
+  return missing.length > 0 || llm.mode === "disabled"
+    ? { allowed: false, missing_settings: missing }
+    : { allowed: true, mode: llm.mode, model: llm.model };
 }
