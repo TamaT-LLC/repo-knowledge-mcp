@@ -419,7 +419,7 @@ export interface ConversationEvidenceCounts extends ThresholdCounts {
 }
 
 /** Starts the `project_key` of a project that is not a repository. */
-const PATH_PROJECT_KEY_PREFIX = "prj_";
+export const PATH_PROJECT_KEY_PREFIX = "prj_";
 
 /**
  * Active `supports` evidence, by knowledge, without the pseudo-session copies

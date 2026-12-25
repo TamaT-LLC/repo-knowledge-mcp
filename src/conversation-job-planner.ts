@@ -6,6 +6,7 @@ import {
   CONVERSATION_OUTPUT_SCHEMA_DIGEST,
   CONVERSATION_PROMPT_DIGEST,
 } from "./conversation-distillation-prompt.js";
+import { PATH_PROJECT_KEY_PREFIX } from "./conversation-evidence.js";
 import {
   type ConversationDistillJob,
   isUnfinished,
@@ -104,7 +105,7 @@ export interface PlanContext {
 /** `repo_id` for a repository, else a hash of the path prefix HMACs. */
 export function projectKeyOf(record: UtteranceRecord): string {
   if (record.project.kind === "repository") return record.project.repo_id!;
-  return `prj_${createHash("sha256")
+  return `${PATH_PROJECT_KEY_PREFIX}${createHash("sha256")
     .update(
       `repo-knowledge/project\0${record.project.path_prefix_hmacs.join(",")}`,
       "utf8",

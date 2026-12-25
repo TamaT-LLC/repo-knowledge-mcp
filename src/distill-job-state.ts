@@ -125,7 +125,9 @@ const ObsoletedPayloadSchema = compileWhenHot(
 
 const RedistillRequestedPayloadSchema = compileWhenHot(
   z.strictObject({
-    ...GenerationPayloadSchema.shape,
+    job_id: JobIdSchema,
+    // Zero for a job that ended before it was ever leased.
+    lease_generation: z.number().int().nonnegative(),
     distillation_key: Sha256DigestSchema,
   }),
 );
@@ -272,6 +274,12 @@ export interface JobStateMachine<TJob extends JobLifecycle> {
   readonly recordTypes: ReadonlySet<string>;
 }
 
+/** One job's record, with its place in the log. */
+interface JobAggregateRecord {
+  readonly record: CanonicalJsonlRecord;
+  readonly sequence: number;
+}
+
 /**
  * The shared job lifecycle (pending, processing, awaiting_finalize, done,
  * skipped, failed) and lease handling, parameterized by the job's subject.
@@ -321,13 +329,7 @@ export function createJobStateMachine<TJob extends JobLifecycle>(
   }
 
   function reduce(records: readonly CanonicalJsonlRecord[]): TJob[] {
-    const recordsByJob = new Map<
-      string,
-      Array<{
-        readonly record: CanonicalJsonlRecord;
-        readonly sequence: number;
-      }>
-    >();
+    const recordsByJob = new Map<string, JobAggregateRecord[]>();
     const uniqueKeys = new Map<string, string>();
 
     records.forEach((record, sequence) => {
@@ -347,7 +349,7 @@ export function createJobStateMachine<TJob extends JobLifecycle>(
     const jobs: TJob[] = [];
     for (const aggregate of recordsByJob.values()) {
       let next: TJob | undefined;
-      for (const { record } of aggregate.sort(compareJobAggregateRecords)) {
+      for (const { record } of inEventOrder(aggregate)) {
         next = apply(next, record);
       }
       if (next === undefined) continue;
@@ -367,19 +369,57 @@ export function createJobStateMachine<TJob extends JobLifecycle>(
     return jobs.sort((a, b) => compareCodeUnits(a.job_id, b.job_id));
   }
 
+  /**
+   * Orders by lease generation. An event that names none (a job ended from
+   * outside its lease) goes right after the events recorded before it: the
+   * job may have been reset and leased again since.
+   */
+  function inEventOrder(
+    aggregate: readonly JobAggregateRecord[],
+  ): readonly JobAggregateRecord[] {
+    const { leased = [], unleased = [] } = Object.groupBy(aggregate, (entry) =>
+      recordLeaseGeneration(entry.record) === null ? "unleased" : "leased",
+    );
+    return unleased
+      .toSorted(
+        (first, second) =>
+          recordTimestamp(first.record) - recordTimestamp(second.record) ||
+          first.sequence - second.sequence,
+      )
+      .reduce<readonly JobAggregateRecord[]>(
+        (ordered, entry) =>
+          ordered.toSpliced(
+            ordered.findLastIndex((other) => isBefore(other, entry)) + 1,
+            0,
+            entry,
+          ),
+        leased.toSorted(compareJobAggregateRecords),
+      );
+  }
+
+  function isBefore(
+    first: JobAggregateRecord,
+    second: JobAggregateRecord,
+  ): boolean {
+    const timeOrder =
+      recordTimestamp(first.record) - recordTimestamp(second.record);
+    return (
+      baseRecordRank(first.record) === 0 ||
+      timeOrder < 0 ||
+      (timeOrder === 0 && first.sequence < second.sequence)
+    );
+  }
+
   function compareJobAggregateRecords(
-    first: { readonly record: CanonicalJsonlRecord; readonly sequence: number },
-    second: {
-      readonly record: CanonicalJsonlRecord;
-      readonly sequence: number;
-    },
+    first: JobAggregateRecord,
+    second: JobAggregateRecord,
   ): number {
     const baseOrder =
       baseRecordRank(first.record) - baseRecordRank(second.record);
     if (baseOrder !== 0) return baseOrder;
     const generationOrder =
-      recordLeaseGeneration(first.record) -
-      recordLeaseGeneration(second.record);
+      (recordLeaseGeneration(first.record) ?? 0) -
+      (recordLeaseGeneration(second.record) ?? 0);
     if (generationOrder !== 0) return generationOrder;
     const timeOrder =
       recordTimestamp(first.record) - recordTimestamp(second.record);
@@ -399,12 +439,11 @@ export function createJobStateMachine<TJob extends JobLifecycle>(
       : 1;
   }
 
-  function recordLeaseGeneration(record: CanonicalJsonlRecord): number {
+  /** The generation an event names, or null when it names none. */
+  function recordLeaseGeneration(record: CanonicalJsonlRecord): number | null {
     if (baseRecordRank(record) === 0) return 0;
     const generation = recordPayloadNumber(record, "lease_generation");
-    return Number.isSafeInteger(generation)
-      ? generation
-      : Number.MAX_SAFE_INTEGER;
+    return Number.isSafeInteger(generation) ? generation : null;
   }
 
   function transitionRank(record: CanonicalJsonlRecord): number {
