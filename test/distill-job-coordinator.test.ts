@@ -428,6 +428,27 @@ describe("DistillJobCoordinator", () => {
     ]);
   });
 
+  it("keeps an active finalize lease when the clock steps back before the write", async () => {
+    const repository = await createRepository();
+    let times = [START];
+    const service = coordinator(repository, {
+      now: () => new Date(times.length > 1 ? times.shift()! : times[0]!),
+    });
+    await service.createJob(jobRequest());
+    const lease = await service.acquireLease({
+      lease_duration_ms: LEASE_MS,
+      repo_id: REPO_ID,
+    });
+    await service.markAwaitingFinalize(lease!);
+    times = [START + LEASE_MS, START + LEASE_MS - 1];
+
+    await expect(
+      service.acquireLease({ repo_id: REPO_ID }),
+    ).resolves.toBeNull();
+
+    expect(await leaseEndings(repository)).toEqual([]);
+  });
+
   it("leases the longest-waiting job, or the one asked for", async () => {
     const repository = await createRepository();
     let now = START;
