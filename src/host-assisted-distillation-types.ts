@@ -104,13 +104,33 @@ export type HostAssistedBlockedJobReason =
   | "sensitive_content_detected"
   | "source_unavailable";
 
-export interface HostAssistedBlockedJob {
+interface HostAssistedBlockedJobBase {
   readonly job: HostAssistedDistillationJobMetadata;
-  readonly max_characters_per_job?: number;
-  readonly reason: HostAssistedBlockedJobReason;
-  readonly review_content_characters?: number;
-  readonly sensitive_content_findings?: readonly SensitiveContentFinding[];
 }
+
+export interface HostAssistedOversizedJob extends HostAssistedBlockedJobBase {
+  readonly max_characters_per_job: number;
+  readonly reason: "max_characters_exceeded";
+  readonly review_content_characters: number;
+}
+
+export interface HostAssistedSensitiveJob extends HostAssistedBlockedJobBase {
+  readonly reason: "sensitive_content_detected";
+  readonly sensitive_content_findings: readonly SensitiveContentFinding[];
+}
+
+export interface HostAssistedInvalidatedJob extends HostAssistedBlockedJobBase {
+  readonly reason: Exclude<
+    HostAssistedBlockedJobReason,
+    "max_characters_exceeded" | "sensitive_content_detected"
+  >;
+}
+
+/** Why a job was not handed to the host, with the facts that reason needs. */
+export type HostAssistedBlockedJob =
+  | HostAssistedInvalidatedJob
+  | HostAssistedOversizedJob
+  | HostAssistedSensitiveJob;
 
 export interface HostAssistedDistillationDisabledResult {
   readonly instructions: readonly string[];

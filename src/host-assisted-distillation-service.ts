@@ -26,6 +26,7 @@ import { assertNoSensitiveContent } from "./sensitive-content.js";
 import type { CanonicalProjectionSnapshot } from "./sqlite-projection.js";
 
 import {
+  MAX_PREPARE_BLOCKED_JOB_METADATA,
   type PrepareDistillationRequest,
   type HostAssistedFinalizeJob,
   type HostAssistedPreparedJob,
@@ -44,16 +45,14 @@ import {
   computeCandidateSetSha256,
   assertCandidateIdentityPreserved,
   findLeasedJob,
-  jobMetadata,
   isPrepareLeaseEligible,
   comparePrepareCandidates,
   hostAssistedTransmissionAllowed,
   validatePrepareLimit,
   cloneCanonicalJson,
   operationTimestamp,
-  appendBlocked,
   isSafePerJobError,
-  blockedReason,
+  oversizedJob,
   blockedJobFromError,
   sensitiveContentBlockedJob,
   hostError,
@@ -150,9 +149,9 @@ export class HostAssistedDistillationService {
     for (const candidate of candidates) {
       if (jobs.length >= limit) break;
 
-      const preview = this.previewCandidate(snapshot, candidate);
-      if (preview.blocked !== undefined) {
-        appendBlocked(blockedJobs, preview.blocked);
+      const previewBlocked = this.previewBlockedJob(snapshot, candidate);
+      if (previewBlocked !== null) {
+        blockedJobs.push(previewBlocked);
         continue;
       }
 
@@ -167,86 +166,71 @@ export class HostAssistedDistillationService {
 
       try {
         const prepared = await this.prepareLeasedJob(lease);
-        if (prepared.blocked !== undefined) {
-          appendBlocked(blockedJobs, prepared.blocked);
+        if ("reason" in prepared) {
+          blockedJobs.push(prepared);
           continue;
         }
-        assertNoSensitiveContent(prepared.job, "host_assisted_payload");
-        jobs.push(prepared.job);
+        assertNoSensitiveContent(prepared, "host_assisted_payload");
+        jobs.push(prepared);
       } catch (error) {
         if (!isSafePerJobError(error)) throw error;
         const failed = await this.failOwnedLease(lease);
-        appendBlocked(
-          blockedJobs,
-          blockedJobFromError(failed ?? lease.job, error),
-        );
+        blockedJobs.push(blockedJobFromError(failed ?? lease.job, error));
       }
     }
 
-    return { blocked_jobs: blockedJobs, jobs, state: "prepared" };
+    return {
+      blocked_jobs: blockedJobs.slice(0, MAX_PREPARE_BLOCKED_JOB_METADATA),
+      jobs,
+      state: "prepared",
+    };
   }
 
-  private previewCandidate(
+  /** Checks what can be decided from the snapshot before leasing the job. */
+  private previewBlockedJob(
     snapshot: CanonicalProjectionSnapshot,
     job: DistillJob,
-  ):
-    | { readonly blocked: HostAssistedBlockedJob }
-    | { readonly blocked?: undefined } {
+  ): HostAssistedBlockedJob | null {
     let source: CurrentHostAssistedDistillationSource;
     try {
       source = this.currentSource(snapshot, job);
       if (job.state === "awaiting_finalize") {
-        const blocked = sensitiveContentBlockedJob(job, {
+        return sensitiveContentBlockedJob(job, {
           candidates: extractCandidates(snapshot, job.job_id),
         });
-        if (blocked !== null) return { blocked };
       }
     } catch (error) {
       if (!isSafePerJobError(error)) throw error;
-      return {
-        blocked: {
-          job: jobMetadata(job),
-          reason: blockedReason(error),
-        },
-      };
+      return blockedJobFromError(job, error);
     }
 
-    if (job.state !== "awaiting_finalize") {
-      const content = prepareReviewContent(
-        source,
-        this.config.hostAssistedDistillation.includeDiffHunk,
-      );
-      const blocked = sensitiveContentBlockedJob(job, {
-        comments: content.comments,
-        ...(content.path === null ? {} : { path: content.path }),
-      });
-      if (blocked !== null) return { blocked };
-      const maximum = this.config.hostAssistedDistillation.maxCharactersPerJob;
-      if (content.characters > maximum) {
-        return {
-          blocked: {
-            job: jobMetadata(job),
-            max_characters_per_job: maximum,
-            reason: "max_characters_exceeded",
-            review_content_characters: content.characters,
-          },
-        };
-      }
-    }
-    return {};
+    const content = prepareReviewContent(
+      source,
+      this.config.hostAssistedDistillation.includeDiffHunk,
+    );
+    const sensitive = sensitiveContentBlockedJob(job, {
+      comments: content.comments,
+      ...(content.path === null ? {} : { path: content.path }),
+    });
+    if (sensitive !== null) return sensitive;
+    const maximum = this.config.hostAssistedDistillation.maxCharactersPerJob;
+    return content.characters > maximum
+      ? oversizedJob(job, content.characters, maximum)
+      : null;
   }
 
+  /**
+   * Checks the content again: a job that awaited its finalize in the preview
+   * may have gone back to extraction before it was leased.
+   */
   private async prepareLeasedJob(
     lease: DistillJobLease,
-  ): Promise<
-    | { readonly blocked: HostAssistedBlockedJob }
-    | { readonly blocked?: undefined; readonly job: HostAssistedPreparedJob }
-  > {
+  ): Promise<HostAssistedBlockedJob | HostAssistedPreparedJob> {
     const snapshot = await this.store.readSnapshot();
     const job = findLeasedJob(snapshot, lease);
     const source = this.currentSource(snapshot, job);
     if (job.state === "awaiting_finalize") {
-      return { job: await this.prepareFinalizeJob(lease, source, snapshot) };
+      return this.prepareFinalizeJob(lease, source, snapshot);
     }
 
     const content = prepareReviewContent(
@@ -256,29 +240,19 @@ export class HostAssistedDistillationService {
     const maximum = this.config.hostAssistedDistillation.maxCharactersPerJob;
     if (content.characters > maximum) {
       const failed = await this.failOwnedLease(lease);
-      return {
-        blocked: {
-          job: jobMetadata(failed ?? job),
-          max_characters_per_job: maximum,
-          reason: "max_characters_exceeded",
-          review_content_characters: content.characters,
-        },
-      };
+      return oversizedJob(failed ?? job, content.characters, maximum);
     }
-
     return {
-      job: {
-        comments: content.comments,
-        expires_at: lease.expires_at,
-        job_id: lease.job_id,
-        lease_generation: lease.lease_generation,
-        lease_token: lease.lease_token,
-        output_schema: DISTILLATION_OUTPUT_JSON_SCHEMA,
-        ...(content.path === null ? {} : { path: content.path }),
-        phase: "extract",
-        review_content_characters: content.characters,
-        thread_fingerprint: source.contentFingerprint,
-      },
+      comments: content.comments,
+      expires_at: lease.expires_at,
+      job_id: lease.job_id,
+      lease_generation: lease.lease_generation,
+      lease_token: lease.lease_token,
+      output_schema: DISTILLATION_OUTPUT_JSON_SCHEMA,
+      ...(content.path === null ? {} : { path: content.path }),
+      phase: "extract",
+      review_content_characters: content.characters,
+      thread_fingerprint: source.contentFingerprint,
     };
   }
 
@@ -314,12 +288,40 @@ export class HostAssistedDistillationService {
         "the review source changed while merge candidates were prepared",
       );
     }
+    this.assertLeaseStillHeld(currentJob, lease);
+
+    const candidateSetSha256 = computeCandidateSetSha256(candidates);
+    const finalizeHandle = this.issueFinalizeHandle({
+      candidate_set_sha256: candidateSetSha256,
+      content_fingerprint: currentSource.contentFingerprint,
+      distillation_key: currentJob.distillation_key,
+      expires_at: lease.expires_at,
+      job_id: lease.job_id,
+      lease_generation: lease.lease_generation,
+      match_set_digest: matches.match_set_digest,
+      possible_matches: matches.possible_matches,
+      request_sha256: receipt.request_sha256,
+      source_snapshot_id: currentSource.snapshotId,
+    });
+
+    return {
+      candidate_set_sha256: candidateSetSha256,
+      candidates,
+      expires_at: lease.expires_at,
+      finalize_handle: finalizeHandle,
+      job_id: lease.job_id,
+      lease_generation: lease.lease_generation,
+      lease_token: lease.lease_token,
+      match_set_digest: matches.match_set_digest,
+      phase: "finalize",
+      possible_matches: matches.possible_matches,
+      thread_fingerprint: currentSource.contentFingerprint,
+    };
+  }
+
+  private assertLeaseStillHeld(job: DistillJob, lease: DistillJobLease): void {
     try {
-      assertCurrentDistillJobLease(
-        currentJob,
-        lease,
-        operationTimestamp(this.now),
-      );
+      assertCurrentDistillJobLease(job, lease, operationTimestamp(this.now));
     } catch (error) {
       if (
         error instanceof DistillJobCoordinatorError &&
@@ -333,22 +335,13 @@ export class HostAssistedDistillationService {
       }
       throw error;
     }
+  }
 
-    const candidateSetSha256 = computeCandidateSetSha256(candidates);
-    let issued: ReturnType<RuntimeFinalizeContextStore["issue"]>;
+  private issueFinalizeHandle(
+    context: Parameters<RuntimeFinalizeContextStore["issue"]>[0],
+  ): ReturnType<RuntimeFinalizeContextStore["issue"]>["handle"] {
     try {
-      issued = this.finalizeContexts.issue({
-        candidate_set_sha256: candidateSetSha256,
-        content_fingerprint: currentSource.contentFingerprint,
-        distillation_key: currentJob.distillation_key,
-        expires_at: lease.expires_at,
-        job_id: lease.job_id,
-        lease_generation: lease.lease_generation,
-        match_set_digest: matches.match_set_digest,
-        possible_matches: matches.possible_matches,
-        request_sha256: receipt.request_sha256,
-        source_snapshot_id: currentSource.snapshotId,
-      });
+      return this.finalizeContexts.issue(context).handle;
     } catch (error) {
       if (
         error instanceof RuntimeFinalizeContextStoreError &&
@@ -362,20 +355,6 @@ export class HostAssistedDistillationService {
       }
       throw error;
     }
-
-    return {
-      candidate_set_sha256: candidateSetSha256,
-      candidates,
-      expires_at: lease.expires_at,
-      finalize_handle: issued.handle,
-      job_id: lease.job_id,
-      lease_generation: lease.lease_generation,
-      lease_token: lease.lease_token,
-      match_set_digest: matches.match_set_digest,
-      phase: "finalize",
-      possible_matches: matches.possible_matches,
-      thread_fingerprint: currentSource.contentFingerprint,
-    };
   }
 
   private currentSource(
