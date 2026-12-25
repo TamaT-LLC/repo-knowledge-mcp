@@ -1,6 +1,13 @@
 import { createCommandTestRunner } from "./support/command-runner.js";
 import { runPilotDailyRecordCli } from "../src/pilot-daily-record-command.js";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
@@ -380,6 +387,159 @@ describe.each(["in-process", "subprocess"] as const)(
         .trim()
         .split("\n");
       expect(persisted).toHaveLength(1);
+    });
+
+    it("keeps the notes and the given time of both kinds of record", async () => {
+      const notesLog = join(workingDirectory, "notes-log.jsonl");
+      const common = [
+        "record",
+        "--log",
+        notesLog,
+        "--pilot",
+        PILOT_ID,
+        ...RECORD_WINDOW_ARGS,
+        "--recorded-at",
+        "2026-08-03T01:02:03.000Z",
+        "--notes",
+        "Runner was moved.",
+      ];
+
+      for (const observation of [
+        ["--date", "2026-08-01", "--missing", "--reason", "outage"],
+        [
+          "--date",
+          "2026-08-02",
+          "--sync-log",
+          syncLogPath,
+          "--stats",
+          statsPath,
+        ],
+      ]) {
+        const result = await runCli([...common, ...observation]);
+        expect(result).toMatchObject({ exitCode: 0, stderr: "" });
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          notes: "Runner was moved.",
+          recorded_at: "2026-08-03T01:02:03.000Z",
+        });
+      }
+    });
+
+    it("does not take an unreadable log for an empty one", async () => {
+      const result = await runCli([
+        "summarize",
+        "--log",
+        workingDirectory,
+        "--start",
+        "2026-08-01",
+      ]);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("EISDIR");
+    });
+
+    it("does not record into a path below a regular file", async () => {
+      const result = await runCli([
+        "record",
+        "--log",
+        join(statsPath, "log.jsonl"),
+        "--pilot",
+        PILOT_ID,
+        "--date",
+        "2026-08-01",
+        ...RECORD_WINDOW_ARGS,
+        "--missing",
+        "--reason",
+        "outage",
+      ]);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("ENOTDIR");
+    });
+
+    it.each([
+      ["--log", []],
+      ["--pilot", ["--log", "x"]],
+      ["--date", ["--log", "x", "--pilot", "p"]],
+      ["--start", ["--log", "x", "--pilot", "p", "--date", "2026-08-01"]],
+      [
+        "--sync-log",
+        [
+          ...["--log", "x", "--pilot", "p", "--date", "2026-08-01"],
+          ...["--start", "2026-08-01"],
+        ],
+      ],
+      [
+        "--stats",
+        [
+          ...["--log", "x", "--pilot", "p", "--date", "2026-08-01"],
+          ...["--start", "2026-08-01", "--sync-log", "x"],
+        ],
+      ],
+    ])("asks for %s when it is the first one missing", async (name, argv) => {
+      const result = await runCli(["record", ...argv]);
+
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toMatch(new RegExp(`^${name} is required`, "u"));
+    });
+
+    it("asks where to start a summary", async () => {
+      const result = await runCli(["summarize", "--log", "x"]);
+
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr).toMatch(/^--start is required/u);
+    });
+
+    it("does not take an unreadable log for a new one", async () => {
+      const { exitCode, stderr } = await runCli([
+        "record",
+        "--log",
+        workingDirectory,
+        "--pilot",
+        PILOT_ID,
+        "--date",
+        "2026-08-08",
+        ...RECORD_WINDOW_ARGS,
+        "--missing",
+        "--reason",
+        "directory",
+      ]);
+
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain(
+        "EISDIR: illegal operation on a directory, read",
+      );
+    });
+
+    it("follows a link whose target goes back out of another link", async () => {
+      const workspace = join(workingDirectory, "links");
+      await mkdir(join(workspace, "real", "current"), { recursive: true });
+      await mkdir(join(workspace, "real", "logs"));
+      await mkdir(join(workspace, "alias", "logs"), { recursive: true });
+      const log = join(workspace, "real", "logs", "pilot.jsonl");
+      await writeFile(log, "");
+      await symlink(
+        join(workspace, "real", "current"),
+        join(workspace, "alias", "current"),
+      );
+      const alias = join(workspace, "alias", "pilot.jsonl");
+      await symlink("current/../logs/pilot.jsonl", alias);
+
+      const { exitCode } = await runCli([
+        "record",
+        "--log",
+        alias,
+        "--pilot",
+        PILOT_ID,
+        "--date",
+        "2026-08-08",
+        ...RECORD_WINDOW_ARGS,
+        "--missing",
+        "--reason",
+        "links",
+      ]);
+
+      expect(exitCode).toBe(0);
+      expect(await readFile(log, "utf8")).not.toBe("");
     });
 
     it("fails closed on a symlink cycle instead of looping", async () => {

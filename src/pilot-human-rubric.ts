@@ -148,96 +148,90 @@ export function validatePilotRubricEvaluation(
   rubric: PilotHumanRubric,
   evaluation: PilotRubricEvaluation,
 ): readonly string[] {
-  const issues: string[] = [];
-  if (evaluation.rubric_id !== rubric.rubric_id) {
-    issues.push(
-      `evaluation targets rubric ${evaluation.rubric_id} but the rubric is ${rubric.rubric_id}`,
-    );
-  }
-  if (
-    !rubric.checkpoints.some(
+  const evaluatedQueryIds = new Set(
+    evaluation.results.map((result) => result.query_id),
+  );
+  return [
+    ...(evaluation.rubric_id === rubric.rubric_id
+      ? []
+      : [
+          `evaluation targets rubric ${evaluation.rubric_id} but the rubric is ${rubric.rubric_id}`,
+        ]),
+    ...(rubric.checkpoints.some(
       (checkpoint) => checkpoint.id === evaluation.checkpoint_id,
     )
-  ) {
-    issues.push(`unknown checkpoint ${evaluation.checkpoint_id}`);
-  }
-  const levelsByScore = new Map(
-    rubric.scale.map((level) => [level.score, level]),
-  );
-  const queriesById = new Map(rubric.queries.map((query) => [query.id, query]));
-  const evaluatedQueryIds = new Set<string>();
-  for (const result of evaluation.results) {
-    if (evaluatedQueryIds.has(result.query_id)) {
-      issues.push(`query ${result.query_id} is evaluated more than once`);
-      continue;
-    }
-    evaluatedQueryIds.add(result.query_id);
-    const query = queriesById.get(result.query_id);
-    if (query === undefined) {
-      issues.push(`unknown query ${result.query_id}`);
-      continue;
-    }
-    const level = levelsByScore.get(result.score);
-    if (level === undefined) {
-      issues.push(
-        `query ${result.query_id} has score ${String(result.score)} outside the rubric scale`,
-      );
-    }
-    const metCount = validateCriterionResults(
-      query.id,
-      query.criteria,
-      result.criteria,
-      issues,
-    );
-    if (level !== undefined) {
-      const requiredMet = Math.ceil(
-        level.minimum_criteria_met_ratio * query.criteria.length,
-      );
-      if (metCount < requiredMet) {
-        issues.push(
-          `query ${query.id} has score ${String(result.score)} but only ${String(metCount)} of ${String(query.criteria.length)} criteria met (score ${String(result.score)} requires at least ${String(requiredMet)})`,
-        );
-      }
-    }
-  }
-  for (const query of rubric.queries) {
-    if (!evaluatedQueryIds.has(query.id)) {
-      issues.push(`query ${query.id} was not evaluated`);
-    }
-  }
-  return issues;
+      ? []
+      : [`unknown checkpoint ${evaluation.checkpoint_id}`]),
+    ...evaluation.results.flatMap((result, index, results) =>
+      results.findIndex((other) => other.query_id === result.query_id) < index
+        ? [`query ${result.query_id} is evaluated more than once`]
+        : queryResultIssues(rubric, result),
+    ),
+    ...rubric.queries
+      .filter((query) => !evaluatedQueryIds.has(query.id))
+      .map((query) => `query ${query.id} was not evaluated`),
+  ];
 }
 
-/** Returns how many known criteria were judged met exactly once. */
-function validateCriterionResults(
+function queryResultIssues(
+  rubric: PilotHumanRubric,
+  result: PilotRubricEvaluation["results"][number],
+): readonly string[] {
+  const query = rubric.queries.find(({ id }) => id === result.query_id);
+  if (query === undefined) return [`unknown query ${result.query_id}`];
+  const level = rubric.scale.find(({ score }) => score === result.score);
+  const issues = criterionIssues(query.id, query.criteria, result.criteria);
+  if (level === undefined) {
+    return [
+      `query ${result.query_id} has score ${String(result.score)} outside the rubric scale`,
+      ...issues,
+    ];
+  }
+  const metCount = countMetCriteria(query.criteria, result.criteria);
+  const requiredMet = Math.ceil(
+    level.minimum_criteria_met_ratio * query.criteria.length,
+  );
+  return metCount >= requiredMet
+    ? issues
+    : [
+        ...issues,
+        `query ${query.id} has score ${String(result.score)} but only ${String(metCount)} of ${String(query.criteria.length)} criteria met (score ${String(result.score)} requires at least ${String(requiredMet)})`,
+      ];
+}
+
+interface CriterionResult {
+  readonly criterion_id: string;
+  readonly met: boolean;
+}
+
+function criterionIssues(
   queryId: string,
   criteria: readonly { readonly id: string }[],
-  results: readonly { readonly criterion_id: string; readonly met: boolean }[],
-  issues: string[],
-): number {
+  results: readonly CriterionResult[],
+): readonly string[] {
   const expected = new Set(criteria.map((criterion) => criterion.id));
-  const seen = new Set<string>();
-  let metCount = 0;
-  for (const result of results) {
-    if (seen.has(result.criterion_id)) {
-      issues.push(
-        `query ${queryId} judges criterion ${result.criterion_id} more than once`,
-      );
-      continue;
-    }
-    seen.add(result.criterion_id);
-    if (!expected.has(result.criterion_id)) {
-      issues.push(
-        `query ${queryId} judges unknown criterion ${result.criterion_id}`,
-      );
-      continue;
-    }
-    if (result.met) metCount += 1;
-  }
-  for (const criterionId of expected) {
-    if (!seen.has(criterionId)) {
-      issues.push(`query ${queryId} does not judge criterion ${criterionId}`);
-    }
-  }
-  return metCount;
+  const judged = new Set(results.map((result) => result.criterion_id));
+  return [
+    ...results.flatMap(({ criterion_id: id }, index) => {
+      if (results.findIndex((other) => other.criterion_id === id) < index) {
+        return [`query ${queryId} judges criterion ${id} more than once`];
+      }
+      return expected.has(id)
+        ? []
+        : [`query ${queryId} judges unknown criterion ${id}`];
+    }),
+    ...[...expected]
+      .filter((id) => !judged.has(id))
+      .map((id) => `query ${queryId} does not judge criterion ${id}`),
+  ];
+}
+
+/** Only the first judgement of each known criterion counts. */
+function countMetCriteria(
+  criteria: readonly { readonly id: string }[],
+  results: readonly CriterionResult[],
+): number {
+  return criteria.filter(
+    ({ id }) => results.find((result) => result.criterion_id === id)?.met,
+  ).length;
 }

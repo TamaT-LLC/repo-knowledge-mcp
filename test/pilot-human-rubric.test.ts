@@ -225,6 +225,81 @@ describe("validatePilotRubricEvaluation", () => {
     );
   });
 
+  it("reports exactly the judgements that repeat or are unknown", async () => {
+    const rubric = await loadCommittedRubric();
+    const evaluation = completeEvaluation(rubric);
+    const [first, second] = evaluation.results;
+    const query = first!.query_id;
+    const [criterion] = first!.criteria;
+
+    expect(
+      validatePilotRubricEvaluation(rubric, {
+        ...evaluation,
+        results: [
+          {
+            ...first!,
+            criteria: [
+              ...first!.criteria,
+              criterion!,
+              { ...criterion!, criterion_id: "unknown" },
+            ],
+          },
+          ...evaluation.results.slice(1),
+          second!,
+        ],
+      }),
+    ).toEqual([
+      `query ${query} judges criterion ${criterion!.criterion_id} more than once`,
+      `query ${query} judges unknown criterion unknown`,
+      `query ${second!.query_id} is evaluated more than once`,
+    ]);
+  });
+
+  it("needs the share of met criteria that the claimed score asks for", async () => {
+    const committed = await loadCommittedRubric();
+    const evaluation = completeEvaluation(committed);
+    const [first] = evaluation.results;
+    const ids = ["criterion-a", "criterion-b", "criterion-c"];
+    const rubric = {
+      ...committed,
+      queries: committed.queries.map((query) =>
+        query.id === first!.query_id
+          ? {
+              ...query,
+              criteria: ids.map((id) => ({ ...query.criteria[0]!, id })),
+            }
+          : query,
+      ),
+    } as PilotHumanRubric;
+    const level = rubric.scale.find(
+      ({ minimum_criteria_met_ratio: ratio }) => ratio > 1 / 3 && ratio < 1,
+    )!;
+    const issuesWith = (...met: readonly string[]) =>
+      validatePilotRubricEvaluation(rubric, {
+        ...evaluation,
+        results: [
+          {
+            ...first!,
+            criteria: ids.map((id) => ({
+              ...first!.criteria[0]!,
+              criterion_id: id,
+              met: met.includes(id),
+            })),
+            score: level.score,
+          },
+          ...evaluation.results.slice(1),
+        ],
+      });
+
+    // Half of three criteria is rounded up to two.
+    expect(issuesWith("criterion-b", "criterion-c")).toEqual([]);
+    expect(issuesWith("criterion-b")).toEqual([
+      expect.stringContaining(
+        `only 1 of 3 criteria met (score ${String(level.score)} requires at least 2)`,
+      ),
+    ]);
+  });
+
   it("flags a rubric id mismatch", async () => {
     const rubric = await loadCommittedRubric();
     const evaluation = {

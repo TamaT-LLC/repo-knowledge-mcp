@@ -23,6 +23,8 @@ import {
   isProviderGoldenBaselineArtifact,
   parseAnonymizedThreadCorpus,
   type BaselinePredictionProvider,
+  type BaselinePredictionRequest,
+  type BaselinePredictionResponse,
   type DistillationPromptTemplate,
 } from "../src/experimental.js";
 
@@ -46,6 +48,33 @@ async function loadJson(url: URL): Promise<unknown> {
 
 async function loadPrompt(): Promise<DistillationPromptTemplate> {
   return parseDistillationPrompt(await readFile(PROMPT_URL));
+}
+
+/** Replays the recorded predictions, changed on their way back. */
+async function captureWith(
+  change: (
+    response: BaselinePredictionResponse,
+    index: number,
+    request: BaselinePredictionRequest,
+  ) => BaselinePredictionResponse,
+  options: { readonly model?: string } = {},
+): Promise<unknown> {
+  const recorded = createRecordedPredictionProvider(
+    await loadJson(RECORDED_URL),
+  );
+  let index = 0;
+  return captureProviderGoldenBaseline({
+    corpus: await loadJson(CORPUS_URL),
+    measuredAt: recorded.recorded.recorded_at,
+    predictionProvider: {
+      predict: async (request) =>
+        change(await recorded.predict(request), index++, request),
+    },
+    prompt: await loadPrompt(),
+    transmission: { cloudConsent: false, mode: "replay" },
+    trust: TrustConfigSchema.parse({}),
+    ...options,
+  });
 }
 
 async function replayCapture(): Promise<unknown> {
@@ -277,6 +306,62 @@ describe("provider baseline capture", () => {
         trust: TrustConfigSchema.parse({}),
       }),
     ).rejects.toMatchObject({ code: "BASELINE_SENSITIVE_CONTENT" });
+  });
+
+  it("names the thread whose prediction carries sensitive content", async () => {
+    await expect(
+      captureWith((response) => ({
+        ...response,
+        outputText: response.outputText.replace(
+          /"detail":"/u,
+          '"detail":"Ask leaked@example.com. ',
+        ),
+      })),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining("provider prediction for thread m2-t01"),
+    });
+  });
+
+  it("refuses an artifact whose own metadata is sensitive", async () => {
+    await expect(
+      captureWith((response) => ({
+        ...response,
+        model: "leaked@example.com",
+      })),
+    ).rejects.toMatchObject({
+      code: "BASELINE_SENSITIVE_CONTENT",
+      message: expect.stringContaining("baseline artifact"),
+    });
+  });
+
+  it.each(["model", "provider"] as const)(
+    "refuses predictions from more than one %s",
+    async (field) => {
+      await expect(
+        captureWith((response, index) =>
+          index === 3 ? { ...response, [field]: "another" } : response,
+        ),
+      ).rejects.toMatchObject({
+        code: "BASELINE_PROVIDER_INCONSISTENT",
+        message: expect.stringContaining("one provider and model"),
+      });
+    },
+  );
+
+  it("passes on the requested model, and only when there is one", async () => {
+    const models: unknown[] = [];
+    const record = (
+      response: BaselinePredictionResponse,
+      _: number,
+      request: BaselinePredictionRequest,
+    ) => {
+      models.push("model" in request ? request.model : "absent");
+      return response;
+    };
+    await captureWith(record);
+    await captureWith(record, { model: "requested-model" });
+
+    expect(new Set(models)).toEqual(new Set(["absent", "requested-model"]));
   });
 
   it("detects the artifact envelope for CLI dispatch", async () => {

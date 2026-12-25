@@ -1,4 +1,5 @@
 import type { CommandIo } from "./command-io.js";
+import { readCommandOptions, UsageError } from "./command-options.js";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -41,8 +42,6 @@ interface ParsedArguments {
   readonly replayPath?: string;
   readonly trustPath?: string;
 }
-
-class UsageError extends Error {}
 
 export async function runGoldenBaselineCli(
   argv: readonly string[],
@@ -103,51 +102,16 @@ export async function runGoldenBaselineCli(
 }
 
 function parseArguments(argv: readonly string[]): ParsedArguments {
-  let consent = false;
-  let corpusPath: string | undefined;
-  let live = false;
-  let model: string | undefined;
-  let outPath: string | undefined;
-  let promptPath = DEFAULT_PROMPT_PATH;
-  let replayPath: string | undefined;
-  let trustPath: string | undefined;
-  for (let index = 0; index < argv.length; index += 1) {
-    const argument = argv[index]!;
-    switch (argument) {
-      case "--consent-cloud-transmission":
-        consent = true;
-        break;
-      case "--corpus":
-        corpusPath = requireValue(argv, index, argument);
-        index += 1;
-        break;
-      case "--live":
-        live = true;
-        break;
-      case "--model":
-        model = requireValue(argv, index, argument);
-        index += 1;
-        break;
-      case "--out":
-        outPath = requireValue(argv, index, argument);
-        index += 1;
-        break;
-      case "--prompt":
-        promptPath = requireValue(argv, index, argument);
-        index += 1;
-        break;
-      case "--replay":
-        replayPath = requireValue(argv, index, argument);
-        index += 1;
-        break;
-      case "--trust":
-        trustPath = requireValue(argv, index, argument);
-        index += 1;
-        break;
-      default:
-        throw new UsageError(`unknown argument ${argument}`);
-    }
-  }
+  const options = readCommandOptions(argv, {
+    switches: ["--consent-cloud-transmission", "--live"],
+    values: ["--corpus", "--model", "--out", "--prompt", "--replay", "--trust"],
+  });
+  const corpusPath = options.value("--corpus");
+  const live = options.has("--live");
+  const model = options.value("--model");
+  const outPath = options.value("--out");
+  const replayPath = options.value("--replay");
+  const trustPath = options.value("--trust");
   if (corpusPath === undefined) {
     throw new UsageError("--corpus is required");
   }
@@ -158,27 +122,15 @@ function parseArguments(argv: readonly string[]): ParsedArguments {
     throw new UsageError("--model is required with --live");
   }
   return {
-    consent,
+    consent: options.has("--consent-cloud-transmission"),
     corpusPath,
     mode: live ? "live" : "replay",
     ...(model === undefined ? {} : { model }),
     ...(outPath === undefined ? {} : { outPath }),
-    promptPath,
+    promptPath: options.value("--prompt") ?? DEFAULT_PROMPT_PATH,
     ...(replayPath === undefined ? {} : { replayPath }),
     ...(trustPath === undefined ? {} : { trustPath }),
   };
-}
-
-function requireValue(
-  argv: readonly string[],
-  index: number,
-  argument: string,
-): string {
-  const value = argv[index + 1];
-  if (value === undefined || value.startsWith("--")) {
-    throw new UsageError(`${argument} requires a value`);
-  }
-  return value;
 }
 
 /** CI must never reach a live provider, regardless of local flags. */

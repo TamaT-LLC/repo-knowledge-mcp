@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { asRecord } from "./is-record.js";
 import { IngestPrResultSchema } from "./mcp-mutation-tools.js";
 import { RepositoryNameSchema } from "./domain-schemas.js";
 import { addCustomIssue } from "./zod-issues.js";
@@ -32,35 +33,56 @@ export type M1SmokeCommandExecutor = (
   argv: readonly string[],
 ) => Promise<M1SmokeCommandResult>;
 
-export interface M1SmokeReport {
-  readonly cases: readonly {
-    readonly diagnostic?: string;
-    readonly pr_number: number;
-    readonly result?: {
-      readonly changed_threads: number;
-      readonly distilled: number;
-      readonly jobs_created: number;
-      readonly new_threads: number;
-      readonly pending: number;
-      readonly snapshot_id: string;
-      readonly unchanged: number;
-      readonly warnings: number;
+type M1SmokeCase =
+  | {
+      readonly diagnostic: string;
+      readonly pr_number: number;
+      readonly status: "fail";
+    }
+  | {
+      readonly pr_number: number;
+      readonly result: {
+        readonly changed_threads: number;
+        readonly distilled: number;
+        readonly jobs_created: number;
+        readonly new_threads: number;
+        readonly pending: number;
+        readonly snapshot_id: string;
+        readonly unchanged: number;
+        readonly warnings: number;
+      };
+      readonly status: "pass";
     };
-    readonly status: "fail" | "pass";
-  }[];
+
+type M1SmokeIdempotency =
+  | {
+      readonly diagnostic: string;
+      readonly pr_number: number;
+      readonly status: "fail";
+    }
+  | {
+      readonly jobs_created: number;
+      readonly pr_number: number;
+      readonly status: "pass";
+      readonly unchanged: number;
+    };
+
+type MaintenanceGateResult =
+  | { readonly diagnostic: string; readonly status: "fail" }
+  | {
+      readonly status: "pass";
+      readonly summary: Readonly<Record<string, unknown>>;
+    };
+
+export interface M1SmokeReport {
+  readonly cases: readonly M1SmokeCase[];
   readonly commit: string;
   readonly environment: {
     readonly node: string;
     readonly platform: string;
   };
   readonly finished_at: string;
-  readonly idempotency: {
-    readonly diagnostic?: string;
-    readonly jobs_created?: number;
-    readonly pr_number: number;
-    readonly status: "fail" | "pass";
-    readonly unchanged?: number;
-  };
+  readonly idempotency: M1SmokeIdempotency;
   readonly maintenance: {
     readonly doctor: MaintenanceGateResult;
     readonly list: MaintenanceGateResult;
@@ -70,12 +92,6 @@ export interface M1SmokeReport {
   readonly ok: boolean;
   readonly schema_version: 1;
   readonly started_at: string;
-}
-
-interface MaintenanceGateResult {
-  readonly diagnostic?: string;
-  readonly status: "fail" | "pass";
-  readonly summary?: Readonly<Record<string, unknown>>;
 }
 
 export interface RunM1SmokeGateOptions {
@@ -96,66 +112,18 @@ export async function runM1SmokeGate(
   const manifest = M1SmokeManifestSchema.parse(input);
   const now = options.now ?? (() => new Date());
   const startedAt = validIsoDate(now());
-  const cases: M1SmokeReport["cases"][number][] = [];
+  const cases: M1SmokeCase[] = [];
   for (const prNumber of manifest.pull_requests) {
-    const command = await execute([
-      "ingest",
-      manifest.repository,
-      String(prNumber),
-    ]);
-    const parsed = parseJson(command.stdout);
-    const result = IngestPrResultSchema.safeParse(parsed);
-    if (command.exitCode !== 0 || !result.success) {
-      cases.push({
-        diagnostic: diagnostic(command, result.error?.message),
-        pr_number: prNumber,
-        status: "fail",
-      });
-      continue;
-    }
-    cases.push({
-      pr_number: prNumber,
-      result: {
-        changed_threads: result.data.changed_threads,
-        distilled: result.data.distilled,
-        jobs_created: result.data.jobs_created,
-        new_threads: result.data.new_threads,
-        pending: result.data.pending,
-        snapshot_id: result.data.snapshot_id,
-        unchanged: result.data.unchanged,
-        warnings: result.data.warnings.length,
-      },
-      status: "pass",
-    });
+    cases.push(
+      smokeCase(prNumber, await ingest(execute, manifest.repository, prNumber)),
+    );
   }
 
   const repeatedPr = manifest.pull_requests[0]!;
-  const repeated = await execute([
-    "ingest",
-    manifest.repository,
-    String(repeatedPr),
-  ]);
-  const repeatedResult = IngestPrResultSchema.safeParse(
-    parseJson(repeated.stdout),
+  const idempotency = idempotencyResult(
+    repeatedPr,
+    await ingest(execute, manifest.repository, repeatedPr),
   );
-  const idempotent =
-    repeated.exitCode === 0 &&
-    repeatedResult.success &&
-    repeatedResult.data.jobs_created === 0 &&
-    repeatedResult.data.changed_threads === 0 &&
-    repeatedResult.data.new_threads === 0;
-  const idempotency: M1SmokeReport["idempotency"] = idempotent
-    ? {
-        jobs_created: repeatedResult.data.jobs_created,
-        pr_number: repeatedPr,
-        status: "pass",
-        unchanged: repeatedResult.data.unchanged,
-      }
-    : {
-        diagnostic: diagnostic(repeated, repeatedResult.error?.message),
-        pr_number: repeatedPr,
-        status: "fail",
-      };
 
   const list = await maintenance(execute, ["list", manifest.repository]);
   const reindex = await maintenance(execute, ["reindex", manifest.repository]);
@@ -183,6 +151,74 @@ export async function runM1SmokeGate(
     schema_version: 1,
     started_at: startedAt,
   };
+}
+
+interface IngestAttempt {
+  readonly command: M1SmokeCommandResult;
+  readonly result: ReturnType<typeof IngestPrResultSchema.safeParse>;
+}
+
+async function ingest(
+  execute: M1SmokeCommandExecutor,
+  repository: string,
+  prNumber: number,
+): Promise<IngestAttempt> {
+  const command = await execute(["ingest", repository, String(prNumber)]);
+  return {
+    command,
+    result: IngestPrResultSchema.safeParse(parseJson(command.stdout)),
+  };
+}
+
+function smokeCase(
+  prNumber: number,
+  { command, result }: IngestAttempt,
+): M1SmokeCase {
+  if (command.exitCode !== 0 || !result.success) {
+    return {
+      diagnostic: diagnostic(command, result.error?.message),
+      pr_number: prNumber,
+      status: "fail",
+    };
+  }
+  return {
+    pr_number: prNumber,
+    result: {
+      changed_threads: result.data.changed_threads,
+      distilled: result.data.distilled,
+      jobs_created: result.data.jobs_created,
+      new_threads: result.data.new_threads,
+      pending: result.data.pending,
+      snapshot_id: result.data.snapshot_id,
+      unchanged: result.data.unchanged,
+      warnings: result.data.warnings.length,
+    },
+    status: "pass",
+  };
+}
+
+function idempotencyResult(
+  prNumber: number,
+  { command, result }: IngestAttempt,
+): M1SmokeIdempotency {
+  const idempotent =
+    command.exitCode === 0 &&
+    result.success &&
+    result.data.jobs_created === 0 &&
+    result.data.changed_threads === 0 &&
+    result.data.new_threads === 0;
+  return idempotent
+    ? {
+        jobs_created: result.data.jobs_created,
+        pr_number: prNumber,
+        status: "pass",
+        unchanged: result.data.unchanged,
+      }
+    : {
+        diagnostic: diagnostic(command, result.error?.message),
+        pr_number: prNumber,
+        status: "fail",
+      };
 }
 
 async function maintenance(
@@ -228,12 +264,6 @@ function parseJson(value: string): unknown {
   } catch {
     return null;
   }
-}
-
-function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Readonly<Record<string, unknown>>)
-    : null;
 }
 
 function diagnostic(

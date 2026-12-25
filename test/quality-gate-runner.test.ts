@@ -70,6 +70,8 @@ describe("offline quality gate runner", () => {
     expect(outcome.report.failures).toHaveLength(1);
     expect(outcome.report.failures[0]).toMatchObject({
       code: "FIXTURE_DRIFT",
+      detail:
+        "replaying the recorded predictions with the current prompt/schema/policy generations does not reproduce the committed baseline artifact",
     });
     expect(outcome.report.failures[0]!.expected_digest).not.toBe(
       outcome.report.failures[0]!.replayed_digest,
@@ -95,6 +97,27 @@ describe("offline quality gate runner", () => {
     );
   });
 
+  it("reports recorded predictions that cannot be replayed", async () => {
+    const incomplete = structuredClone(fixtures.recordedPredictions) as {
+      responses: Record<string, unknown>;
+    };
+    delete incomplete.responses["m2-t01"];
+
+    const outcome = await runQualityGate({
+      ...fixtures,
+      recordedPredictions: incomplete,
+    });
+
+    expect(outcome.report.failures).toEqual([
+      {
+        code: "REPLAY_FAILED",
+        detail: expect.stringMatching(
+          /^recorded predictions could not be replayed: .*m2-t01/u,
+        ),
+      },
+    ]);
+  });
+
   it("rejects thresholds reviewed against a different measurement", async () => {
     const rebound = structuredClone(fixtures.thresholds) as {
       baseline: { measured_at: string };
@@ -115,11 +138,23 @@ describe("offline quality gate runner", () => {
   });
 
   it("rejects an invalid thresholds document machine-readably", async () => {
-    const outcome = await runQualityGate({ ...fixtures, thresholds: {} });
+    const outcome = await runQualityGate({
+      ...fixtures,
+      thresholds: {
+        ...(fixtures.thresholds as object),
+        baseline: { measured_at: 1 },
+      },
+    });
 
     expect(outcome.exitCode).toBe(QUALITY_GATE_EXIT_INTEGRITY_FAILURE);
     expect(outcome.report.failures.map((failure) => failure.code)).toContain(
       "THRESHOLDS_INVALID",
+    );
+    expect(
+      outcome.report.failures.find(({ code }) => code === "THRESHOLDS_INVALID")
+        ?.detail,
+    ).toMatch(
+      /^thresholds document failed schema validation: (?:baseline\.\w+: [^;]+(?:; |$)){2,}/u,
     );
     expect(outcome.report.gate).toBeNull();
   });
@@ -128,9 +163,10 @@ describe("offline quality gate runner", () => {
     const outcome = await runQualityGate({ ...fixtures, artifact: {} });
 
     expect(outcome.exitCode).toBe(QUALITY_GATE_EXIT_INTEGRITY_FAILURE);
-    expect(outcome.report.failures.map((failure) => failure.code)).toContain(
-      "ARTIFACT_INVALID",
-    );
+    expect(outcome.report.failures).toContainEqual({
+      code: "ARTIFACT_INVALID",
+      detail: expect.stringMatching(/^baseline artifact is not evaluable: ./u),
+    });
   });
 
   it("fails with exit code 1 when a metric drops below its reviewed minimum", async () => {
@@ -156,7 +192,9 @@ describe("offline quality gate runner", () => {
     const recallFailure = outcome.report.failures.find(
       (failure) => failure.metric === "extraction_recall",
     );
-    expect(recallFailure).toBeDefined();
+    expect(recallFailure?.detail).toBe(
+      "extraction_recall dropped below its reviewed minimum",
+    );
     expect(recallFailure!.value).toBeLessThan(recallFailure!.minimum!);
   });
 
