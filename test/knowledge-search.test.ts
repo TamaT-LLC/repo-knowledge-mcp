@@ -231,6 +231,35 @@ describe("knowledge search filtering and ranking", () => {
     ]);
   });
 
+  it("ranks no more rows than the candidate limit", async () => {
+    const repository = await createRepository();
+    await writeKnowledge(repository, { rule: "shared needle" });
+    await writeKnowledge(repository, { rule: "shared needle again" });
+
+    const { hits } = await new SqliteCanonicalProjection(
+      repository,
+    ).searchKnowledge({
+      candidateLimit: 1,
+      query: "shared needle",
+      repoId: "repo-a",
+    });
+
+    expect(hits).toHaveLength(1);
+  });
+
+  it("needs at least one status to search", async () => {
+    await expect(
+      new SqliteCanonicalProjection(await createRepository()).searchKnowledge({
+        query: "shared needle",
+        repoId: "repo-a",
+        statuses: [],
+      }),
+    ).rejects.toMatchObject({
+      code: "SEARCH_QUERY_INVALID",
+      message: expect.stringContaining("statuses must contain at least one"),
+    });
+  });
+
   it("caps evidence and violation boosts", () => {
     expect(evidenceBoost(10_000)).toBe(0.3);
     expect(violationBoost(10_000)).toBe(0.15);

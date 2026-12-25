@@ -1,3 +1,4 @@
+import { findUnavailableRelatedId } from "./related-knowledge.js";
 import { sortAndDedupeStrings } from "./canonical.js";
 import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import {
@@ -147,7 +148,17 @@ export class ModelPlaneKnowledgeService {
           `generated knowledge ID ${knowledgeId} already exists`,
         );
       }
-      assertRelatedKnowledge(snapshot, this.repoId, input.related_ids);
+      const unavailable = findUnavailableRelatedId(
+        snapshot,
+        this.repoId,
+        input.related_ids,
+      );
+      if (unavailable !== undefined) {
+        throw modelError(
+          "KNOWLEDGE_NOT_FOUND",
+          `related knowledge ${unavailable} is not available in this repository`,
+        );
+      }
 
       const transactionId = TransactionIdSchema.parse(
         this.nextTransactionId(operation.timestamp),
@@ -208,16 +219,7 @@ export class ModelPlaneKnowledgeService {
         expectedRevision,
         expectedEtag,
       );
-      if (
-        current.status !== "active" &&
-        current.status !== "proposed" &&
-        current.status !== "stale"
-      ) {
-        throw modelError(
-          "INVALID_KNOWLEDGE_STATE",
-          `knowledge ${knowledgeId} in ${current.status} state cannot receive an edit proposal`,
-        );
-      }
+      assertAcceptsEditProposal(knowledgeId, current.status);
 
       const operation = operationTime(this.now(), current.updatedAt);
       const transactionId = TransactionIdSchema.parse(
@@ -226,16 +228,7 @@ export class ModelPlaneKnowledgeService {
       const proposalId = NonEmptyStringSchema.parse(
         this.nextProposalId(operation.timestamp),
       );
-      if (
-        snapshot.domain.revisionProposals.some(
-          (proposal) => proposal.proposal_id === proposalId,
-        )
-      ) {
-        throw modelError(
-          "MODEL_PLANE_PROJECTION_INVALID",
-          `generated proposal ID ${proposalId} already exists`,
-        );
-      }
+      assertUnusedProposalId(snapshot, proposalId);
       const proposal = KnowledgeRevisionProposalSchema.parse({
         created_at: operation.recordedAt,
         evidence_ids: [],
@@ -276,6 +269,31 @@ export class ModelPlaneKnowledgeService {
   }
 }
 
+function assertAcceptsEditProposal(knowledgeId: string, status: string): void {
+  if (status !== "active" && status !== "proposed" && status !== "stale") {
+    throw modelError(
+      "INVALID_KNOWLEDGE_STATE",
+      `knowledge ${knowledgeId} in ${status} state cannot receive an edit proposal`,
+    );
+  }
+}
+
+function assertUnusedProposalId(
+  snapshot: CanonicalProjectionSnapshot,
+  proposalId: string,
+): void {
+  if (
+    snapshot.domain.revisionProposals.some(
+      (proposal) => proposal.proposal_id === proposalId,
+    )
+  ) {
+    throw modelError(
+      "MODEL_PLANE_PROJECTION_INVALID",
+      `generated proposal ID ${proposalId} already exists`,
+    );
+  }
+}
+
 function parseAddRequest(
   request: ModelPlaneAddKnowledgeRequest,
 ): Required<ModelPlaneAddKnowledgeRequest> {
@@ -296,28 +314,6 @@ function parseAddRequest(
     scope: patch.scope!,
     severity: patch.severity!,
   };
-}
-
-function assertRelatedKnowledge(
-  snapshot: CanonicalProjectionSnapshot,
-  repoId: string,
-  relatedIds: readonly string[],
-): void {
-  for (const relatedId of relatedIds) {
-    const related = snapshot.domain.knowledge.find(
-      (item) => item.id === relatedId && item.repoId === repoId,
-    );
-    if (
-      related === undefined ||
-      related.status === "deprecated" ||
-      related.status === "rejected"
-    ) {
-      throw modelError(
-        "KNOWLEDGE_NOT_FOUND",
-        `related knowledge ${relatedId} is not available in this repository`,
-      );
-    }
-  }
 }
 
 function findCurrentKnowledge(

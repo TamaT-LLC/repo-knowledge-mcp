@@ -45,6 +45,7 @@ import {
   type CurrentKnowledge,
   type AdminSearchSubject,
 } from "./admin-plane-types.js";
+import { isRecord } from "./is-record.js";
 
 export function knowledgeReview(
   current: CurrentKnowledge,
@@ -473,10 +474,10 @@ function optionalRecord(
   knowledgeId: string,
 ): Readonly<Record<string, unknown>> | null {
   if (value === undefined) return null;
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+  if (!isRecord(value)) {
     throw projectionInvalid(knowledgeId, `${label} must be an object`);
   }
-  return { ...(value as Record<string, unknown>) };
+  return { ...value };
 }
 
 export function renderKnowledgeAction(
