@@ -5,6 +5,7 @@ import {
   compareCodeUnits,
   sortAndDedupeStrings,
 } from "./canonical.js";
+import type { ProjectedKnowledge } from "./domain-projection.js";
 import {
   ExtractCandidateSchema,
   NonEmptyStringSchema,
@@ -166,85 +167,94 @@ export function resolveMergeCandidateSearch(
     );
   }
 
-  const hitsByCandidate = new Map<string, readonly KnowledgeSearchHit[]>();
-  plan.searchable.forEach((entry, index) => {
-    const result = view.searchResults[index]!;
-    const hits = rerankAfterScopeFilter(
-      result.hits.filter((hit) =>
-        scopesMayOverlap(entry.candidate.candidate.scope, hit.scope),
-      ),
-    ).slice(0, plan.candidateLimit);
-    hitsByCandidate.set(entry.candidate.candidate_id, hits);
-  });
-
   const repoId = plan.searchable[0]!.request.repoId;
-  const previousKnowledgeIds = sortAndDedupeStrings(
-    view.snapshot.domain.evidence
-      .filter(
-        (evidence) =>
-          evidence.repo_id === repoId && evidence.thread_id === plan.threadId,
-      )
-      .map((evidence) => evidence.knowledge_id),
-  );
-  const previousKnowledgeIdSet = new Set(previousKnowledgeIds);
+  const previousKnowledgeIds = threadKnowledgeIds(view, repoId, plan.threadId);
   const knowledgeById = new Map(
     view.snapshot.domain.knowledge
       .filter((knowledge) => knowledge.repoId === repoId)
       .map((knowledge) => [knowledge.id, knowledge] as const),
   );
+  const searchedKnowledgeIds = new Map(
+    plan.searchable.map(({ candidate }, index) => [
+      candidate.candidate_id,
+      overlappingKnowledgeIds(
+        candidate,
+        view.searchResults[index]!.hits,
+        plan.candidateLimit,
+      ),
+    ]),
+  );
   const possibleMatches = normalizePossibleMatchSets(
-    plan.candidates.map((candidate) => {
-      const ids = new Set(
-        (hitsByCandidate.get(candidate.candidate_id) ?? []).map(
-          (hit) => hit.id,
-        ),
-      );
-      for (const id of previousKnowledgeIds) ids.add(id);
-
-      const matches = [...ids].flatMap((id): PossibleKnowledgeMatch[] => {
+    plan.candidates.map(({ candidate_id }) => ({
+      candidate_id,
+      possible_matches: [
+        ...new Set([
+          ...searchedKnowledgeIds.get(candidate_id)!,
+          ...previousKnowledgeIds,
+        ]),
+      ].flatMap((id) => {
         const knowledge = knowledgeById.get(id);
         if (knowledge === undefined) return [];
-        if (
-          knowledge.status === "rejected" ||
-          knowledge.status === "deprecated"
-        ) {
-          return [];
-        }
-        if (
-          knowledge.status !== "active" &&
-          knowledge.status !== "proposed" &&
-          !(
-            knowledge.status === "stale" &&
-            previousKnowledgeIdSet.has(knowledge.id)
-          )
-        ) {
-          return [];
-        }
-        return [
-          {
-            category: knowledge.category,
-            detail: knowledge.detail,
-            etag: knowledge.etag,
-            knowledge_id: knowledge.id,
-            revision: knowledge.revision,
-            rule: knowledge.rule,
-            scope: knowledge.scope,
-            severity: knowledge.severity,
-            status: knowledge.status,
-          },
-        ];
-      });
-      return {
-        candidate_id: candidate.candidate_id,
-        possible_matches: matches,
-      };
-    }),
+        return possibleMatch(knowledge, previousKnowledgeIds) ?? [];
+      }),
+    })),
   );
 
   return {
     candidates: plan.candidates,
     match_set_digest: computeMatchSetDigest(possibleMatches),
     possible_matches: possibleMatches,
+  };
+}
+
+/** Knowledge this review thread already supports, in ID order. */
+function threadKnowledgeIds(
+  view: CanonicalKnowledgeSearchView,
+  repoId: string,
+  threadId: string,
+): readonly string[] {
+  return sortAndDedupeStrings(
+    view.snapshot.domain.evidence
+      .filter(
+        (evidence) =>
+          evidence.repo_id === repoId && evidence.thread_id === threadId,
+      )
+      .map((evidence) => evidence.knowledge_id),
+  );
+}
+
+function overlappingKnowledgeIds(
+  { candidate }: ExtractCandidate,
+  hits: readonly KnowledgeSearchHit[],
+  limit: number,
+): readonly string[] {
+  return rerankAfterScopeFilter(
+    hits.filter((hit) => scopesMayOverlap(candidate.scope, hit.scope)),
+  )
+    .slice(0, limit)
+    .map((hit) => hit.id);
+}
+
+/** Stale knowledge can only be merged into by the thread it came from. */
+function possibleMatch(
+  knowledge: ProjectedKnowledge,
+  previousKnowledgeIds: readonly string[],
+): PossibleKnowledgeMatch | null {
+  const { status } = knowledge;
+  if (status === "rejected" || status === "deprecated") return null;
+  if (status === "stale" && !previousKnowledgeIds.includes(knowledge.id)) {
+    return null;
+  }
+  return {
+    category: knowledge.category,
+    detail: knowledge.detail,
+    etag: knowledge.etag,
+    knowledge_id: knowledge.id,
+    revision: knowledge.revision,
+    rule: knowledge.rule,
+    scope: knowledge.scope,
+    severity: knowledge.severity,
+    status,
   };
 }
 
@@ -279,41 +289,33 @@ export function collapseExactCandidateRules(
     ids.add(candidate.candidate_id);
   }
 
-  const groups = new Map<string, ExtractCandidate[]>();
-  for (const candidate of candidates) {
-    const key = candidateCollapseKey(candidate.candidate);
-    const group = groups.get(key);
-    if (group === undefined) groups.set(key, [candidate]);
-    else group.push(candidate);
-  }
-
-  return [...groups.values()]
-    .map((group) => {
-      group.sort((left, right) =>
-        compareCodeUnits(left.candidate_id, right.candidate_id),
-      );
-      const representative = group[0]!;
-      return {
-        candidate: {
-          ...representative.candidate,
-          confidence: Math.max(
-            ...group.map((candidate) => candidate.candidate.confidence),
-          ),
-          evidence_comment_ids: sortAndDedupeStrings(
-            group.flatMap(
-              (candidate) => candidate.candidate.evidence_comment_ids,
-            ),
-          ),
-          scope: sortAndDedupeStrings(
-            group.flatMap((candidate) => candidate.candidate.scope),
-          ),
-        },
-        candidate_id: representative.candidate_id,
-      } satisfies ExtractCandidate;
-    })
-    .sort((left, right) =>
+  const groups = Map.groupBy(
+    candidates.toSorted((left, right) =>
       compareCodeUnits(left.candidate_id, right.candidate_id),
-    );
+    ),
+    ({ candidate }) => candidateCollapseKey(candidate),
+  );
+  // Grouping keeps the sorted order, so each group leads with its lowest ID.
+  return [...groups.values()].map((group) => {
+    const representative = group[0]!;
+    return {
+      candidate: {
+        ...representative.candidate,
+        confidence: Math.max(
+          ...group.map((candidate) => candidate.candidate.confidence),
+        ),
+        evidence_comment_ids: sortAndDedupeStrings(
+          group.flatMap(
+            (candidate) => candidate.candidate.evidence_comment_ids,
+          ),
+        ),
+        scope: sortAndDedupeStrings(
+          group.flatMap((candidate) => candidate.candidate.scope),
+        ),
+      },
+      candidate_id: representative.candidate_id,
+    } satisfies ExtractCandidate;
+  });
 }
 
 function candidateCollapseKey(candidate: DistilledCandidate): string {
