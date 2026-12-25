@@ -1380,10 +1380,12 @@ export class ConversationStore {
     // is reported by status and finished by `purge --resume`.
     const state = await this.#readPurgeState();
     let filterAdded = false;
+    // Checked for a saved filter too: repeated under another key, the purge
+    // would again remove nothing and report success.
+    if (filter?.project_path_prefix !== undefined) {
+      await this.#assertPathPurgeable();
+    }
     if (filter !== null && !containsFilter(state.filters, filter)) {
-      if (filter.project_path_prefix !== undefined) {
-        await this.#assertPathPurgeable();
-      }
       await this.#writeJsonFile(FILES.purgeProgress, {
         filter,
         schema_version: 1,
