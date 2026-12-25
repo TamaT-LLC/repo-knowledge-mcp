@@ -388,7 +388,7 @@ MCP plane には承認・却下を直接指示する tool を公開しません�
 | `stats [repo]` | versioned aggregate を JSON で出力 |
 | `doctor [repo]` | installation と canonical state を診断 |
 | `ingest-conversations` | Claude Code と Codex の会話ログから修正の兆候がある発言をローカルで取り込む（設定ファイルがあるときだけ） |
-| `distill-conversations` | 取り込んだ発言をクラスタにまとめ、閾値を満たすクラスタの蒸留 job を作る（モデルは呼ばない。`--plan` は何も書き込まない） |
+| `distill-conversations` | 取り込んだ発言をクラスタにまとめ、閾値を満たすクラスタの蒸留 job を作る。会話内容の送信に同意していれば `llm.mode` の provider で蒸留する（同意がなければ何も送らない。`--plan` は何も書き込まず、送らない） |
 | `conversations status\|purge\|reset-key` | 会話データ領域の確認、条件付き削除、HMAC 鍵の作り直し |
 | `export [repo] --bootstrap` | agent bootstrap の一文を出力 |
 | `serve` | stdio MCP server を明示起動 |

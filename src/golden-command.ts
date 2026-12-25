@@ -61,7 +61,7 @@ export async function runGoldenCli(
       if (arguments_.thresholdsPath === undefined) {
         const measurement = describeConversationGoldenBaseline(baseline);
         io.stdout.write(
-          `${JSON.stringify({ distillation: measurement, report }, null, 2)}\n`,
+          `${JSON.stringify({ ...measurement, report }, null, 2)}\n`,
         );
       } else {
         const thresholds = ConversationQualityThresholdsSchema.parse(

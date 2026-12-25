@@ -1,0 +1,86 @@
+{
+  "corpus_id": "conversation-grouping-corpus-2026-12-24",
+  "outputs": {
+    "paraphrases-in-one-job:labels": {
+      "labels": [
+        {
+          "cluster_id": "cluster-1",
+          "label": "Write a failing test before the implementation"
+        },
+        {
+          "cluster_id": "cluster-2",
+          "label": "Write a failing test before the implementation"
+        },
+        {
+          "cluster_id": "cluster-3",
+          "label": "Do not abbreviate variable names"
+        },
+        {
+          "cluster_id": "cluster-4",
+          "label": "Spell identifiers out in full"
+        },
+        {
+          "cluster_id": "cluster-5",
+          "label": "Keep each commit to one logical change"
+        },
+        {
+          "cluster_id": "cluster-6",
+          "label": "Ask before proceeding when the direction is unclear"
+        },
+        {
+          "cluster_id": "cluster-7",
+          "label": "Write commit messages in English"
+        }
+      ]
+    },
+    "paraphrases-in-one-job:comparison": {
+      "same_pairs": [
+        {
+          "left_id": "new-2",
+          "right_id": "new-3"
+        }
+      ]
+    },
+    "paraphrases-across-jobs:labels": {
+      "labels": [
+        {
+          "cluster_id": "cluster-1",
+          "label": "write a failing test before the implementation."
+        },
+        {
+          "cluster_id": "cluster-2",
+          "label": "Keep each commit to one logical change"
+        },
+        {
+          "cluster_id": "cluster-3",
+          "label": "Write commit messages in Japanese"
+        },
+        {
+          "cluster_id": "cluster-4",
+          "label": "Check with the user instead of guessing unclear requests"
+        },
+        {
+          "cluster_id": "cluster-5",
+          "label": "State the reason for a change before making it"
+        }
+      ]
+    },
+    "paraphrases-across-jobs:comparison": {
+      "same_pairs": [
+        {
+          "left_id": "new-2",
+          "right_id": "other-5"
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "model": "hand-written-synthetic-responses",
+    "provider": "fixture-replay"
+  },
+  "recorded_at": "2026-12-24T00:00:00.000Z",
+  "requests_digest": "sha256:9d71728be1bdd4059c0184536ef75fb87320f7c3541ea629926cdcef75e864f3",
+  "schema_version": 1,
+  "source": "fixture_replay",
+  "synthetic": true
+}

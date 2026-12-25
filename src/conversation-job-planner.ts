@@ -10,6 +10,7 @@ import { PATH_PROJECT_KEY_PREFIX } from "./conversation-evidence.js";
 import {
   type ConversationDistillJob,
   isUnfinished,
+  PROVIDER_UNAVAILABLE_ERRORS,
 } from "./conversation-job-state.js";
 import type { ConversationKey } from "./conversation-key.js";
 import {
@@ -97,7 +98,10 @@ export interface PlanContext {
   readonly isExcluded: (repoId: string) => boolean;
   /** True when the `repo_id` is in the registry and has a store. */
   readonly isRegistered: (repoId: string) => boolean;
-  /** Every conversation job in every store. */
+  /**
+   * Every conversation job in every store, each under the cluster its own
+   * was merged into.
+   */
   readonly jobs: readonly ConversationDistillJob[];
   readonly key: ConversationKey;
 }
@@ -131,13 +135,16 @@ function cachedPrefixHmac(key: ConversationKey, prefix: string): string {
   return value;
 }
 
+/** What decides whether an utterance may be sent, apart from any job. */
+export type ExclusionContext = Pick<
+  PlanContext,
+  "config" | "isDenied" | "isExcluded" | "isRegistered" | "key"
+>;
+
 /** Why an utterance may not go into a job yet, or `null` when it may. */
-function exclusionReason(
+export function exclusionReason(
   record: UtteranceRecord,
-  context: Pick<
-    PlanContext,
-    "config" | "isDenied" | "isExcluded" | "isRegistered" | "key"
-  >,
+  context: ExclusionContext,
 ): ExclusionReason | null {
   const { project } = record;
   if (project.kind === "unresolved") return "unresolved";
@@ -277,22 +284,24 @@ function isAbandoned(job: ConversationDistillJob): boolean {
 /**
  * Leases a failed job may have had before it is no longer re-pended with the
  * same key: the first run and two retries. Every lease counts, an expired
- * one included.
+ * one included, except those that ended without a usable provider.
  */
 export const MAX_CONVERSATION_JOB_ATTEMPTS = 3;
 
 /**
  * The job's retries are used up: the one JSON-validation retry, or
- * {@link MAX_CONVERSATION_JOB_ATTEMPTS} leases for any other failure. A job
- * ended by purge or reset-key keeps its lease count but is never exhausted:
- * it is rebuilt as an unfinished end.
+ * {@link MAX_CONVERSATION_JOB_ATTEMPTS} leases for any other failure but
+ * {@link PROVIDER_UNAVAILABLE_ERRORS}. A job ended by purge or reset-key
+ * keeps its lease count but is never exhausted: it is rebuilt as an
+ * unfinished end.
  */
 function retriesExhausted(job: ConversationDistillJob): boolean {
   return (
     job.state === "failed" &&
     !isAbandoned(job) &&
     (job.validation_failures > 1 ||
-      job.attempts >= MAX_CONVERSATION_JOB_ATTEMPTS)
+      (job.attempts >= MAX_CONVERSATION_JOB_ATTEMPTS &&
+        !PROVIDER_UNAVAILABLE_ERRORS.has(job.last_error ?? "")))
   );
 }
 

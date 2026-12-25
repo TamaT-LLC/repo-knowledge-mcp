@@ -753,6 +753,44 @@ describe("conversation details in review", () => {
     expect((await items())[0]?.conversation?.same_cluster).toEqual([]);
   });
 
+  it("lists rules of a cluster that was merged into this one", async () => {
+    const own = await harness.mergeRound({
+      decision: { relation: "different" },
+      drafts: [
+        { text: "Never add a changelog entry by hand." },
+        { text: "Never add a changelog entry by hand." },
+      ],
+      storeId: "R_app",
+    });
+    const later = await harness.mergeRound({
+      candidate: { rule: "Always run tests around commits." },
+      decision: { relation: "different" },
+      drafts: [{}, {}],
+      storeId: "R_app",
+    });
+    const review = async () =>
+      (await items()).find(
+        (item) => item.item_id === later.result.created_proposed[0],
+      )?.conversation?.same_cluster;
+    expect(await review()).toEqual([]);
+    const [first, second] = (await harness.store("R_app").readSnapshot()).domain
+      .conversationJobs;
+    await harness.conversations.withJobPlanningLock((area) =>
+      area.appendEpisodes([
+        {
+          cluster_id: second!.cluster_id,
+          merged_cluster_ids: [first!.cluster_id],
+          job_id: createDomainId("job"),
+          label_id: `lbl_${"a".repeat(32)}`,
+          type: "cluster_merged",
+        },
+      ]),
+    );
+    expect(await review()).toEqual([
+      expect.objectContaining({ id: own.result.created_proposed[0] }),
+    ]);
+  });
+
   it("keeps the rest of the review when the data area cannot be read", async () => {
     await harness.mergeRound({
       decision: { relation: "different" },

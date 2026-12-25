@@ -4,7 +4,7 @@ import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import {
   assignEpisodes,
   clusteringCandidates,
-  type EpisodeRecord,
+  clusterResolver,
 } from "./conversation-clustering.js";
 import type { ConversationDistillationConfig } from "./conversation-config.js";
 import {
@@ -16,6 +16,7 @@ import {
   type ClusterPlan,
   type ExclusionReason,
   type HoldReason,
+  type PlanContext,
   type PlanReason,
   planCluster,
 } from "./conversation-job-planner.js";
@@ -27,8 +28,10 @@ import {
   createConversationDistillJobEventRecord,
   isUnfinished,
 } from "./conversation-job-state.js";
-import type { ConversationKey } from "./conversation-key.js";
-import { assertHashedWithKey } from "./conversation-records.js";
+import {
+  assertHashedWithKey,
+  type UtteranceRecord,
+} from "./conversation-records.js";
 import type {
   ConversationCanonicalFollowUp,
   ConversationKeyState,
@@ -61,12 +64,19 @@ export interface ConversationJobStores {
   initializeGlobal(): Promise<ConversationJobStore>;
 }
 
-export interface DistillConversationsRequest {
-  readonly config: ConversationDistillationConfig;
+/** Settings that name repositories, resolved through the registry. */
+export interface ConversationPolicies {
   /** True when `repoPolicies` refuses transmission for a name of the repository. */
   readonly isDenied: (repoId: string) => boolean;
   /** True when an `excludeProjects` name entry is a name of the repository. */
   readonly isExcluded: (repoId: string) => boolean;
+  /** The repositories a current name or an alias names. */
+  readonly repoIdsNamed: (nameWithOwner: string) => readonly string[];
+}
+
+export interface DistillConversationsRequest
+  extends Pick<ConversationPolicies, "isDenied" | "isExcluded"> {
+  readonly config: ConversationDistillationConfig;
   /** Jobs created and retried together; the rest wait for the next run. */
   readonly limit: number;
   /** Reports what would happen and writes nothing. */
@@ -75,6 +85,25 @@ export interface DistillConversationsRequest {
   readonly repoId?: string;
   readonly scope: ConversationStoreScope;
 }
+
+/** The clusters as they are now, and the plan of each. */
+export interface ConversationClusterView {
+  readonly candidates: ReadonlyMap<string, UtteranceRecord>;
+  /** Every cluster's candidate members; merged clusters are one. */
+  readonly clusters: ReadonlyMap<string, readonly string[]>;
+  /** `null` when nothing was ever stored: there is no cluster either. */
+  readonly context: PlanContext | null;
+  readonly newEpisodes: number;
+  readonly plans: readonly ClusterPlan[];
+  /** The cluster an earlier cluster ID was merged into. */
+  readonly resolveCluster: (clusterId: string) => string;
+}
+
+/** The settings that decide which utterances a plan may use. */
+export type ClusterViewSettings = Pick<
+  DistillConversationsRequest,
+  "config" | "isDenied" | "isExcluded"
+>;
 
 export interface PlannedJobSummary {
   readonly action: "create" | "retry";
@@ -322,54 +351,76 @@ export class ConversationJobCoordinator
     conversations: ConversationStore,
     request: DistillConversationsRequest,
   ): Promise<DistillConversationsReport> {
-    if (request.plan) {
-      return this.#distill(await conversations.readOnlyPlanningArea(), request);
-    }
-    return conversations.withJobPlanningLock((area) =>
-      this.#distill(area, request),
-    );
+    const read = { plan: request.plan, settings: async () => request };
+    return this.withClusterView(conversations, read, async (view) => {
+      const { report, selected } = summarize(view, request);
+      if (request.plan) return report;
+      return {
+        ...report,
+        jobs: await this.#write(selected, view.resolveCluster),
+      };
+    });
   }
 
-  async #distill(
+  /**
+   * Hands over the current clusters, new episodes included, under `.lock`.
+   * With `plan`, nothing is locked and the area's writes do nothing.
+   * `settings` are read under the lock: they can change during the wait.
+   */
+  async withClusterView<T, TSettings extends ClusterViewSettings>(
+    conversations: ConversationStore,
+    {
+      plan,
+      settings: readSettings,
+    }: {
+      readonly plan: boolean;
+      readonly settings: () => Promise<TSettings>;
+    },
+    work: (
+      view: ConversationClusterView,
+      area: ConversationPlanningArea,
+      settings: TSettings,
+    ) => Promise<T>,
+  ): Promise<T> {
+    const withArea = async (area: ConversationPlanningArea): Promise<T> => {
+      const settings = await readSettings();
+      return work(
+        await this.#clusterView(area, plan, settings),
+        area,
+        settings,
+      );
+    };
+    return plan
+      ? withArea(await conversations.readOnlyPlanningArea())
+      : conversations.withJobPlanningLock(withArea);
+  }
+
+  async #clusterView(
     area: ConversationPlanningArea,
-    request: DistillConversationsRequest,
-  ): Promise<DistillConversationsReport> {
+    plan: boolean,
+    settings: ClusterViewSettings,
+  ): Promise<ConversationClusterView> {
     const key = await area.key();
     const records = key === null ? [] : await area.readRecords();
     if (key !== null) assertHashedWithKey(records, key);
     const candidates = clusteringCandidates(records);
-    const { clusters, newEpisodes } = assignEpisodes(
-      candidates,
-      await area.readEpisodes(),
-    );
+    const stored = await area.readEpisodes();
+    const { clusters, newEpisodes } = assignEpisodes(candidates, stored);
     // A no-op in the read-only area of --plan.
     await area.appendEpisodes(newEpisodes);
+    const resolveCluster = clusterResolver(stored);
+    const view = {
+      candidates,
+      clusters,
+      newEpisodes: newEpisodes.length,
+      resolveCluster,
+    };
+    if (key === null) return { ...view, context: null, plans: [] };
 
     const stores = await this.#stores.existing();
-    const plans =
-      key === null
-        ? []
-        : await this.#plan(key, clusters, candidates, stores, request);
-    const { report, selected } = summarize(
-      plans,
-      clusters.size,
-      newEpisodes,
-      request,
-    );
-    if (request.plan) return report;
-    return { ...report, jobs: await this.#write(stores, selected) };
-  }
-
-  async #plan(
-    key: ConversationKey,
-    clusters: ReadonlyMap<string, readonly string[]>,
-    candidates: ReturnType<typeof clusteringCandidates>,
-    stores: readonly ConversationJobStore[],
-    request: DistillConversationsRequest,
-  ): Promise<ClusterPlan[]> {
     // A real run recovers each store first, as its writes will, so a job
     // log left mid-append does not stop the plan; --plan only reads.
-    const read = request.plan
+    const read = plan
       ? readConversationJobs
       : (store: ConversationJobStore) =>
           openStore(store).readRecovered(() => readConversationJobs(store));
@@ -379,21 +430,25 @@ export class ConversationJobCoordinator
         .filter((store) => store.kind === "repository")
         .map((store) => store.repoId),
     );
-    const context = {
-      config: request.config,
-      isDenied: request.isDenied,
-      isExcluded: request.isExcluded,
-      isRegistered: (repoId: string) => registered.has(repoId),
-      jobs,
+    const context: PlanContext = {
+      config: settings.config,
+      isDenied: settings.isDenied,
+      isExcluded: settings.isExcluded,
+      isRegistered: (repoId) => registered.has(repoId),
+      jobs: underMergedClusters(jobs, resolveCluster),
       key,
     };
-    return [...clusters].map(([clusterId, ids]) =>
-      planCluster(
-        clusterId,
-        ids.map((id) => candidates.get(id)!),
-        context,
+    return {
+      ...view,
+      context,
+      plans: [...clusters].map(([clusterId, ids]) =>
+        planCluster(
+          clusterId,
+          ids.map((id) => candidates.get(id)!),
+          context,
+        ),
       ),
-    );
+    };
   }
 
   /**
@@ -402,9 +457,10 @@ export class ConversationJobCoordinator
    * the plan was read is not duplicated.
    */
   async #write(
-    stores: readonly ConversationJobStore[],
     selected: readonly SelectedPlan[],
+    resolveCluster: ConversationClusterView["resolveCluster"],
   ): Promise<PlannedJobSummary[]> {
+    const stores = await this.#stores.existing();
     const byStore = new Map<string, SelectedPlan[]>();
     for (const plan of selected) {
       const list = byStore.get(plan.summary.store_id) ?? [];
@@ -422,7 +478,13 @@ export class ConversationJobCoordinator
         (await this.#stores.initializeGlobal());
       written.push(
         ...(await openStore(store).runLockedMutation((snapshot) =>
-          this.#writePlans(snapshot.domain.conversationJobs, plans),
+          this.#writePlans(
+            underMergedClusters(
+              snapshot.domain.conversationJobs,
+              resolveCluster,
+            ),
+            plans,
+          ),
         )),
       );
     }
@@ -506,10 +568,19 @@ interface SelectedPlan {
   readonly summary: PlannedJobSummary;
 }
 
+/** Jobs keep the cluster ID they were made with; a merge moves the cluster. */
+function underMergedClusters(
+  jobs: readonly ConversationDistillJob[],
+  resolveCluster: ConversationClusterView["resolveCluster"],
+): ConversationDistillJob[] {
+  return jobs.map((job) => ({
+    ...job,
+    cluster_id: resolveCluster(job.cluster_id),
+  }));
+}
+
 function summarize(
-  plans: readonly ClusterPlan[],
-  clusters: number,
-  newEpisodes: readonly EpisodeRecord[],
+  view: ConversationClusterView,
   request: DistillConversationsRequest,
 ): {
   readonly report: DistillConversationsReport;
@@ -524,7 +595,7 @@ function summarize(
   const held: Partial<Record<HoldReason, number>> = {};
   const selected: SelectedPlan[] = [];
   let deferred = 0;
-  for (const plan of plans) {
+  for (const plan of view.plans) {
     for (const [reason, count] of Object.entries(plan.excluded)) {
       excluded[reason as ExclusionReason] += count;
     }
@@ -533,7 +604,7 @@ function summarize(
       continue;
     }
     const storeId = plan.job.store_id;
-    if (!inScope(storeId, request)) {
+    if (!inConversationJobScope(storeId, request)) {
       deferred += 1;
       continue;
     }
@@ -555,19 +626,23 @@ function summarize(
   }
   return {
     report: {
-      clusters,
+      clusters: view.clusters.size,
       deferred,
       excluded,
       held,
       jobs: selected.map((plan) => plan.summary),
-      new_episodes: newEpisodes.length,
+      new_episodes: view.newEpisodes,
       plan: request.plan,
     },
     selected,
   };
 }
 
-function inScope(storeId: string, request: DistillConversationsRequest) {
+/** True when the run may create, or send, jobs of this store. */
+export function inConversationJobScope(
+  storeId: string,
+  request: Pick<DistillConversationsRequest, "repoId" | "scope">,
+): boolean {
   if (request.repoId !== undefined) return storeId === request.repoId;
   if (request.scope === "global") return storeId === GLOBAL_STORE_ID;
   if (request.scope === "repository") return storeId !== GLOBAL_STORE_ID;

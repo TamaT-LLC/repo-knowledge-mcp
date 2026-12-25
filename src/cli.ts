@@ -123,10 +123,15 @@ Commands:
                                 (local only; --dry-run writes nothing)
   distill-conversations [--store repository|global|all]
                         [--repo <owner/name>] [--plan] [--limit <n>]
+                        [--group-pending]
                                 Group stored conversation turns into clusters
                                 and create distillation jobs for the clusters
-                                over their thresholds (nothing is sent; --plan
-                                writes nothing; at most 20 jobs by default)
+                                over their thresholds; with the consent for
+                                conversation content, also send them to the
+                                provider of llm.mode (at most 20 jobs by
+                                default). --plan writes and sends nothing;
+                                --group-pending has the provider join clusters
+                                below their thresholds now
   conversations reset-key [--yes] [--restart]
                                 Replace the conversation key and discard stored
                                 utterances; --restart starts over when the new
@@ -614,7 +619,7 @@ async function executeIngestConversations(
 
 /**
  * `distill-conversations`: JSON plan and counts only (cluster and job IDs,
- * never utterance text). Creates jobs; nothing is sent to a model.
+ * never utterance text). Fails when the provider stopped the run part-way.
  */
 async function executeDistillConversations(
   request: DistillConversationsCommand,
@@ -627,12 +632,15 @@ async function executeDistillConversations(
       REPO_KNOWLEDGE_CLI_EXIT.failure,
     );
   }
-  writeJson(options.io, await options.conversations.distill(request));
-  return;
+  const result = await options.conversations.distill(request);
+  writeJson(options.io, result);
+  return result.state === "completed" && result.provider?.state === "stopped"
+    ? REPO_KNOWLEDGE_CLI_EXIT.failure
+    : undefined;
 }
 
 const RESET_KEY_CONFIRMATION =
-  "Replace the conversation key and discard stored utterances, episodes, checkpoints and the route cache? Purge conditions are kept; the next ingest re-reads the sources, so only utterances whose source logs still exist come back.";
+  "Replace the conversation key and discard stored utterances, episodes, grouping labels, checkpoints and the route cache? Purge conditions are kept; the next ingest re-reads the sources, so only utterances whose source logs still exist come back.";
 
 async function executeConversationCommand(
   command: Extract<

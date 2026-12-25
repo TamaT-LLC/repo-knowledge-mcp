@@ -612,7 +612,7 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - `ConversationDistillJobAbandoned`（`job_id`、`lease_generation`、`reason`: `utterances_purged` \| `key_reset`）を追加する。purge の 5 段目と reset-key の 3 段目は未完了の job を failed にするが、既存の `Failed` は lease を持つワーカーだけが書けるため、pending の job を failed にできない。この record は lease なしで未完了の job を failed にし、lease を外す。lease を持っていたワーカーはその後 finalize できない。`lease_generation` は job の現在の世代（未リースなら 0）で、record を世代順に並べる reducer で、後の record より前に並ぶようにするために持つ
 - `ConversationDistillJobObsoleted` の理由は `superseded_context` だけとし、置き換え先の key を持たない。会話 job の置き換えは構成発言の削除でだけ起き、置き換え先の job は次の計画で作るため、書く時点では key が決まっていない
 - 「根拠の追加」の比較の基準は、最後に `done` で終わった job ではなく、最後に「根拠を待っている」job とする。`done`、（`superseded_context` 以外の理由で）`skipped`、再試行の上限に達した `failed` のどれかである。モデルが見送ったクラスタに同じセッションの発言が増えただけで、同じ判断をやり直さないためと、上限に達した job が「根拠の追加」で作り直せるようにするためである。purge や reset-key で終えた job、`superseded_context` の job、上限に達していない `failed` の job は「未完了の終了」として扱う。基準 job の入力（`member_utterance_ids`）にあった発言は、隣の実セッションの発言が期限切れになって数えられるようになっても、新しいセッションやプロジェクトとはみなさない
-- 再試行の上限は、既存の上限（JSON 検証の再試行 1 回、`validation_failures` が 2 以上）と、lease の回数（`attempts`）が 3 以上の `failed` とする。`attempts` は lease のたびに増えるので、期限切れの lease も数える。上限に達していない `failed` は、key が同じなら計画のたびに `RedistillRequested` で pending に戻す。purge や reset-key で終えた job は `attempts` にかかわらず上限に達したとみなさない
+- 再試行の上限は、既存の上限（JSON 検証の再試行 1 回、`validation_failures` が 2 以上）と、lease の回数（`attempts`）が 3 以上の `failed` とする。`attempts` は lease のたびに増えるので、期限切れの lease も数える。ただし、使える Provider がなくて終わった lease（認証切れ、設定の不備、同意の取り消し）は数えない。その失敗を記録したときに `attempts` を 1 戻すので、後の失敗とも合算されない。最後の失敗がこれらであれば、`attempts` が 3 以上でも上限に達したとみなさない。上限に達していない `failed` は、key が同じなら計画のたびに `RedistillRequested` で pending に戻す。purge や reset-key で終えた job は `attempts` にかかわらず上限に達したとみなさない
 - `session_keys` と `project_keys` は、擬似セッションの重複を除いた数える対象から作る。除いた擬似セッションの発言には同じプロジェクトの実セッションの発言があるため、プロジェクトの集合は除く前と同じになる
 - `distill-conversations --limit` の上限は 1000 とする（桁を誤った指定への備え）。`--store` や `--repo` の対象外のストアに作る分は `deferred` に数える
 - 保存期間で発言が期限切れになっても、`episodes.jsonl` の行は残し、残った発言は同じエピソードとクラスタにとどまる。行を消すのは、すべての発言が期限切れになったときだけとする。purge で発言を消した場合は、その発言を含む行を丸ごと消し（PR2 の規則）、残った発言は次の計画で新しいエピソードとして割り当て直すため、別のクラスタに移ることがある
@@ -634,7 +634,7 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - prepare は、削除条件の照合から最後の lease と送信字数の記録までを会話データ領域の `.lock` の下で行う（[同時実行](#cd-concurrency)）。削除、取り込み、`reset-key` の実行中は、それが終わるまで待つ
 - 鍵がない間に `project_path_prefix` の削除条件が保存されていると、その条件は照合できない。prepare と extract の submit はこれを削除に当たったとはみなさず `CONVERSATION_KEY_MISSING` で拒み、送信も記録もしない。job は lease が切れた後、鍵が戻れば prepare し直せる
 - `path_prefix_hmacs` は発言を保存したときの鍵の値なので、別の世代の `local.key`（バックアップから戻したものなど）ではパスの条件が一致しなくなる。job の `key_id` が現在の鍵と異なれば、prepare と submit は `CONVERSATION_KEY_MISMATCH` で拒み、送信も記録もしない。別の鍵で保存した発言が残っている間は、`distill-conversations` と、パスを条件にした purge（事前の件数の確認を含む）も同じコードで拒む。purge は条件を保存せず、何も消さない。job の `key_id` を、構成発言の HMAC を作った鍵と必ず一致させるためである。どちらも元の鍵を戻すか、`reset-key` で解消する。二つの鍵で保存した発言が混ざった後は、`reset-key` でだけ解消できる
-- prepare と extract の submit は、それぞれの lock を取った後に送信の設定を読み直す。lock を待つ間にも設定は変わりうるためである。extract の submit までに同意が取り消されていれば、`CONVERSATION_TRANSMISSION_DISABLED` で拒み、候補も既存ナレッジも返さず、記録もしない。確定済みの依頼の再送には receipt の応答だけを返す。receipt は依頼に含まれていた候補だけを持ち、既存ナレッジを含まない。finalize の submit は、応答に ID しか含まないため同意を確かめ直さない。ほかのストアのルールを返すかどうかも、読み直した `hostAssisted.allowGlobalStore` で決める。`repoPolicies`、`excludeProjects`、登録状況も lock を取った後に読み直し、照合する相手のストアを選び直す。候補が引用した発言が lock を待つ間に拒否されていれば、同じ `CONVERSATION_TRANSMISSION_DISABLED` で拒んで記録もしない。同じ依頼を送り直すと、その候補はローカルの検査で落ちる
+- prepare と extract の submit は、それぞれの lock を取った後に送信の設定を読み直す。lock を待つ間にも設定は変わりうるためである。extract の submit までに同意が取り消されていれば、`CONVERSATION_TRANSMISSION_DISABLED` で拒み、候補も既存ナレッジも返さず、記録もしない。確定済みの依頼の再送には receipt の応答だけを返す。receipt は依頼に含まれていた候補だけを持ち、既存ナレッジを含まない。finalize の submit は、応答に ID しか含まないため同意を確かめ直さない。Provider 経路の submit は応答を外へ送らないので確かめ直さない。送る依頼の一つずつが、送る直前に、lock を取らずに読み直した設定で二つを確かめる。同意があることと、依頼に入れた発言（merge では候補が引用した発言、統合では代表発言とラベルの由来）を `repoPolicies`、`excludeProjects`、登録状況、削除条件が今も許すことである。後者を満たさない依頼は送らずに `CONVERSATION_CONTENT_WITHHELD` で失敗にし、残りの発言は後の実行で選び直す。確かめてから送るまでの間に lock を待つ処理は置かない。ほかのストアのルールを返すかどうかも、読み直した `hostAssisted.allowGlobalStore` で決める。この設定は host-assisted だけのもので、Provider 経路ではほかのストアのルールを読まず、送らない。`repoPolicies`、`excludeProjects`、登録状況も lock を取った後に読み直し、照合する相手のストアを選び直す。候補が引用した発言が lock を待つ間に拒否されていれば、同じ `CONVERSATION_TRANSMISSION_DISABLED` で拒んで記録もしない。同じ依頼を送り直すと、その候補はローカルの検査で落ちる
 - `finalize_handle` は、`snap_` ID を前提とする `RuntimeFinalizeContextStore` ではなく、サーバーのプロセス内の表で発行する。サーバーを再起動したら、期限切れを待って prepare からやり直す
 - extract の prepare が送った発言 ID は、job と lease の世代ごとにサーバーのプロセス内の表に控える。submit の根拠の照合は、控えた ID のうち今の方針でも送れるものに対して行う。方針は送った発言を減らすことはあっても増やさない。控えがない lease（サーバーを再起動した後など）の extract は `STALE_LEASE` で拒み、期限切れを待って prepare からやり直す。lease の record の schema は PR 用と共有の厳密なもので、旧版が読めなくなるため ID は canonical に書かない
 - prepare の時点で送れない job（機密情報の検出、送信の拒否、上限超過など）は、lease して同じ transaction で `Failed`（system）にし、`blocked_jobs` に理由を返す。prepare は送信の方針を毎回確かめ直し（job を作った後に登録簿から外したリポジトリの発言も、計画と同じく送れないものに数える）、送れる発言が一つも残らなければ `transmission_denied_by_policy` とする
@@ -645,7 +645,7 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - lease が切れた finalize を prepare し直すときは、送信の方針をもう一度当てる。候補が引用した発言のどれかを方針が拒否するようになっていれば、候補の一部だけを送ることはせず（候補の集合は extract の receipt に結ばれている）、job を `transmission_denied_by_policy` で failed にする。本文が期限切れになった発言も、tombstone のパスで照合する。tombstone はリポジトリの名前だけを持ち `repo_id` を持たないため、リポジトリの発言の tombstone は、job の `project_keys` のリポジトリのどれかを方針が拒否していれば拒否とみなす
 - global の候補の固有名の検査は、送った発言の `owner/name`、名前、パス、パスの末尾を、前後が ASCII の英数字でない語として照合する（`app` は `happy` や `approval` に当たらない）。`owner/name` とパスは大文字小文字を区別せず、名前だけのものは同じ表記に限る（リポジトリ `api` は語の `API` に当たらない）
 - 貼り付けだけの根拠は、`paste` の flag があり修正シグナルがない発言とする
-- 送信する字数は経路ごとに `conversations/transmission-stats.json` に足し、`conversations status` の `transmitted_characters` で示す。送る内容を決めたのと同じ `.lock` の下で足す。送る直前に別の `.lock` を待つと、その間に同意の取り消しや削除があっても送ってしまうためである
+- 送信する字数は経路ごとに `conversations/transmission-stats.json` に足し、`conversations status` の `transmitted_characters` で示す。送る内容を決めたのと同じ `.lock` の下で、送る前に足す。送る直前に別の `.lock` を待つと、その間に同意の取り消しや削除があっても送ってしまうためである。失敗した要求も相手に届いた可能性があるので、数えたままにする。送る直前に同意の確認や機密情報の検査で止めた分も戻さないため、実際に送った字数より多くなることがある
 - `ingest-conversations` の purge の再実行にも canonical への後続処理（evidence の withdrawn）を渡す。送信の方針（`repoPolicies` と `excludeProjects` の名前）は `distill-conversations` と prepare で同じ関数を使う
 - doctor と `conversations status` の鍵の警告は、登録済みリポジトリと global のストアを書き込まずに読み、`CONVERSATION_EVIDENCE_KEY_MISSING` と `CONVERSATION_EVIDENCE_KEY_MISMATCH` とする。鍵が使えない場合は既存の警告に任せる
 
@@ -657,6 +657,7 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - 確定済みの応答の再送は、設定、送信の方針、発言、鍵、相手のストアを読む前に判定して返す。どれかが読めなくなっていても応答は変わらない
 - 相手のストアの選択と件数は、送信の方針が今許す発言（prepare が送る発言の選択と同じ）で決める。`excludeProjects` に当たるリポジトリと登録簿から外したリポジトリも相手にしない。許す発言が一つも残らないリポジトリの job は、グローバルストアとも照合しない
 - host-assisted では、`hostAssisted.allowGlobalStore` が無効なら相手のストアを読まず、その本文も渡さない。リポジトリの job の possible match に入るグローバルのルールには、別のプロジェクトの発言から作った未承認の proposed も含まれ、この設定なしに渡してよいとは設計に書いていないためである。その結果、この設定が無効（既定）の間は、host-assisted の job からストアをまたぐ矛盾も関連も記録されず、`get_rules` は逆向きのルールを両方返しうる。M4-AC-040 は、この設定を有効にした場合の条件とする
+- Provider 経路では、設定にかかわらず相手のストアを読まず、その本文も送らない。`hostAssisted.allowGlobalStore` は現在のエージェントに渡すことへの同意で、`provider.allowConversationContentTransmission` は会話内容だけの同意だからである。Provider 経路でも照合するには、専用の同意の設定が要る。追加するかは未決とする
 - 相手のストアの候補は、候補ごとに全ストアの合計で最大 5 件とし、job のストアの候補とは別の枠にする。job の構成発言を根拠に持つルール（同じクラスタの以前の job が作ったもの）を先に入れ、残りを検索のスコア順に入れる。job のストアが同じ ID のナレッジを持つ場合は、`get_rules` と同じく job のストアのものとして扱う
 - `possible_matches` の項目に、相手のストアのものかどうかは書かない。prompt と `conversation-merge-v1` を変えないためである。相手のストアのルールに `same` と `severity_change: raise` が返された場合は、`severity_change` を無視して関連だけを記録する
 - 相手のストアとの関係では、候補の新旧にかかわらず候補を job のストアの新しい proposed として作る（同じストアの `contradicts` の手順 4 は使わない）。`related_ids` には相手のストアの ID を入れない
@@ -902,6 +903,7 @@ interface ConversationSourceAdapter {
 Claude Code では `type: assistant` の行の text ブロックだけを使い、tool_use と thinking は使わない。
 Codex では `role: assistant` の message の出力テキストだけを使う。
 文脈には発言本文と同じマスクと貼り付けの判定を適用し、先頭から `assistantContext.maxCharacters`（既定 500）字に切り詰める。
+上限を下げた後は、保存済みの文脈も送るときに同じ方法で切り詰める。上限を上げても、保存済みの文脈は伸びない。
 文脈はシグナル検出の対象にしない。
 history には直前のアシスタント発言がないため、history 由来の発言の文脈は null とする。
 
@@ -1167,6 +1169,23 @@ P のラベルは、すべての塊と一度ずつ同じ job に入る。P の�
 未ラベルのクラスタは、`labeled` のないクラスタとする。
 直近の実行の `deferred` に残りがあれば、次の実行は繰り越しの条件で起動する。
 未照合のラベルがあれば、件数や日数に関係なくラベル同士の照合の job を作る。
+
+PR5 の実装では、次のようにした。
+
+- 起動の順序: 1 回の実行の job 数の上限のうち、まず半分（切り捨て）までを統合と照合に使い、次に蒸留の job を送り、残りを再び統合に使う。繰り越したクラスタを必ず送りながら、ラベル付けの待ちが多いときも蒸留が止まらないようにするためである。束ねた結果で閾値を満たしたクラスタは、上限が残っていれば同じ実行で蒸留する。上限が 1 のときは、蒸留できる job を統合より先に送る
+- Provider の失敗の扱い: 応答が使えない場合（形式の誤り、途中で切れた応答）は、その job だけを失敗にして続ける。要求そのものの失敗（時間切れ、接続の失敗）は、統合ではその実行の統合だけを打ち切って蒸留へ進み、蒸留では実行を止める。認証切れ、設定の不備、同意の取り消しは実行を止め、job の再試行の上限（lease 3 回）に数えない。使える Provider がないことは job の問題ではないためである
+- 統合は、対象をすべてのストアにした実行だけで行う。`--group-pending` を `--repo` や `all` 以外の `--store` と同時に指定すると、使い方の誤りとして止める
+- Provider に送る実行は、`.provider-run.lock` で同時に一つに限る。Provider の応答を待つ間は `.lock` を持たない。別の実行が送信中なら job の作成だけを行い、`busy` を返す
+- 経過日数は、クラスタの作成時刻を保存していないため、送信できる最も古い発言の時刻から数える。古いログを初めて取り込んだ場合は、すぐに条件を満たす
+- ラベルは 12 語以内に加えて 80 字以内とし、ラテン文字だけで、マスクの対象を含まないものを使う。照合の job（最大 240 件）を 20,000 字に収めるためと、固有名や秘密情報をラベルに残さないためである。使えないラベルのクラスタは `failed` に記録し、次の実行で送り直す。既存のラベルの一覧も、300 件以下でも 20,000 字を超える場合は近いものから入れる
+- 送信できるかどうかは、代表発言が一つでなく、同じ job で同じラベルが付いた代表発言のすべてで判定する。そのため `labeled` と `label_pending` に、元になった発言の ID をすべて残す
+- `label_compared` は、塊の範囲ではなく塊のラベルの ID を残す。ラベルの増減で範囲がずれても、成功した塊を正しく除くためである
+- `sent` は送信の前に書く。応答の前に実行が終わっても、次の実行が繰り越しとして送り直す
+- 応答を待つ間に、入力に使った発言かラベルが purge された場合は、応答を使わない。ラベル付けでは、送れなくなった場合（送信の拒否など）も使わない。応答は依頼に含まれるどの文も繰り返しうるため、拒否された発言から作ったラベルが、別の発言を由来とする新しいラベルとして残ってしまうからである。照合では、一つでも purge されていれば別名も照合済みの記録も書かず、残ったラベルを照合し直す
+- `new_episodes` は、統合と job 作成のどちらが先に保存したかによらず、その実行で保存した数の合計とする
+- 既存ナレッジに一致の候補がない場合は、`conversation-merge-v1` を呼ばずに `different` とする
+- 蒸留の job の処理は host-assisted 経路と同じ処理を使い、送信条件、字数の上限、送信前検査の boundary だけを替える。lease は 10 分とする。Provider が原因の失敗は job を失敗にして次の job に進み、認証切れなど、ほかの job でも起きる失敗では実行を止める
+- golden の `grouping` の節に入れた記録済み応答も、PR4d と同じく手書きの合成データである。実際の Provider の応答への置き換えは maintainer が行う
 
 ### 7. job 作成
 
@@ -1748,7 +1767,7 @@ submit 側も、ストアの writer lock を持った状態で、書き込む ev
 | 取り込み同士、取り込みと削除 | 会話データ領域の `.lock` で直列化する。CLI と MCP の `ingest_conversations` も同じ lock を取る。MCP からの実行が lock を待つ場合は 5 秒で諦めて `rate_limited` を返す |
 | ストアをまたぐ照合 | finalize は job のストアの writer lock だけを取り、相手のストアは lock なしで読む。複数ストアの writer lock を同時に持つ処理はないため、ストア間の lock の順序は問題にならない |
 | job 作成 | 会話データ領域の `.lock` を取ってクラスタを読み、その後に各ストアの writer lock を取って job を追記する。ロックは常にこの順で取る |
-| 蒸留の prepare（host-assisted） | 会話データ領域の `.lock` を持ったまま、削除条件（`purge-filters.json` と `purge-progress.json` の条件）と会話データを読んで送る発言を決め、ストアの writer lock を取って job を lease する。削除は同じ `.lock` の下で条件を保存するため、送る発言を決めてから lease するまでの間に条件が加わることはない。lease の後に保存された条件は、削除の 5 で job を失敗にし、submit の照合でも拒む。送信字数も同じ lock の下で記録し、lock を放した後は何も待たずに返す |
+| 蒸留の prepare と統合の job の選択 | 会話データ領域の `.lock` を持ったまま、削除条件（`purge-filters.json` と `purge-progress.json` の条件）と会話データを読んで送る発言を決め、ストアの writer lock を取って job を lease する。削除は同じ `.lock` の下で条件を保存するため、送る発言を決めてから lease するまでの間に条件が加わることはない。lease の後に保存された条件は、削除の 5 で job を失敗にし、submit の照合でも拒む。送信字数も同じ lock の下で記録し、lock を放した後は何も待たずに返す（Provider 経路では送る）。統合の job も、送信の設定の読み直し、送る内容の選択、字数の記録を同じ lock の下で行う |
 | 蒸留の submit | ストアの writer lock だけを取る。lock を持った状態で `purge-filters.json` と会話データ領域を読み、job の構成発言ごとに、発言か tombstone を引いて削除条件と照合する。どれかが削除条件に一致する場合、または発言も tombstone も見つからない場合（purge 済み）は、submit 全体を受け付けず、候補を一つも確定しない。job は `superseded_context` で終わらせる。作り直しは[再蒸留の条件](#cd-redistill)の「未完了の終了」に従う。削除された発言を見て作られた候補は、別の発言を根拠に挙げていても採用しない。tombstone だけが残り削除条件に一致しない発言（保存期間で消えただけのもの）は削除とみなさず、submit を受け付ける |
 | 削除の evidence 追記 | 会話データ領域の `.lock` を持ったままストアの writer lock を取り、lock の後で対象の evidence を列挙する。job 作成と同じ順序のため、互いに待ち合わない |
 | 鍵の作り直し | 会話データ領域の `.lock` を持ったまま、ストアごとに writer lock を取る。削除と同じ順序とする |

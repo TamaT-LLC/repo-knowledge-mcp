@@ -111,6 +111,19 @@ export function formatConfigIssues(
     .join("; ");
 }
 
+/** The storage root's config.json, or every default when there is none. */
+export async function loadStorageRootConfig(
+  storageRoot: string,
+): Promise<RepoKnowledgeConfig> {
+  try {
+    return await loadRepoKnowledgeConfig(join(storageRoot, "config.json"));
+  } catch (error) {
+    const cause = (error as { cause?: { code?: unknown } }).cause;
+    if (cause?.code !== "ENOENT") throw error;
+    return RepoKnowledgeConfigSchema.parse({});
+  }
+}
+
 /** Loads and strictly validates a UTF-8 JSON config file. */
 export async function loadRepoKnowledgeConfig(
   configPath: string,

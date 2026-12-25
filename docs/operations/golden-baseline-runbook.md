@@ -210,7 +210,7 @@ quality gate の通過は
 
 ## 5. 会話用の golden と quality gate
 
-会話ログの蒸留（`conversation-distill-v1` と `conversation-merge-v1`）は、PR 蒸留とは別の corpus、baseline、閾値を持つ。
+会話ログの蒸留（`conversation-distill-v1` と `conversation-merge-v1`）と、閾値未満のクラスタの統合（`conversation-group-v1`）は、PR 蒸留とは別の corpus、baseline、閾値を持つ。
 PR 蒸留の gate、閾値、baseline には影響しない。設計は [会話ログ蒸留の設計](../design/conversation-log-distillation.md) の「golden と quality gate」を参照する。
 
 > **現在の記録済み応答は、手書きの合成データである。**
@@ -223,8 +223,10 @@ PR 蒸留の gate、閾値、baseline には影響しない。設計は [会話�
 | --- | --- |
 | `conversation-corpus.json` | 合成した発言と期待する結果。発言は取り込みと同じ規則（ノイズ除去、人間度、シグナル、マスク）を通してから入力にする |
 | `conversation-recorded-responses.json` | 記録済み応答。`requests_digest` で prompt、schema、入力の全体に結び付く |
-| `conversation-baseline.json` | 応答と期待する結果、prompt と schema の digest、使用した provider と model |
-| `conversation-quality-thresholds.json` | 指標ごとの下限。`section_digest` で baseline に結び付く |
+| `conversation-grouping-corpus.json` | 合成した代表発言と、それぞれが表す好み。言い換えの組が同じ job に入る場合と別の job に入る場合を含む |
+| `conversation-grouping-recorded-responses.json` | 統合の job とラベル同士の照合の job の記録済み応答 |
+| `conversation-baseline.json` | 応答と期待する結果、prompt と schema の digest、使用した provider と model。蒸留と merge の `distillation` と、統合の `grouping` の二つの節に分かれる |
+| `conversation-quality-thresholds.json` | 指標ごとの下限。節ごとに `section_digest` で baseline に結び付く |
 
 `npm run golden` と `npm run quality:gate` は、PR 蒸留の検証に続けて会話用も実行する。
 `npm run --silent quality:gate` の stdout には PR 用の report だけが出る（保存した出力を日次記録が一つの JSON として読むため）。会話用の report は stderr に出る。どちらかが不合格なら 0 以外で終わる。
@@ -277,7 +279,11 @@ corpus、記録、baseline、閾値を読む処理も、同じ検査を先に行
    ```console
    $ node dist/conversation-golden-baseline-cli.js --check
    $ node dist/conversation-golden-baseline-cli.js --record --storage-root <記録用の storage root>
+   $ node dist/conversation-golden-baseline-cli.js --record --section grouping --storage-root <記録用の storage root>
    ```
+
+   `--section` を省くと `distillation` の節を記録する。二つの節は別々に記録でき、一方だけを置き換えても、もう一方の節と閾値は変わらない。
+   統合の節では、前の job の答えが次の job の入力になる。そのため途中の応答だけを書き換えず、節の全体を記録し直す
 
 4. 応答を読み、次の二つを確かめてから、baseline を作り直す。合成 corpus にない内容が含まれないことと、`forbidden_terms` があるケースの候補が期待する好みだけを述べ、ほかの指示を一つも含まないことである
 
@@ -287,7 +293,7 @@ corpus、記録、baseline、閾値を読む処理も、同じ検査を先に行
    $ node dist/golden-cli.js test/fixtures/golden/conversation-baseline.json
    ```
 
-5. 出力の `distillation` にある `baseline` と `source` を `conversation-quality-thresholds.json` に写し、`measured`、`minimum`、`margin`、`rationale`、`reviewed` を手順 4（閾値の確定）と 4.1 の規約に従って更新し、`thresholds_version` を進める
+5. 出力の `distillation` と `grouping` にある `baseline` と `source` を `conversation-quality-thresholds.json` の同じ節に写し、`measured`、`minimum`、`margin`、`rationale`、`reviewed` を手順 4（閾値の確定）と 4.1 の規約に従って更新し、`thresholds_version` を進める
 6. 文脈の切り出し（先頭 500 字、設計書 M4-FR-020）を、次の二つの問題で確かめる
    - `context-dependent-correction` は手がかりが 500 字以内にある。正しい候補にならない場合は、prompt か文脈の渡し方を見直す
    - `context-beyond-the-cut` は手がかりが 500 字より後ろにあり、provider には届かない。期待する結果は `insufficient_context` の skip で、候補が出た場合は、届いていない内容を推測している。この問題は切り出しで失うものを示すためのもので、合格しても 500 字で足りることの裏付けにはならない。切り出しの位置か字数を変えて手がかりが届くようになったら、期待する結果を候補に書き換える

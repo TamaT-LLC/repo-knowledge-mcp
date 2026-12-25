@@ -145,6 +145,17 @@ function identity(job: ConversationDistillJob): Record<string, unknown> {
   );
 }
 
+/**
+ * `last_error` codes that say nothing about the job: no provider could be
+ * used. A lease that ends with one is not counted in `attempts`, so days
+ * without a login neither retire the job nor use up its retries.
+ */
+export const PROVIDER_UNAVAILABLE_ERRORS: ReadonlySet<string> = new Set([
+  "AUTHENTICATION_MISSING",
+  "INVALID_CONFIGURATION",
+  "TRANSMISSION_NOT_ALLOWED",
+]);
+
 /** Pending, leased, or awaiting finalize: the job may still run. */
 export function isUnfinished(
   job: Pick<ConversationDistillJob, "state">,
@@ -204,6 +215,7 @@ const CONVERSATION_JOBS: JobStateMachine<ConversationDistillJob> =
     parse: (value) => ConversationDistillJobSchema.parse(value),
     skipReason: ConversationSkipReasonSchema,
     types: CONVERSATION_DISTILL_JOB_TYPES,
+    uncountedErrors: PROVIDER_UNAVAILABLE_ERRORS,
     uniqueKey: conversationJobUniqueKey,
   });
 

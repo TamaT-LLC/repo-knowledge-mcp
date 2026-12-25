@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { compareCodeUnits } from "./canonical.js";
+import { clusterResolver } from "./conversation-clustering.js";
 import { readRemoteKnowledge } from "./conversation-cross-store.js";
 import {
   type ConversationEvidence,
@@ -231,6 +232,8 @@ interface OtherStores {
 }
 
 interface UtteranceLookup {
+  /** The cluster a merge left of a job's cluster. */
+  cluster(clusterId: string): string;
   excerpt(utteranceId: string): z.infer<typeof ConversationExcerptSchema>;
   /** The copy kept of an utterance; the ID itself when that is unknown. */
   kept(utteranceId: string): string;
@@ -558,12 +561,18 @@ class ReviewPage implements ConversationReviewPage {
       (job) => job.job_id === jobId,
     )?.cluster_id;
     if (jobId === undefined || clusterId === undefined) return [];
+    // Jobs keep the ID their cluster had; it may have been merged since.
+    const { cluster } = await this.#readUtterances();
     const others = await this.#readOthers();
     const rules: z.infer<typeof RelatedRuleSchema>[] = [];
     for (const store of [await this.#self(), ...others.views.values()]) {
       const earlier = new Set(
         store.snapshot.domain.conversationJobs
-          .filter((job) => job.cluster_id === clusterId && job.job_id < jobId)
+          .filter(
+            (job) =>
+              cluster(job.cluster_id) === cluster(clusterId) &&
+              job.job_id < jobId,
+          )
           .map((job) => job.job_id),
       );
       const ids = new Set(
@@ -719,6 +728,7 @@ async function readUtterances(
 ): Promise<UtteranceLookup> {
   const utterances = new Map<string, UtteranceRecord>();
   const replacements = new Map<string, string>();
+  let cluster: UtteranceLookup["cluster"] = (clusterId) => clusterId;
   try {
     const area = await conversations.readOnlyPlanningArea();
     for (const record of await area.readRecords()) {
@@ -728,10 +738,13 @@ async function readUtterances(
         replacements.set(record.utterance_id, record.superseded_by);
       }
     }
+    // Last, so damaged episodes cost only the merged clusters, not excerpts.
+    cluster = clusterResolver(await area.readEpisodes().catch(() => []));
   } catch (error) {
     const code = (error as { code?: unknown }).code;
     if (typeof code !== "string") throw error;
     return {
+      cluster: (clusterId) => clusterId,
       excerpt: () => ({ code, state: "unreadable" }),
       kept: (utteranceId) => utteranceId,
     };
@@ -755,6 +768,7 @@ async function readUtterances(
     return { state: "expired" };
   };
   return {
+    cluster,
     excerpt,
     kept: (utteranceId) => resolveUtteranceId(utteranceId, replacements),
   };

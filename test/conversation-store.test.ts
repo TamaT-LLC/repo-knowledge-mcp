@@ -20,6 +20,7 @@ import {
   type ConversationDistillationConfig,
   parseConversationDistillationConfig,
 } from "../src/conversation-config.js";
+import type { GroupingRecord } from "../src/conversation-grouping-state.js";
 import {
   ConversationKey,
   encodeConversationKeyFile,
@@ -36,6 +37,7 @@ import {
   type ConversationStoreCheckpoint,
   type UtteranceDraft,
 } from "../src/conversation-store.js";
+import { FileLockTimeoutError } from "../src/posix-file-lock.js";
 
 const NOW = new Date("2026-11-20T00:00:00.000Z");
 const SECRET = "ghp_0123456789abcdefghij0123456789";
@@ -2224,9 +2226,192 @@ describe("episodes", () => {
       area.appendEpisodes([episode("1"), episode("2")]),
     );
     expect(
-      (await store().readEpisodes()).map((record) => record.episode_id),
+      (await store().readEpisodes()).map(
+        (record) => record.type === "episode" && record.episode_id,
+      ),
     ).toEqual([0, 1, 2].map((digit) => `ep_${String(digit).repeat(32)}`));
     expect((await stat(path)).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe("grouping runs", () => {
+  const GROUPING_FILE = "grouping-runs.jsonl";
+  const LABEL_ID = `lbl_${"0".repeat(32)}`;
+  const OTHER_LABEL_ID = `lbl_${"1".repeat(32)}`;
+  const CLUSTER_ID = `cl_${"0".repeat(32)}`;
+  const JOB_ID = `job_${"0".repeat(26)}`;
+
+  /** What one labeling job and one comparison leave about an utterance. */
+  function groupingRecords(utteranceId: string): GroupingRecord[] {
+    return [
+      {
+        cluster_ids: [CLUSTER_ID],
+        job_id: JOB_ID,
+        sent_at: NOW.toISOString(),
+        type: "sent",
+      },
+      {
+        cluster_id: CLUSTER_ID,
+        job_id: JOB_ID,
+        label: "Prefer synthetic fixtures",
+        label_id: LABEL_ID,
+        normalized_label: "prefer synthetic fixtures",
+        origin_utterance_ids: [utteranceId],
+        type: "labeled",
+        utterance_id: utteranceId,
+      },
+      {
+        label_id: LABEL_ID,
+        type: "label_pending",
+        utterance_ids: [utteranceId],
+      },
+      {
+        alias_of: OTHER_LABEL_ID,
+        job_id: JOB_ID,
+        label_id: LABEL_ID,
+        type: "aliased",
+      },
+    ];
+  }
+
+  async function seed(sessionId = "doomed") {
+    await store().saveUtterances([draft({ session_id: sessionId })], config());
+    const records = groupingRecords((await utterances())[0]!.utterance_id);
+    await store().withJobPlanningLock((area) =>
+      area.appendGroupingRecords(records),
+    );
+    return records;
+  }
+
+  const file = () => join(root, "conversations", GROUPING_FILE);
+
+  it("appends a job's records all or none, at 0600", async () => {
+    const records = await seed();
+    const before = await readFile(file(), "utf8");
+    await expect(
+      crashingStore("grouping:before-rename").withJobPlanningLock((area) =>
+        area.appendGroupingRecords(records),
+      ),
+    ).rejects.toBeInstanceOf(Crash);
+    expect(await readFile(file(), "utf8")).toBe(before);
+    expect((await stat(file())).mode & 0o777).toBe(0o600);
+    expect(await store().readGroupingRecords()).toEqual(records);
+  });
+
+  it("writes nothing through the read-only area", async () => {
+    const records = await seed();
+    const area = await store().readOnlyPlanningArea();
+    await area.appendGroupingRecords(records);
+    expect(await area.readGroupingRecords()).toEqual(records);
+  });
+
+  it("M4-AC-057: purge drops a label's text and keeps the records without it", async () => {
+    const records = await seed();
+    await store().purge({ session_id: "doomed" });
+    expect(await store().readGroupingRecords()).toEqual([
+      records[0],
+      records[3],
+    ]);
+    expect(await readFile(file(), "utf8")).not.toContain("synthetic fixtures");
+  });
+
+  it("M4-AC-057: a purge interrupted before that rewrite finishes it", async () => {
+    await seed();
+    let armed = true;
+    const crashing = new ConversationStore(root, {
+      checkpoint: async (name) => {
+        // The rewrite after the utterances': the labels'.
+        if (
+          armed &&
+          name === "compaction:before-rename" &&
+          (await utterances()).length === 0
+        ) {
+          armed = false;
+          throw new Crash(name);
+        }
+      },
+      clock: () => NOW,
+    });
+    await expect(
+      crashing.purge({ session_id: "doomed" }),
+    ).rejects.toBeInstanceOf(Crash);
+    expect(await readFile(file(), "utf8")).toContain("synthetic fixtures");
+    await store().purge({ session_id: "doomed" });
+    expect(await readFile(file(), "utf8")).not.toContain("synthetic fixtures");
+  });
+
+  it("reset-key discards the file", async () => {
+    await seed();
+    const result = await store().resetKey();
+    expect(result.discarded).toContain(GROUPING_FILE);
+    expect(await listDirectory()).not.toContain(GROUPING_FILE);
+  });
+
+  it("status reports a damaged, unsafe, or unreadable file", async () => {
+    await seed();
+    await appendFile(file(), "x\n");
+    expect((await store().status()).warnings).toEqual([
+      expect.objectContaining({
+        code: "CONVERSATION_DATA_CORRUPT",
+        remedy: `Repair or remove the damaged record in ${GROUPING_FILE}`,
+      }),
+    ]);
+    await rm(file());
+    await symlink(join(root, "elsewhere"), file());
+    expect((await store().status()).warnings).toEqual([
+      expect.objectContaining({
+        code: "CONVERSATION_DATA_PATH_UNSAFE",
+        message: `${GROUPING_FILE} is not a regular file; clusters cannot be joined by label.`,
+      }),
+    ]);
+  });
+
+  it("lets one run at a time send to a provider, without the data lock", async () => {
+    const order: string[] = [];
+    const outer = await store().withProviderRunLock(async () => {
+      expect(
+        await store().withProviderRunLock(async () => order.push("inner")),
+      ).toBeNull();
+      // Ingest and purge go on while a provider answers.
+      await store().saveUtterances([draft()], config());
+      return "sent";
+    });
+    expect(outer).toBe("sent");
+    expect(order).toEqual([]);
+    expect(await store().withProviderRunLock(async () => "again")).toBe(
+      "again",
+    );
+    await expect(
+      store().withProviderRunLock(async () => {
+        throw new FileLockTimeoutError("other.lock");
+      }),
+    ).rejects.toBeInstanceOf(FileLockTimeoutError);
+  });
+
+  it("counts merged clusters once", async () => {
+    await store().saveUtterances([draft()], config());
+    const episode = (digit: string) => ({
+      cluster_id: `cl_${digit.repeat(32)}`,
+      episode_id: `ep_${digit.repeat(32)}`,
+      type: "episode" as const,
+      utterance_ids: [`utt_${digit.repeat(32)}`],
+    });
+    await store().withJobPlanningLock((area) =>
+      area.appendEpisodes([episode("0"), episode("1"), episode("2")]),
+    );
+    expect((await store().status()).clusters).toBe(3);
+    await store().withJobPlanningLock((area) =>
+      area.appendEpisodes([
+        {
+          cluster_id: CLUSTER_ID,
+          job_id: JOB_ID,
+          label_id: LABEL_ID,
+          merged_cluster_ids: [`cl_${"1".repeat(32)}`],
+          type: "cluster_merged",
+        },
+      ]),
+    );
+    expect((await store().status()).clusters).toBe(2);
   });
 });
 

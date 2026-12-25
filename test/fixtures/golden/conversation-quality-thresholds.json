@@ -50,6 +50,33 @@
     },
     "source": "fixture_replay"
   },
+  "grouping": {
+    "baseline": {
+      "corpus_digest": "sha256:2f55a383b732b609e04d8c9fec00ac5839ca72d5485e7b3ca68ad4f979ee1164",
+      "corpus_id": "conversation-grouping-corpus-2026-12-24",
+      "measured_at": "2026-12-24T00:00:00.000Z",
+      "section_digest": "sha256:983a5ea2d4531f482ba5b33fa71a68dc4acb1d05a68922ae64011129e61ae63a"
+    },
+    "metrics": {
+      "conversation_grouping_precision": {
+        "margin": 0.17,
+        "measured": 1,
+        "minimum": 0.83,
+        "rationale": "One wrong pair beside six right ones lowers it to 0.86; two fail the gate. The responses are hand-written, so 1.0 says nothing about a real model; the floor only fixes the regression gate until a live recording replaces it."
+      },
+      "conversation_grouping_recall": {
+        "margin": 0.17,
+        "measured": 1,
+        "minimum": 0.83,
+        "rationale": "One missed pair over six expected ones costs 0.17. The responses are hand-written, so 1.0 says nothing about a real model; the floor only fixes the regression gate until a live recording replaces it."
+      }
+    },
+    "reviewed": {
+      "at": "2026-12-24T00:00:00.000Z",
+      "by": "not yet reviewed by a maintainer (synthetic fixture replay)"
+    },
+    "source": "fixture_replay"
+  },
   "schema_version": 1,
   "synthetic": true,
   "thresholds_version": "conversation-thresholds-v3",

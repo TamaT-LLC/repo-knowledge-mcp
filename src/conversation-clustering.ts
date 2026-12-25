@@ -9,21 +9,23 @@ import {
   UtteranceIdSchema,
   type UtteranceRecord,
 } from "./conversation-records.js";
+import { JobIdSchema } from "./domain-schemas.js";
 
 /** Candidates in one session this close (inclusive) form one episode. */
 const EPISODE_GAP_MS = 10 * 60 * 1_000;
 /** Jaccard similarity (inclusive) at which two episodes share a cluster. */
 export const SIMILARITY_THRESHOLD = 0.35;
 
+/** Random, never derived from the label's text. */
+export const LabelIdSchema = z
+  .string()
+  .regex(/^lbl_[0-9a-f]{32}$/u, "must be lbl_ + 32 lowercase hex digits");
+
 const EpisodeIdSchema = z
   .string()
   .regex(/^ep_[0-9a-f]{32}$/u, "must be ep_ + 32 lowercase hex digits");
 
-/**
- * One episode and the cluster it was assigned to, in `episodes.jsonl`. The
- * file is a union on `type` so that PR5 can add `ClusterMerged` records
- * (design: 閾値未満のクラスタの統合) beside these without a new file.
- */
+/** One episode and the cluster it was assigned to, in `episodes.jsonl`. */
 const EpisodeRecordSchema = z.strictObject({
   type: z.literal("episode"),
   episode_id: EpisodeIdSchema,
@@ -42,10 +44,62 @@ const EpisodeRecordSchema = z.strictObject({
 });
 export type EpisodeRecord = z.infer<typeof EpisodeRecordSchema>;
 
+/**
+ * `ClusterMerged` (design: 閾値未満のクラスタの統合): clusters a grouping
+ * label tied together, beside the episodes they hold. The label is named by
+ * ID only; its text is in `grouping-runs.jsonl`.
+ */
+const ClusterMergedRecordSchema = z.strictObject({
+  type: z.literal("cluster_merged"),
+  /** The oldest cluster: the one that stays. */
+  cluster_id: ClusterIdSchema,
+  merged_cluster_ids: z.array(ClusterIdSchema).min(1),
+  job_id: JobIdSchema,
+  label_id: LabelIdSchema,
+});
+export type ClusterMergedRecord = z.infer<typeof ClusterMergedRecordSchema>;
+
 export const EpisodesFileRecordSchema = z.discriminatedUnion("type", [
   EpisodeRecordSchema,
+  ClusterMergedRecordSchema,
 ]);
 export type EpisodesFileRecord = z.infer<typeof EpisodesFileRecordSchema>;
+
+/**
+ * Follows the recorded merges from a cluster to the one that stays. Merges
+ * name clusters as they are at the time, so the links form chains without a
+ * cycle; the guard only keeps a hand-edited file from looping.
+ */
+export function clusterResolver(
+  records: readonly EpisodesFileRecord[],
+): (clusterId: string) => string {
+  const mergedInto = new Map<string, string>();
+  for (const record of records) {
+    if (record.type !== "cluster_merged") continue;
+    for (const id of record.merged_cluster_ids) {
+      mergedInto.set(id, record.cluster_id);
+    }
+  }
+  return (clusterId) => followLinks(clusterId, mergedInto);
+}
+
+/** The end of a chain of links; stops where a damaged chain would repeat. */
+export function followLinks(
+  start: string,
+  links: ReadonlyMap<string, string>,
+): string {
+  const seen = new Set<string>();
+  let current = start;
+  for (
+    let next = links.get(current);
+    next !== undefined && !seen.has(current);
+    next = links.get(current)
+  ) {
+    seen.add(current);
+    current = next;
+  }
+  return current;
+}
 
 /**
  * Utterances distillation may use: `high` human confidence, and `medium`
@@ -346,7 +400,8 @@ export interface ClusteringResult {
  * 2. the rest are joined pairwise (≥ 0.35) with union-find into new clusters;
  * 3. what is left alone becomes a cluster of its own.
  *
- * Existing clusters are never rebuilt or split. A stored episode whose
+ * Merged clusters count as the one they were merged into. Existing clusters
+ * are never rebuilt or split. A stored episode whose
  * members are all gone (superseded, or no longer distillable) no longer
  * takes part in matching.
  */
@@ -357,17 +412,17 @@ export function assignEpisodes(
   const assigned = new Set<string>();
   const existing: Fingerprint[] = [];
   const members = new Map<string, Set<string>>();
+  const resolve = clusterResolver(stored);
   for (const episode of stored) {
+    if (episode.type !== "episode") continue;
     for (const id of episode.utterance_ids) assigned.add(id);
     const present = episode.utterance_ids.filter((id) => candidates.has(id));
     if (present.length === 0) continue;
-    existing.push({
-      clusterId: episode.cluster_id,
-      grams: episodeGrams(present, candidates),
-    });
-    const set = members.get(episode.cluster_id) ?? new Set<string>();
+    const clusterId = resolve(episode.cluster_id);
+    existing.push({ clusterId, grams: episodeGrams(present, candidates) });
+    const set = members.get(clusterId) ?? new Set<string>();
     for (const id of present) set.add(id);
-    members.set(episode.cluster_id, set);
+    members.set(clusterId, set);
   }
 
   const fresh = joinNewEpisodes(candidates, assigned)
@@ -438,7 +493,11 @@ export function assignEpisodes(
   );
   unmatched.forEach((episode, index) => {
     const root = unmatched[find(index)]!;
-    newEpisodes.push(record(episode.id, clusterIdFor(root.id), episode.ids));
+    // Resolved too: an episode rebuilt after a purge can give the ID of a
+    // cluster that was merged away.
+    newEpisodes.push(
+      record(episode.id, resolve(clusterIdFor(root.id)), episode.ids),
+    );
   });
 
   for (const episode of newEpisodes) {

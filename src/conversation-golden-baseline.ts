@@ -1,6 +1,5 @@
 import { z } from "zod";
 
-import { sha256Jcs } from "./canonical.js";
 import { isDistillableUtterance } from "./conversation-clustering.js";
 import { parseConversationDistillationConfig } from "./conversation-config.js";
 import {
@@ -24,6 +23,27 @@ import {
   CONVERSATION_MERGE_SYSTEM_PROMPT,
   checkConversationMergeDecisions,
 } from "./conversation-merge-classifier.js";
+import {
+  ConversationGroupingSectionSchema,
+  replayConversationGroupingSection,
+  type ConversationGoldenGroupingSection,
+  type ConversationGroupingGoldenInput,
+} from "./conversation-golden-grouping.js";
+import {
+  assertRecordedRequests,
+  assertSyntheticConversationFixture,
+  checkRecordingSource,
+  ConversationGoldenError,
+  ConversationGoldenRecorder,
+  ConversationGoldenRecordingSchema,
+  goldenDigestOf,
+  recordedOutput,
+  RecordingIdentityShape,
+  RecordingSourceSchema,
+  type ConversationGoldenRecorderOptions,
+  type ConversationGoldenRecording,
+  type GoldenRequest,
+} from "./conversation-golden-recording.js";
 import { createConversationDetector } from "./conversation-normalizer.js";
 import {
   CONVERSATION_MERGE_OUTPUT_JSON_SCHEMA,
@@ -41,10 +61,6 @@ import {
   UtteranceRecordSchema,
   type UtteranceRecord,
 } from "./conversation-records.js";
-import {
-  redactConversationText,
-  type ConversationRedactionKind,
-} from "./conversation-redaction.js";
 import { maskToFixpoint } from "./conversation-store.js";
 import {
   CandidateIdSchema,
@@ -55,36 +71,11 @@ import {
   SeveritySchema,
   Sha256DigestSchema,
 } from "./domain-schemas.js";
-import type {
-  LlmProviderAdapter,
-  StructuredCompletionRequest,
-  StructuredCompletionResponse,
-} from "./llm-provider.js";
 import { assertNoSensitiveContent } from "./sensitive-content.js";
 import { addCustomIssue, addDuplicateIdIssues } from "./zod-issues.js";
 
 export const CONVERSATION_GOLDEN_BASELINE_ARTIFACT_KIND =
   "conversation_golden_baseline";
-/** `provider` of responses written by hand, never produced by a model. */
-export const FIXTURE_REPLAY_PROVIDER = "fixture-replay";
-
-export type ConversationGoldenErrorCode =
-  | "CONVERSATION_GOLDEN_CORPUS_INVALID"
-  | "CONVERSATION_GOLDEN_FIXTURE_NOT_SYNTHETIC"
-  | "CONVERSATION_GOLDEN_RECORDING_STALE"
-  | "CONVERSATION_GOLDEN_RESPONSE_INVALID"
-  | "CONVERSATION_GOLDEN_RESPONSE_MISSING";
-
-export class ConversationGoldenError extends Error {
-  constructor(
-    readonly code: ConversationGoldenErrorCode,
-    message: string,
-  ) {
-    super(`${code}: ${message}`);
-    this.name = "ConversationGoldenError";
-  }
-}
-
 /** One user turn as a log would hold it, before any local rule is applied. */
 const GoldenTurnSchema = z.strictObject({
   at: IsoDateTimeSchema,
@@ -204,50 +195,6 @@ const MergeOutputSchema = z.strictObject({
   decisions: z.array(ConversationMergeDecisionSchema),
 });
 
-const RecordingSourceSchema = z.enum(["fixture_replay", "live_measurement"]);
-
-const RecordingIdentityShape = {
-  model: NonEmptyStringSchema,
-  provider: NonEmptyStringSchema,
-};
-
-/** Hand-written responses must say so, and measured ones must not. */
-function checkRecordingSource(
-  context: z.core.ParsePayload<{
-    readonly provenance: { readonly provider: string };
-    readonly source: z.infer<typeof RecordingSourceSchema>;
-  }>,
-): void {
-  const { provenance, source } = context.value;
-  if (
-    (source === "fixture_replay") !==
-    (provenance.provider === FIXTURE_REPLAY_PROVIDER)
-  ) {
-    addCustomIssue(context, {
-      message: `source fixture_replay and provider ${FIXTURE_REPLAY_PROVIDER} belong together`,
-      path: ["source"],
-    });
-  }
-}
-
-export const ConversationGoldenRecordingSchema = z
-  .strictObject({
-    corpus_id: NonEmptyStringSchema,
-    /** By case ID: the parsed answer to that case's request. */
-    outputs: z.record(NonEmptyStringSchema, z.unknown()),
-    provenance: z.strictObject(RecordingIdentityShape),
-    recorded_at: IsoDateTimeSchema,
-    /** Binds the answers to the exact prompts, schemas and inputs. */
-    requests_digest: Sha256DigestSchema,
-    schema_version: z.literal(1),
-    source: RecordingSourceSchema,
-    synthetic: z.literal(true),
-  })
-  .check(checkRecordingSource);
-export type ConversationGoldenRecording = z.infer<
-  typeof ConversationGoldenRecordingSchema
->;
-
 const DistillationSectionSchema = z
   .strictObject({
     corpus_digest: Sha256DigestSchema,
@@ -296,6 +243,7 @@ export type ConversationGoldenDistillationSection = z.infer<
 export const ConversationGoldenBaselineSchema = z.strictObject({
   artifact_kind: z.literal(CONVERSATION_GOLDEN_BASELINE_ARTIFACT_KIND),
   distillation: DistillationSectionSchema,
+  grouping: ConversationGroupingSectionSchema,
   schema_version: z.literal(1),
   synthetic: z.literal(true),
 });
@@ -313,11 +261,8 @@ export function isConversationGoldenBaseline(input: unknown): boolean {
   );
 }
 
-interface GoldenRequest<Case, Output> {
+interface GoldenCase<Case, Output> extends GoldenRequest<Output> {
   readonly case: Case;
-  readonly parse: (value: unknown) => Output;
-  readonly parseText: (outputText: string) => Output;
-  readonly request: StructuredCompletionRequest;
 }
 
 /** Validates the corpus and builds the request of each case, sending nothing. */
@@ -327,11 +272,12 @@ export function buildConversationGoldenRequests(input: unknown) {
   const distillation = corpus.distillation_cases.map(
     (
       entry,
-    ): GoldenRequest<
+    ): GoldenCase<
       DistillationCase,
       z.infer<typeof ConversationDistillationOutputSchema>
     > => ({
       case: entry,
+      key: entry.case_id,
       parse: (value) => ConversationDistillationOutputSchema.parse(value),
       parseText: parseConversationDistillationOutput,
       request: {
@@ -342,8 +288,9 @@ export function buildConversationGoldenRequests(input: unknown) {
     }),
   );
   const merge = corpus.merge_cases.map(
-    (entry): GoldenRequest<MergeCase, z.infer<typeof MergeOutputSchema>> => ({
+    (entry): GoldenCase<MergeCase, z.infer<typeof MergeOutputSchema>> => ({
       case: entry,
+      key: entry.case_id,
       parse: (value) => {
         const output = MergeOutputSchema.parse(value);
         return { decisions: checkedDecisions(entry, output.decisions) };
@@ -371,7 +318,7 @@ export function buildConversationGoldenRequests(input: unknown) {
     corpus,
     distillation,
     merge,
-    requests_digest: digestOf(
+    requests_digest: goldenDigestOf(
       [...distillation, ...merge].map((entry) => ({
         case_id: entry.case.case_id,
         request: entry.request,
@@ -411,7 +358,7 @@ function distillationInput(
   const detector = createConversationDetector(config, masking);
   const masked = (value: string, limit: number) => {
     const { text } = maskToFixpoint(value, limit, masking);
-    return { text, text_digest: digestOf(text) };
+    return { text, text_digest: goldenDigestOf(text) };
   };
   const projects = new Map<string, string>();
   const records = entry.turns.flatMap((turn): UtteranceRecord[] => {
@@ -466,7 +413,7 @@ function distillationInput(
   const input = assembleConversationInput(
     records.filter(isDistillableUtterance),
     {
-      includeContext: true,
+      contextMaxCharacters: config.assistantContext.maxCharacters,
       maxCharacters: PROVIDER_MAX_CHARACTERS,
       projectKey: (record) => projects.get(record.utterance_id)!,
     },
@@ -494,90 +441,43 @@ function distillationInput(
   return buildConversationDistillationInput({ store: entry.store, utterances });
 }
 
-/**
- * Sends every case to a provider and returns the answers to commit.
- * `authorize` decides the transmission and runs again before each request.
- */
-export async function recordConversationGoldenResponses(options: {
-  readonly adapter: LlmProviderAdapter;
-  readonly authorize: () => Promise<void>;
+/** Sends every case to a provider and returns the answers to commit. */
+export async function recordConversationGoldenResponses({
+  corpus: input,
+  ...options
+}: ConversationGoldenRecorderOptions & {
   readonly corpus: unknown;
-  readonly now: () => string;
 }): Promise<ConversationGoldenRecording> {
   const { corpus, distillation, merge, requests_digest } =
-    buildConversationGoldenRequests(options.corpus);
-  const outputs: Record<string, unknown> = {};
-  let identity: Pick<
-    StructuredCompletionResponse,
-    "model" | "provider"
-  > | null = null;
-  for (const entry of [...distillation, ...merge]) {
-    await options.authorize();
-    const response = await options.adapter.completeStructured(entry.request);
-    if (
-      identity !== null &&
-      (identity.model !== response.model ||
-        identity.provider !== response.provider)
-    ) {
-      throw new ConversationGoldenError(
-        "CONVERSATION_GOLDEN_RESPONSE_INVALID",
-        "every response must come from one provider and model",
-      );
-    }
-    identity = { model: response.model, provider: response.provider };
-    outputs[entry.case.case_id] = readOutput(entry.case.case_id, () =>
-      entry.parseText(response.outputText),
-    );
-  }
-  const recording = ConversationGoldenRecordingSchema.parse({
-    corpus_id: corpus.corpus_id,
-    outputs,
-    provenance: identity,
-    recorded_at: options.now(),
-    requests_digest,
-    schema_version: 1,
-    source: "live_measurement",
-    synthetic: true,
-  });
-  assertSyntheticConversationFixture(recording);
-  return recording;
+    buildConversationGoldenRequests(input);
+  const recorder = new ConversationGoldenRecorder(options);
+  for (const entry of distillation) await recorder.ask(entry);
+  for (const entry of merge) await recorder.ask(entry);
+  return recorder.finish(corpus.corpus_id, requests_digest);
 }
 
 /** Builds the baseline from recorded responses; no network access. */
 export function replayConversationGoldenBaseline(
   corpusInput: unknown,
   recordingInput: unknown,
+  grouping: ConversationGroupingGoldenInput,
 ): ConversationGoldenBaseline {
   const { corpus, distillation, merge, requests_digest } =
     buildConversationGoldenRequests(corpusInput);
   assertSyntheticConversationFixture(recordingInput);
   const recording = ConversationGoldenRecordingSchema.parse(recordingInput);
-  if (recording.requests_digest !== requests_digest) {
-    throw new ConversationGoldenError(
-      "CONVERSATION_GOLDEN_RECORDING_STALE",
-      `the responses answer other requests; the current requests_digest is ${requests_digest}`,
-    );
-  }
+  assertRecordedRequests(recording, requests_digest);
   const replay = <Case extends { readonly case_id: string }, Output>(
-    entry: GoldenRequest<Case, Output>,
-  ) => {
-    const caseId = entry.case.case_id;
-    if (!Object.hasOwn(recording.outputs, caseId)) {
-      throw new ConversationGoldenError(
-        "CONVERSATION_GOLDEN_RESPONSE_MISSING",
-        `no recorded response for case ${caseId}`,
-      );
-    }
-    return {
-      case_id: caseId,
-      input_digest: digestOf(entry.request.input),
-      output: readOutput(caseId, () => entry.parse(recording.outputs[caseId])),
-    };
-  };
+    entry: GoldenCase<Case, Output>,
+  ) => ({
+    case_id: entry.key,
+    input_digest: goldenDigestOf(entry.request.input),
+    output: recordedOutput(recording, entry),
+  });
   return ConversationGoldenBaselineSchema.parse({
     artifact_kind: CONVERSATION_GOLDEN_BASELINE_ARTIFACT_KIND,
     distillation: {
-      corpus_digest: digestOf(corpus),
+      corpus_digest: goldenDigestOf(corpus),
       corpus_id: corpus.corpus_id,
       distillation_cases: distillation.map((entry) => ({
         ...replay(entry),
@@ -599,87 +499,17 @@ export function replayConversationGoldenBaseline(
       },
       source: recording.source,
     },
+    grouping: replayConversationGroupingSection(grouping),
     schema_version: 1,
     synthetic: true,
   });
 }
 
-function readOutput<T>(caseId: string, read: () => T): T {
-  try {
-    return read();
-  } catch {
-    // The parser's message can quote a model's own text: name the case only.
-    throw new ConversationGoldenError(
-      "CONVERSATION_GOLDEN_RESPONSE_INVALID",
-      `the response for case ${caseId} is not a valid answer`,
-    );
-  }
-}
-
 /** Identity a threshold review binds to: the whole section. */
 export function computeConversationGoldenSectionDigest(
-  section: ConversationGoldenDistillationSection,
+  section:
+    | ConversationGoldenDistillationSection
+    | ConversationGoldenGroupingSection,
 ): string {
-  return digestOf(section);
-}
-
-function digestOf(value: unknown): string {
-  return `sha256:${sha256Jcs(value)}`;
-}
-
-interface ConversationFixtureFinding {
-  readonly kind: ConversationRedactionKind;
-  readonly path: string;
-}
-
-/**
- * Refuses a fixture that does not declare itself synthetic or that holds
- * anything the masking rules would replace: a home directory path, an
- * e-mail address, a credential. Reports paths and kinds, never values.
- */
-export function assertSyntheticConversationFixture(value: unknown): void {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    (value as { synthetic?: unknown }).synthetic !== true
-  ) {
-    throw new ConversationGoldenError(
-      "CONVERSATION_GOLDEN_FIXTURE_NOT_SYNTHETIC",
-      "a conversation golden fixture must set synthetic: true",
-    );
-  }
-  const findings = findUnmaskedContent(value, "$");
-  if (findings.length > 0) {
-    throw new ConversationGoldenError(
-      "CONVERSATION_GOLDEN_FIXTURE_NOT_SYNTHETIC",
-      `the fixture holds content that masking would replace: ${findings
-        .map((finding) => `${finding.kind} at ${finding.path}`)
-        .join("; ")}`,
-    );
-  }
-}
-
-function findUnmaskedContent(
-  value: unknown,
-  path: string,
-): ConversationFixtureFinding[] {
-  if (typeof value === "string") {
-    // The fixtures' own digests look like long tokens.
-    if (Sha256DigestSchema.safeParse(value).success) return [];
-    return redactConversationText(value).redactions.map(({ kind }) => ({
-      kind,
-      path,
-    }));
-  }
-  if (typeof value !== "object" || value === null) return [];
-  return Object.entries(value).flatMap(([key, entry], index) => {
-    const inKey = findUnmaskedContent(key, `${path}.<key ${String(index)}>`);
-    return [
-      ...inKey,
-      ...findUnmaskedContent(
-        entry,
-        inKey.length > 0 ? `${path}.<key ${String(index)}>` : `${path}.${key}`,
-      ),
-    ];
-  });
+  return goldenDigestOf(section);
 }

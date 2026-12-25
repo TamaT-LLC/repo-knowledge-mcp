@@ -79,6 +79,14 @@ const GenerationPayloadSchema = compileWhenHot(
   }),
 );
 
+const LeaseRevokedPayloadSchema = compileWhenHot(
+  z.strictObject({
+    ...GenerationPayloadSchema.shape,
+    /** Why the lease was given back, when it was for a failure. */
+    last_error: NonEmptyStringSchema.optional(),
+  }),
+);
+
 const SkippedPayloadSchema = compileWhenHot(
   z.strictObject({
     ...GenerationPayloadSchema.shape,
@@ -139,7 +147,9 @@ export interface DistillationJobEventPayloadByType {
   readonly DistillationJobCreated: z.infer<typeof CreatedPayloadSchema>;
   readonly DistillationJobFailed: z.infer<typeof FailedPayloadSchema>;
   readonly DistillationJobLeaseExpired: z.infer<typeof GenerationPayloadSchema>;
-  readonly DistillationJobLeaseRevoked: z.infer<typeof GenerationPayloadSchema>;
+  readonly DistillationJobLeaseRevoked: z.infer<
+    typeof LeaseRevokedPayloadSchema
+  >;
   readonly DistillationJobLeaseRenewed: z.infer<
     typeof LeaseRenewedPayloadSchema
   >;
@@ -238,6 +248,8 @@ export interface JobSubject<TJob extends JobLifecycle> {
   }>;
   readonly skipReason: z.ZodType<string>;
   readonly types: JobRecordTypeNames;
+  /** `last_error` codes whose lease is taken back out of `attempts`. */
+  readonly uncountedErrors?: ReadonlySet<string>;
   duplicateMessage(job: TJob): string;
   /** Identity fields of a created job, taken from its creation payload. */
   identityFromCreated(payload: unknown): Record<string, unknown>;
@@ -314,8 +326,9 @@ export function createJobStateMachine<TJob extends JobLifecycle>(
         return subject.obsoletedPayload;
       case types.redistillRequested:
         return RedistillRequestedPayloadSchema;
-      case types.leaseExpired:
       case types.leaseRevoked:
+        return LeaseRevokedPayloadSchema;
+      case types.leaseExpired:
       case types.awaitingFinalize:
       case types.succeeded:
         return GenerationPayloadSchema;
@@ -570,7 +583,7 @@ export function createJobStateMachine<TJob extends JobLifecycle>(
         return applyLeaseExpired(current, payload, recordedAt, record);
       }
       case types.leaseRevoked: {
-        const payload = GenerationPayloadSchema.parse(record.payload);
+        const payload = LeaseRevokedPayloadSchema.parse(record.payload);
         assertMatchingJob(current, payload.job_id, record);
         return applyLeaseRevoked(current, payload, recordedAt, record);
       }
@@ -747,7 +760,7 @@ export function createJobStateMachine<TJob extends JobLifecycle>(
 
   function applyLeaseRevoked(
     current: TJob,
-    payload: z.infer<typeof GenerationPayloadSchema>,
+    payload: z.infer<typeof LeaseRevokedPayloadSchema>,
     recordedAt: string,
     record: CanonicalJsonlRecord,
   ): TJob {
@@ -760,9 +773,22 @@ export function createJobStateMachine<TJob extends JobLifecycle>(
     }
     return subject.parse({
       ...current,
+      ...(payload.last_error === undefined
+        ? {}
+        : {
+            attempts: attemptsAfterFailure(current, payload.last_error),
+            last_error: payload.last_error,
+          }),
       lease_expires_at: recordedAt,
       updated_at: recordedAt,
     });
+  }
+
+  /** `attempts`, without the current lease when its failure does not count. */
+  function attemptsAfterFailure(current: TJob, lastError: string): number {
+    return subject.uncountedErrors?.has(lastError)
+      ? current.attempts - 1
+      : current.attempts;
   }
 
   function applyFailed(
@@ -802,7 +828,7 @@ export function createJobStateMachine<TJob extends JobLifecycle>(
     }
     return subject.parse({
       ...subject.identity(current),
-      attempts: current.attempts,
+      attempts: attemptsAfterFailure(current, payload.last_error),
       last_error: payload.last_error,
       lease_generation: current.lease_generation,
       next_retry_at: retryAllowed ? payload.next_retry_at : null,

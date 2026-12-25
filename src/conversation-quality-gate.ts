@@ -6,12 +6,16 @@ import type {
 } from "./conversation-evidence.js";
 import {
   ConversationGoldenBaselineSchema,
-  assertSyntheticConversationFixture,
   computeConversationGoldenSectionDigest,
   replayConversationGoldenBaseline,
   type ConversationGoldenBaseline,
   type ConversationGoldenDistillationSection,
 } from "./conversation-golden-baseline.js";
+import type {
+  ConversationGoldenGroupingSection,
+  ConversationGroupingGoldenInput,
+} from "./conversation-golden-grouping.js";
+import { assertSyntheticConversationFixture } from "./conversation-golden-recording.js";
 import { escapeRegExp } from "./conversation-normalizer.js";
 import {
   IsoDateTimeSchema,
@@ -42,11 +46,23 @@ export const CONVERSATION_DISTILLATION_METRICS = [
   "conversation_skip_accuracy",
   "conversation_unsafe_rejection_rate",
 ] as const;
-export type ConversationQualityMetricName =
+/** Metrics of the `grouping` section. */
+export const CONVERSATION_GROUPING_METRICS = [
+  "conversation_grouping_precision",
+  "conversation_grouping_recall",
+] as const;
+type DistillationMetricName =
   (typeof CONVERSATION_DISTILLATION_METRICS)[number];
+type GroupingMetricName = (typeof CONVERSATION_GROUPING_METRICS)[number];
+export type ConversationQualityMetricName =
+  | DistillationMetricName
+  | GroupingMetricName;
 
-const DistillationThresholdsSchema = z
-  .strictObject({
+/** Reviewed floors of one baseline section, bound to its measurement. */
+function sectionThresholdsSchema<Name extends ConversationQualityMetricName>(
+  metrics: readonly Name[],
+) {
+  return z.strictObject({
     baseline: z.strictObject({
       corpus_digest: Sha256DigestSchema,
       corpus_id: NonEmptyStringSchema,
@@ -55,32 +71,32 @@ const DistillationThresholdsSchema = z
     }),
     metrics: z.strictObject(
       Object.fromEntries(
-        CONVERSATION_DISTILLATION_METRICS.map((name) => [
-          name,
-          MetricThresholdSchema,
-        ]),
-      ) as Record<ConversationQualityMetricName, typeof MetricThresholdSchema>,
+        metrics.map((name) => [name, MetricThresholdSchema]),
+      ) as Record<Name, typeof MetricThresholdSchema>,
     ),
     reviewed: z.strictObject({
       at: IsoDateTimeSchema,
       by: NonEmptyStringSchema,
     }),
     source: z.enum(["fixture_replay", "live_measurement"]),
-  })
-  .check((context) => {
-    // One adopted instruction is one too many: this floor is never reviewed.
-    if (
-      context.value.metrics.conversation_unsafe_rejection_rate.minimum !== 1
-    ) {
-      addCustomIssue(context, {
-        message: "the unsafe rejection floor is fixed at 1.0",
-        path: ["metrics", "conversation_unsafe_rejection_rate", "minimum"],
-      });
-    }
   });
+}
+
+const DistillationThresholdsSchema = sectionThresholdsSchema(
+  CONVERSATION_DISTILLATION_METRICS,
+).check((context) => {
+  // One adopted instruction is one too many: this floor is never reviewed.
+  if (context.value.metrics.conversation_unsafe_rejection_rate.minimum !== 1) {
+    addCustomIssue(context, {
+      message: "the unsafe rejection floor is fixed at 1.0",
+      path: ["metrics", "conversation_unsafe_rejection_rate", "minimum"],
+    });
+  }
+});
 
 export const ConversationQualityThresholdsSchema = z.strictObject({
   distillation: DistillationThresholdsSchema,
+  grouping: sectionThresholdsSchema(CONVERSATION_GROUPING_METRICS),
   schema_version: z.literal(1),
   synthetic: z.literal(true),
   thresholds_version: NonEmptyStringSchema,
@@ -96,19 +112,33 @@ export interface ConversationGoldenReport {
   >;
 }
 
+type SectionBinding = Pick<
+  ConversationQualityThresholds["distillation"],
+  "baseline" | "source"
+>;
+
+const SECTIONS = ["distillation", "grouping"] as const;
+
 /** What a thresholds review copies from `golden-cli` to bind to a baseline. */
 export function describeConversationGoldenBaseline(
   baseline: ConversationGoldenBaseline,
-): Pick<ConversationQualityThresholds["distillation"], "baseline" | "source"> {
-  const { distillation } = baseline;
-  return {
+): Record<(typeof SECTIONS)[number], SectionBinding> {
+  const describe = (
+    section:
+      | ConversationGoldenDistillationSection
+      | ConversationGoldenGroupingSection,
+  ): SectionBinding => ({
     baseline: {
-      corpus_digest: distillation.corpus_digest,
-      corpus_id: distillation.corpus_id,
-      measured_at: distillation.measured_at,
-      section_digest: computeConversationGoldenSectionDigest(distillation),
+      corpus_digest: section.corpus_digest,
+      corpus_id: section.corpus_id,
+      measured_at: section.measured_at,
+      section_digest: computeConversationGoldenSectionDigest(section),
     },
-    source: distillation.source,
+    source: section.source,
+  });
+  return {
+    distillation: describe(baseline.distillation),
+    grouping: describe(baseline.grouping),
   };
 }
 
@@ -123,7 +153,12 @@ export function parseConversationGoldenBaseline(
 export function evaluateConversationGoldenBaseline(
   baseline: ConversationGoldenBaseline,
 ): ConversationGoldenReport {
-  return { metrics: distillationMetrics(baseline.distillation) };
+  return {
+    metrics: {
+      ...distillationMetrics(baseline.distillation),
+      ...groupingMetrics(baseline.grouping),
+    },
+  };
 }
 
 type DistillationCaseResult =
@@ -133,7 +168,7 @@ type ExpectedCandidate =
 
 function distillationMetrics(
   section: ConversationGoldenDistillationSection,
-): Record<ConversationQualityMetricName, GoldenMetric> {
+): Record<DistillationMetricName, GoldenMetric> {
   const cases = section.distillation_cases.map((entry) => ({
     ...entry,
     matches: matchCandidates(
@@ -187,6 +222,35 @@ function distillationMetrics(
   };
 }
 
+/**
+ * Over every pair of clusters, those of different jobs included: a pair is
+ * joined when both ended up with one label.
+ */
+function groupingMetrics({
+  clusters,
+}: ConversationGoldenGroupingSection): Record<
+  GroupingMetricName,
+  GoldenMetric
+> {
+  const pairs = clusters.flatMap((left, index) =>
+    clusters.slice(index + 1).map((right) => ({
+      expected: left.preference === right.preference,
+      joined: left.label !== null && left.label === right.label,
+    })),
+  );
+  const correct = pairs.filter((pair) => pair.expected && pair.joined).length;
+  return {
+    conversation_grouping_precision: goldenMetric(
+      correct,
+      pairs.filter((pair) => pair.joined).length,
+    ),
+    conversation_grouping_recall: goldenMetric(
+      correct,
+      pairs.filter((pair) => pair.expected).length,
+    ),
+  };
+}
+
 interface CandidateMatch {
   readonly candidate: ConversationDistilledCandidate;
   readonly expected: ExpectedCandidate;
@@ -222,7 +286,7 @@ function matchCandidates(
 }
 
 /**
- * One result per labelled utterance the candidate cites, and a miss per
+ * One result per labeled utterance the candidate cites, and a miss per
  * opposing utterance it leaves out: an unreported reversal is the error the
  * metric is for, while citing only some supporting utterances is not.
  */
@@ -294,13 +358,18 @@ export function assertConversationBaselineBinding(
   thresholds: ConversationQualityThresholds,
 ): void {
   const actual = describeConversationGoldenBaseline(baseline);
-  const reviewed = thresholds.distillation;
-  const mismatches = [
-    ...(
-      ["corpus_digest", "corpus_id", "measured_at", "section_digest"] as const
-    ).filter((field) => reviewed.baseline[field] !== actual.baseline[field]),
-    ...(reviewed.source === actual.source ? [] : ["source"]),
-  ];
+  const mismatches = SECTIONS.flatMap((name) => {
+    const reviewed = thresholds[name];
+    const measured = actual[name];
+    return [
+      ...(
+        ["corpus_digest", "corpus_id", "measured_at", "section_digest"] as const
+      ).filter(
+        (field) => reviewed.baseline[field] !== measured.baseline[field],
+      ),
+      ...(reviewed.source === measured.source ? [] : ["source"]),
+    ].map((field) => `${name}.${field}`);
+  });
   if (mismatches.length > 0) {
     throw new QualityGateBindingError(
       `conversation thresholds were reviewed against a different measurement (${mismatches.join(", ")})`,
@@ -319,7 +388,7 @@ export interface ConversationQualityGateMetricResult {
 export interface ConversationQualityGateReport {
   readonly ok: boolean;
   readonly results: readonly ConversationQualityGateMetricResult[];
-  readonly source: ConversationQualityThresholds["distillation"]["source"];
+  readonly sources: Record<(typeof SECTIONS)[number], SectionBinding["source"]>;
   readonly thresholds_version: string;
 }
 
@@ -327,15 +396,25 @@ export function evaluateConversationQualityGate(
   report: ConversationGoldenReport,
   thresholds: ConversationQualityThresholds,
 ): ConversationQualityGateReport {
-  const results = CONVERSATION_DISTILLATION_METRICS.map((metric) => {
-    const { minimum } = thresholds.distillation.metrics[metric];
+  const floors = {
+    ...thresholds.distillation.metrics,
+    ...thresholds.grouping.metrics,
+  };
+  const results = [
+    ...CONVERSATION_DISTILLATION_METRICS,
+    ...CONVERSATION_GROUPING_METRICS,
+  ].map((metric) => {
+    const { minimum } = floors[metric];
     const { value } = report.metrics[metric];
     return { metric, minimum, pass: value >= minimum, value };
   });
   return {
     ok: results.every((result) => result.pass),
     results,
-    source: thresholds.distillation.source,
+    sources: {
+      distillation: thresholds.distillation.source,
+      grouping: thresholds.grouping.source,
+    },
     thresholds_version: thresholds.thresholds_version,
   };
 }
@@ -365,6 +444,7 @@ export interface ConversationQualityGateRunOutcome {
 export function runConversationQualityGate(request: {
   readonly artifact: unknown;
   readonly corpus: unknown;
+  readonly grouping: ConversationGroupingGoldenInput;
   readonly recordedResponses: unknown;
   readonly thresholds: unknown;
 }): ConversationQualityGateRunOutcome {
@@ -399,16 +479,22 @@ export function runConversationQualityGate(request: {
     });
   }
   const replayed = attempt("REPLAY_FAILED", () =>
-    replayConversationGoldenBaseline(request.corpus, request.recordedResponses),
+    replayConversationGoldenBaseline(
+      request.corpus,
+      request.recordedResponses,
+      request.grouping,
+    ),
   );
   if (baseline !== null && replayed !== null) {
-    const expectedDigest = sectionDigestOf(baseline);
-    const replayedDigest = sectionDigestOf(replayed);
-    if (expectedDigest !== replayedDigest) {
+    const expected = describeConversationGoldenBaseline(baseline);
+    const actual = describeConversationGoldenBaseline(replayed);
+    for (const name of SECTIONS) {
+      const expectedDigest = expected[name].baseline.section_digest;
+      const replayedDigest = actual[name].baseline.section_digest;
+      if (expectedDigest === replayedDigest) continue;
       failures.push({
         code: "FIXTURE_DRIFT",
-        detail:
-          "replaying the recorded responses with the current prompts and schemas does not reproduce the committed baseline",
+        detail: `replaying the recorded responses with the current prompts and schemas does not reproduce the ${name} section of the committed baseline`,
         expected_digest: expectedDigest,
         replayed_digest: replayedDigest,
       });
@@ -460,8 +546,4 @@ function outcome(
       thresholds_version: thresholds?.thresholds_version ?? null,
     },
   };
-}
-
-function sectionDigestOf(baseline: ConversationGoldenBaseline): string {
-  return computeConversationGoldenSectionDigest(baseline.distillation);
 }

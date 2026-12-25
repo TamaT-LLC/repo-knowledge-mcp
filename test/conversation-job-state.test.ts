@@ -99,6 +99,48 @@ describe("conversation job records", () => {
     ).toThrow("DISTILL_JOB_EVENT_INVALID");
   });
 
+  it.each([
+    ["AUTHENTICATION_MISSING", 0],
+    ["INVALID_CONFIGURATION", 0],
+    ["TRANSMISSION_NOT_ALLOWED", 0],
+    ["PROVIDER_REQUEST_FAILED", 1],
+  ])(
+    "count a lease that ended with %s as %i attempts",
+    (last_error, attempts) => {
+      const failed = event(
+        "ConversationDistillJobFailed",
+        {
+          ...generation,
+          failure_kind: "system",
+          last_error,
+          next_retry_at: null,
+        },
+        LATER,
+      );
+      expect(
+        reduceConversationDistillJobRecords([created, leased, failed]),
+      ).toMatchObject([{ attempts, last_error, state: "failed" }]);
+      const awaiting = event(
+        "ConversationDistillJobAwaitingFinalize",
+        generation,
+        LATER,
+      );
+      const revoked = event(
+        "ConversationDistillJobLeaseRevoked",
+        { ...generation, last_error },
+        LATER,
+      );
+      expect(
+        reduceConversationDistillJobRecords([
+          created,
+          leased,
+          awaiting,
+          revoked,
+        ]),
+      ).toMatchObject([{ attempts, last_error, state: "awaiting_finalize" }]);
+    },
+  );
+
   it("accept only conversation skip reasons from a worker", () => {
     const skipped = (skip_reason: string) =>
       event(

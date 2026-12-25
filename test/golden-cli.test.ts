@@ -100,7 +100,7 @@ describe.each(["in-process", "subprocess"] as const)(
       expect(unbound.stderr).toContain("section_digest");
       Object.assign(
         thresholds.distillation,
-        describeConversationGoldenBaseline(baseline),
+        describeConversationGoldenBaseline(baseline).distillation,
       );
       await writeFile(reviewed, JSON.stringify(thresholds));
       const failed = await run([degraded, "--thresholds", reviewed]);

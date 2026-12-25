@@ -17,11 +17,15 @@ import {
   summarizeIngest,
 } from "./conversation-checkpoint-store.js";
 import {
-  type EpisodeRecord,
+  clusterResolver,
   type EpisodesFileRecord,
   EpisodesFileRecordSchema,
 } from "./conversation-clustering.js";
 import type { ConversationDistillationConfig } from "./conversation-config.js";
+import {
+  type GroupingRecord,
+  GroupingRecordSchema,
+} from "./conversation-grouping-state.js";
 import {
   ConversationKey,
   ConversationStoreError,
@@ -70,7 +74,7 @@ import {
   writeDurable,
 } from "./durable-fs.js";
 import { computeByteSha256 } from "./knowledge-document.js";
-import { withPosixFileLock } from "./posix-file-lock.js";
+import { FileLockTimeoutError, withPosixFileLock } from "./posix-file-lock.js";
 
 /** Outside `global/`: every JSONL under a store root is canonical capture. */
 const CONVERSATIONS_DIRECTORY = "conversations";
@@ -78,9 +82,11 @@ const CONVERSATIONS_DIRECTORY = "conversations";
 const FILES = Object.freeze({
   checkpoints: "checkpoints.json",
   episodes: "episodes.jsonl",
+  groupingRuns: "grouping-runs.jsonl",
   key: "local.key",
   lock: ".lock",
   mcpIngestState: "mcp-ingest-state.json",
+  providerRunLock: ".provider-run.lock",
   nextKey: "local.key.next",
   purgeFilters: "purge-filters.json",
   purgeProgress: "purge-progress.json",
@@ -94,6 +100,7 @@ const FILES = Object.freeze({
 const ATOMICALLY_WRITTEN_FILES: ReadonlySet<string> = new Set([
   FILES.checkpoints,
   FILES.episodes,
+  FILES.groupingRuns,
   FILES.key,
   FILES.mcpIngestState,
   FILES.purgeFilters,
@@ -110,6 +117,7 @@ const RESET_DISCARDED_FILES = [
   FILES.purgeProgress,
   FILES.utterances,
   FILES.episodes,
+  FILES.groupingRuns,
   FILES.checkpoints,
   FILES.routeCache,
 ] as const;
@@ -126,6 +134,7 @@ const WRITE_CHUNK_BYTES = 1 << 20;
 export type ConversationStoreCheckpoint =
   | "compaction:before-rename"
   | "episodes:before-rename"
+  | "grouping:before-rename"
   | "purge:progress-recorded"
   | "purge:filter-appended"
   | "purge:ids-recorded"
@@ -259,11 +268,13 @@ export interface ConversationDataArea {
 }
 
 /** What job planning reads and writes in the data area, under `.lock`. */
-export interface ConversationPlanningArea {
-  appendEpisodes(episodes: readonly EpisodeRecord[]): Promise<void>;
+export interface ConversationPlanningArea extends ConversationDataArea {
+  appendEpisodes(records: readonly EpisodesFileRecord[]): Promise<void>;
+  appendGroupingRecords(records: readonly GroupingRecord[]): Promise<void>;
   /** The current key, or `null` when nothing was ever stored. */
   key(): Promise<ConversationKey | null>;
   readEpisodes(): Promise<EpisodesFileRecord[]>;
+  readGroupingRecords(): Promise<GroupingRecord[]>;
   readRecords(): Promise<ConversationDataRecord[]>;
 }
 
@@ -468,10 +479,7 @@ export interface ConversationStatus {
   readonly warnings: readonly ConversationWarning[];
 }
 
-/**
- * Compaction rewrites these files. A later phase adds `grouping-runs.jsonl`
- * (PR5) by appending a target whose lines reference utterance IDs.
- */
+/** Compaction rewrites these files. */
 interface CompactionTarget {
   readonly file: string;
   /** False when no line can change, so the file is not even read. */
@@ -560,6 +568,17 @@ const COMPACTION_TARGETS: readonly CompactionTarget[] = [
       context.counts.removed_episodes += 1;
       return null;
     },
+  },
+  {
+    // A label is written from its utterances, so a purged one takes the
+    // records that hold its text along (design: 削除の手順). The records
+    // that name labels by ID only stay: clusters already merged stay merged.
+    file: FILES.groupingRuns,
+    applies: (context) => context.removeIds.size > 0,
+    rewrite: (line, context) =>
+      referencesAny(parseJsonLine(line, FILES.groupingRuns), context.removeIds)
+        ? null
+        : line,
   },
 ];
 
@@ -1117,16 +1136,42 @@ export class ConversationStore {
 
   /** Every record in `episodes.jsonl` (an incomplete last line is ignored). */
   async readEpisodes(): Promise<EpisodesFileRecord[]> {
-    const episodes: EpisodesFileRecord[] = [];
-    if (!(await this.#directoryExists())) return episodes;
-    await this.#forEachLine(FILES.episodes, (line) => {
-      const parsed = EpisodesFileRecordSchema.safeParse(
-        parseJsonLine(line, FILES.episodes),
-      );
-      if (!parsed.success) throw corrupt(FILES.episodes);
-      episodes.push(parsed.data);
+    return this.#readJsonl(FILES.episodes, EpisodesFileRecordSchema);
+  }
+
+  /** Every record in `grouping-runs.jsonl`. */
+  async readGroupingRecords(): Promise<GroupingRecord[]> {
+    return this.#readJsonl(FILES.groupingRuns, GroupingRecordSchema);
+  }
+
+  async #readJsonl<T>(file: string, schema: z.ZodType<T>): Promise<T[]> {
+    const records: T[] = [];
+    if (!(await this.#directoryExists())) return records;
+    await this.#forEachLine(file, (line) => {
+      const parsed = schema.safeParse(parseJsonLine(line, file));
+      if (!parsed.success) throw corrupt(file);
+      records.push(parsed.data);
     });
-    return episodes;
+    return records;
+  }
+
+  /**
+   * Lets one process at a time send to a provider, without `.lock`, which
+   * must be free while a provider answers. Returns `null` at once when
+   * another run is sending: it works on the same jobs and clusters.
+   */
+  async withProviderRunLock<T>(work: () => Promise<T>): Promise<T | null> {
+    const lockPath = await this.#lockPath(FILES.providerRunLock);
+    let entered = false;
+    try {
+      return await withPosixFileLock(lockPath, 0, async () => {
+        entered = true;
+        return work();
+      });
+    } catch (error) {
+      if (!entered && error instanceof FileLockTimeoutError) return null;
+      throw error;
+    }
   }
 
   /**
@@ -1142,12 +1187,22 @@ export class ConversationStore {
       await this.#assertNothingPending();
       await this.#recoverInterruptedWrites();
       return work(
-        this.#planningArea((episodes) =>
-          this.#appendWhole(
-            FILES.episodes,
-            episodes.map((episode) => JSON.stringify(episode)),
-          ),
-        ),
+        this.#planningArea({
+          appendEpisodes: (records) =>
+            this.#appendWhole(
+              FILES.episodes,
+              records.map((record) => JSON.stringify(record)),
+              "episodes:before-rename",
+            ),
+          appendGroupingRecords: (records) =>
+            this.#appendWhole(
+              FILES.groupingRuns,
+              records.map((record) => JSON.stringify(record)),
+              "grouping:before-rename",
+            ),
+          recordTransmission: (route, characters) =>
+            this.#recordTransmissionLocked(route, characters),
+        }),
       );
     });
   }
@@ -1158,7 +1213,11 @@ export class ConversationStore {
    */
   async readOnlyPlanningArea(): Promise<ConversationPlanningArea> {
     await this.#assertNothingPending();
-    const area = this.#planningArea(async () => undefined);
+    const area = this.#planningArea({
+      appendEpisodes: async () => undefined,
+      appendGroupingRecords: async () => undefined,
+      recordTransmission: async () => undefined,
+    });
     // Without the lock a purge or key reset can start after the check
     // above; checking again after each read refuses a plan built from data
     // it is removing, as a --plan started then would be refused.
@@ -1173,15 +1232,19 @@ export class ConversationStore {
       ...area,
       key: checked(area.key),
       readEpisodes: checked(area.readEpisodes),
+      readGroupingRecords: checked(area.readGroupingRecords),
       readRecords: checked(area.readRecords),
     };
   }
 
   #planningArea(
-    appendEpisodes: ConversationPlanningArea["appendEpisodes"],
+    writes: Pick<
+      ConversationPlanningArea,
+      "appendEpisodes" | "appendGroupingRecords" | "recordTransmission"
+    >,
   ): ConversationPlanningArea {
     return {
-      appendEpisodes,
+      ...writes,
       key: async () => {
         const key = await this.readKey();
         // Stored data without its key is damage to report, not an empty
@@ -1192,6 +1255,7 @@ export class ConversationStore {
         return key;
       },
       readEpisodes: () => this.readEpisodes(),
+      readGroupingRecords: () => this.readGroupingRecords(),
       readRecords: () => this.readRecords(),
     };
   }
@@ -1298,7 +1362,7 @@ export class ConversationStore {
     // A repository name is known only now; path entries were applied to the
     // raw path at save. Removal is the store's own (linked copies included).
     // Run even when nothing changed now: a run stopped between the rewrite
-    // and this removal left relabelled utterances that must still go.
+    // and this removal left relabeled utterances that must still go.
     //
     // A purge by repository name first: the saved filters are swept again
     // through the resumable purge, which also keeps the identity of each
@@ -1632,7 +1696,28 @@ export class ConversationStore {
         damaged.push(error.file!);
         return fallback;
       });
-    let episodesUnreadable: "denied" | "unsafe" | null = null;
+    // Not a regular file, or not readable: refused as on every read, but
+    // only what the file holds is lost, not the rest of status.
+    const unreadable = new Map<string, "denied" | "unsafe">();
+    const orUnreadable = <T>(
+      file: string,
+      read: Promise<T>,
+    ): Promise<T | null> =>
+      read.catch((error: unknown) => {
+        const code = (error as { code?: unknown }).code;
+        if (
+          error instanceof ConversationStoreError &&
+          code === "CONVERSATION_DATA_PATH_UNSAFE"
+        ) {
+          unreadable.set(file, "unsafe");
+          return null;
+        }
+        if (code === "EACCES" || code === "EPERM") {
+          unreadable.set(file, "denied");
+          return null;
+        }
+        throw error;
+      });
     const projects: (UtteranceRecord["project"] & { readonly id: string })[] =
       [];
     const supersededIds = new Set<string>();
@@ -1673,27 +1758,14 @@ export class ConversationStore {
             null,
           ),
           orDamaged<EpisodesFileRecord[] | null>(
-            this.readEpisodes().catch((error: unknown) => {
-              // Not a regular file, or not readable: refused as on every
-              // read, but only the cluster count is lost, not the rest of
-              // status.
-              const code = (error as { code?: unknown }).code;
-              if (
-                error instanceof ConversationStoreError &&
-                code === "CONVERSATION_DATA_PATH_UNSAFE"
-              ) {
-                episodesUnreadable = "unsafe";
-                return null;
-              }
-              if (code === "EACCES" || code === "EPERM") {
-                episodesUnreadable = "denied";
-                return null;
-              }
-              throw error;
-            }),
+            orUnreadable(FILES.episodes, this.readEpisodes()),
             null,
           ),
           orDamaged(this.readTransmissionTotals(), { ...NO_TRANSMISSION }),
+          orDamaged(
+            orUnreadable(FILES.groupingRuns, this.readGroupingRecords()),
+            null,
+          ),
         ])
       : ([
           { key_id: null, state: "missing" },
@@ -1723,36 +1795,24 @@ export class ConversationStore {
     const read = checkpoints ?? emptyCheckpoints();
     return {
       ...status,
-      clusters:
-        episodes === null
-          ? null
-          : new Set(
-              episodes.flatMap((record) =>
-                record.type === "episode" ? [record.cluster_id] : [],
-              ),
-            ).size,
+      clusters: episodes === null ? null : countClusters(episodes),
       ingest: summarizeIngest(read),
       projects: tally.summary(),
       transmitted_characters: transmitted,
       warnings: [
         ...status.warnings,
-        ...(episodesUnreadable === "unsafe"
-          ? [
-              {
-                code: "CONVERSATION_DATA_PATH_UNSAFE",
-                message: `${FILES.episodes} is not a regular file; clusters are not counted.`,
-                remedy: `Restore ${FILES.episodes} as a regular file, or move it aside so the next distill-conversations clusters every utterance again`,
-              },
-            ]
-          : episodesUnreadable === "denied"
-            ? [
-                {
-                  code: "CONVERSATION_DATA_UNREADABLE",
-                  message: `${FILES.episodes} cannot be read by this user; clusters are not counted.`,
-                  remedy: `Give this user read and write access to ${FILES.episodes} (mode 0600, owned by this user)`,
-                },
-              ]
-            : []),
+        ...unreadableWarnings(
+          FILES.episodes,
+          unreadable,
+          "clusters are not counted",
+          "clusters every utterance again",
+        ),
+        ...unreadableWarnings(
+          FILES.groupingRuns,
+          unreadable,
+          "clusters cannot be joined by label",
+          "labels clusters again",
+        ),
         ...filesWithUnknownFormat(read).map((file) => ({
           code: "CONVERSATION_SOURCE_FORMAT_UNKNOWN",
           // The file name only: the directories above it name the user.
@@ -2062,7 +2122,11 @@ export class ConversationStore {
    * leave some of one run's episodes stored, and the next run would
    * cluster the rest apart from them.
    */
-  async #appendWhole(file: string, lines: readonly string[]): Promise<void> {
+  async #appendWhole(
+    file: string,
+    lines: readonly string[],
+    checkpoint: ConversationStoreCheckpoint,
+  ): Promise<void> {
     if (lines.length === 0) return;
     await this.#writeAtomically(
       file,
@@ -2078,7 +2142,7 @@ export class ConversationStore {
         chunk += `${lines.join("\n")}\n`;
         await write(Buffer.from(chunk, "utf8"));
       },
-      "episodes:before-rename",
+      checkpoint,
     );
   }
 
@@ -2290,11 +2354,20 @@ export class ConversationStore {
     callback: () => Promise<T>,
     lockTimeoutMs = this.#lockTimeoutMs,
   ): Promise<T> {
+    return withPosixFileLock(
+      await this.#lockPath(FILES.lock),
+      lockTimeoutMs,
+      callback,
+    );
+  }
+
+  /** The path of a lock file, in a directory that is there to hold it. */
+  async #lockPath(file: string): Promise<string> {
     const root = resolveStorageRoot(this.#storageRoot);
     await ensurePrivateDirectory(root);
     await this.#directoryExists();
     await ensurePrivateDirectory(this.directory);
-    return withPosixFileLock(this.#path(FILES.lock), lockTimeoutMs, callback);
+    return this.#path(file);
   }
 
   #path(file: string): string {
@@ -2317,6 +2390,44 @@ function unsafeKeyRemedy(unsafe: UnsafeKeyFile): string {
   return unsafe.reason === "owner"
     ? `run chown on ${unsafe.file} in the conversations directory to your user, then repo-knowledge conversations reset-key`
     : `run chmod 600 on ${unsafe.file} in the conversations directory after confirming nobody else read it, then repo-knowledge conversations reset-key`;
+}
+
+function unreadableWarnings(
+  file: string,
+  unreadable: ReadonlyMap<string, "denied" | "unsafe">,
+  effect: string,
+  startingOver: string,
+): ConversationWarning[] {
+  switch (unreadable.get(file)) {
+    case "unsafe":
+      return [
+        {
+          code: "CONVERSATION_DATA_PATH_UNSAFE",
+          message: `${file} is not a regular file; ${effect}.`,
+          remedy: `Restore ${file} as a regular file, or move it aside so the next distill-conversations ${startingOver}`,
+        },
+      ];
+    case "denied":
+      return [
+        {
+          code: "CONVERSATION_DATA_UNREADABLE",
+          message: `${file} cannot be read by this user; ${effect}.`,
+          remedy: `Give this user read and write access to ${file} (mode 0600, owned by this user)`,
+        },
+      ];
+    case undefined:
+      return [];
+  }
+}
+
+/** Clusters that hold an episode, merged ones counted once. */
+function countClusters(records: readonly EpisodesFileRecord[]): number {
+  const resolve = clusterResolver(records);
+  return new Set(
+    records.flatMap((record) =>
+      record.type === "episode" ? [resolve(record.cluster_id)] : [],
+    ),
+  ).size;
 }
 
 function buildStatus(

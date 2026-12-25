@@ -44,16 +44,19 @@ import {
 import { renderGuidedSetupSummary } from "../src/cli-render.js";
 import {
   CONVERSATION_CONFIG_FILE_NAME,
+  consentToConversationProvider,
   enableConversationSources,
   loadConversationDistillationConfig,
   type ConversationSourceSelection,
 } from "../src/conversation-config.js";
 import {
+  CONVERSATION_PROVIDER_UNCONFIRMED_NOTICE,
   CONVERSATION_SOURCES_NOTICE,
   CONVERSATION_SOURCES_RACED_NOTICE,
   CONVERSATION_SOURCES_UNCONFIRMED_NOTICE,
   CONVERSATION_SOURCES_UNKNOWN_NOTICE,
   CONVERSATION_SOURCES_WRITE_FAILED_NOTICE,
+  type SetupConversationProvider,
   CONVERSATION_SOURCES_UNREADABLE_NOTICE,
 } from "../src/setup-service.js";
 import { checkTransmissionConfiguration } from "../src/doctor/checks-runtime.js";
@@ -1081,9 +1084,167 @@ describe("guided setup: conversation sources", () => {
   });
 });
 
+describe("guided setup: conversation provider consent", () => {
+  const OPENAI = {
+    llm: { mode: "openai", model: "synthetic-model" },
+  };
+
+  async function providerFixture(
+    options: {
+      readonly config?: Record<string, unknown>;
+      readonly consent?: SetupConversationProvider["consent"];
+      readonly conversation?: Record<string, unknown> | null;
+    } = {},
+  ) {
+    const storageRoot = join(await temporaryDirectory(), "storage");
+    const path = join(storageRoot, CONVERSATION_CONFIG_FILE_NAME);
+    const current = await fixture({
+      config: options.config ?? OPENAI,
+      conversationProvider: {
+        loadConfig: () => loadConversationDistillationConfig(storageRoot),
+        consent:
+          options.consent ??
+          ((mode) => consentToConversationProvider(storageRoot, mode)),
+      },
+      storageRoot,
+    });
+    if (options.conversation !== null) {
+      await writeFile(
+        path,
+        JSON.stringify(
+          options.conversation ?? {
+            enabled: true,
+            retentionDays: 30,
+            schemaVersion: 1,
+            sources: { claudeCode: { enabled: true } },
+          },
+        ),
+        { mode: 0o600 },
+      );
+    }
+    const run = async (accept: boolean) => {
+      const asked: { id: string; defaultValue: boolean; message: string }[] =
+        [];
+      const notices: string[] = [];
+      const result = await current.service.run(
+        { repo: REPOSITORY, workspacePath: current.workspacePath },
+        {
+          async confirm(request) {
+            asked.push(request);
+            return request.id === "conversations.provider"
+              ? accept
+              : request.defaultValue;
+          },
+          notice: (message) => notices.push(message),
+        },
+      );
+      return {
+        notices,
+        question: asked.find(({ id }) => id === "conversations.provider"),
+        result,
+      };
+    };
+    return { ...current, path, run };
+  }
+
+  it("shows the log origins beside the destination before it asks", async () => {
+    const current = await providerFixture();
+    const first = await current.run(true);
+    const notice = first.notices.at(-1) ?? "";
+    expect(notice).toContain(
+      "Conversation logs from: Claude Code (ingest on), Codex (ingest off, but stored messages count)\n  Would be sent to: OpenAI (Codex)",
+    );
+    expect(notice).toContain(
+      "sent by default: the first 500 characters (after masking) of the assistant message",
+    );
+    expect(first.question).toMatchObject({ defaultValue: false });
+    expect(first.question?.message).toContain("OpenAI (Codex)");
+    expect(first.result.conversation_provider).toEqual({
+      consented_mode: "openai",
+    });
+    // Every other setting is kept as written, and the file stays private.
+    expect(JSON.parse(await readFile(current.path, "utf8"))).toEqual({
+      enabled: true,
+      provider: {
+        allowConversationContentTransmission: true,
+        consentedMode: "openai",
+      },
+      retentionDays: 30,
+      schemaVersion: 1,
+      sources: { claudeCode: { enabled: true } },
+    });
+    expect((await stat(current.path)).mode & 0o777).toBe(0o600);
+
+    const again = await current.run(false);
+    expect(again.question).toBeUndefined();
+    expect(again.result).not.toHaveProperty("conversation_provider");
+  });
+
+  it.each([
+    ["anthropic", "Anthropic (Claude Code)"],
+    ["xai", "xAI (Grok CLI)"],
+  ])("asks again when the mode became %s", async (mode, displayName) => {
+    const current = await providerFixture({
+      config: { llm: { mode, model: "synthetic-model" } },
+      conversation: {
+        assistantContext: { enabled: false },
+        enabled: true,
+        provider: {
+          allowConversationContentTransmission: true,
+          consentedMode: "openai",
+        },
+        schemaVersion: 1,
+      },
+    });
+    const before = await readFile(current.path, "utf8");
+    const run = await current.run(false);
+    expect(run.notices.at(-1)).toContain(`Would be sent to: ${displayName}`);
+    expect(run.notices.at(-1)).toContain("assistantContext is off");
+    expect(run.result.conversation_provider).toEqual({ consented_mode: null });
+    // Declining writes nothing.
+    expect(await readFile(current.path, "utf8")).toBe(before);
+  });
+
+  it.each([
+    ["the provider is disabled", { config: {} }],
+    ["no conversation config exists", { conversation: null }],
+    ["ingest is off", { conversation: { schemaVersion: 1 } }],
+    ["the config is not readable", { conversation: { schemaVersion: 2 } }],
+  ])("does not ask while %s", async (_case, options) => {
+    const run = await (await providerFixture(options)).run(true);
+    expect(run.question).toBeUndefined();
+    expect(run.result).not.toHaveProperty("conversation_provider");
+  });
+
+  it.each([
+    ["the write fails", async () => Promise.reject(new Error("EIO"))],
+    ["the config went away", async () => false],
+  ])("finishes setup without claiming consent when %s", async (_c, consent) => {
+    const run = await (await providerFixture({ consent })).run(true);
+    expect(run.notices).toContain(CONVERSATION_PROVIDER_UNCONFIRMED_NOTICE);
+    expect(run.result).not.toHaveProperty("conversation_provider");
+    expect(run.result).toHaveProperty("config_path");
+  });
+
+  it("never creates or turns on a conversation config", async () => {
+    const storageRoot = await temporaryDirectory();
+    const path = join(storageRoot, CONVERSATION_CONFIG_FILE_NAME);
+    expect(await consentToConversationProvider(storageRoot, "openai")).toBe(
+      false,
+    );
+    await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    await writeFile(path, JSON.stringify({ schemaVersion: 1 }));
+    expect(await consentToConversationProvider(storageRoot, "openai")).toBe(
+      false,
+    );
+    expect(await readFile(path, "utf8")).toBe('{"schemaVersion":1}');
+  });
+});
+
 interface FixtureOverrides {
   readonly candidates?: readonly SetupTrustCandidate[];
   readonly conversationSources?: GuidedSetupDependencies["conversationSources"];
+  readonly conversationProvider?: SetupConversationProvider;
   readonly config?: Record<string, unknown>;
   readonly storageRoot?: string;
   readonly repositoryName?: string;
@@ -1141,6 +1302,9 @@ async function fixture(overrides: FixtureOverrides = {}) {
     ...(overrides.conversationSources === undefined
       ? {}
       : { conversationSources: overrides.conversationSources }),
+    ...(overrides.conversationProvider === undefined
+      ? {}
+      : { conversationProvider: overrides.conversationProvider }),
     initializeStorage: () => initializeStorage(storageRoot),
     prepareRepository,
     readTrustCandidates: async (_repository, config) =>

@@ -1,4 +1,7 @@
-import type { ConversationSourceSelection } from "./conversation-config.js";
+import type {
+  ConversationSourceSelection,
+  LoadedConversationConfig,
+} from "./conversation-config.js";
 import {
   canonicalizeJson,
   compareCodeUnits,
@@ -20,6 +23,7 @@ import {
   getLlmProviderDefinition,
   type EnabledLlmProviderMode,
 } from "./llm-provider-config.js";
+import { evaluateConversationProviderTransmission } from "./provider-transmission.js";
 import { resolveTypeSafeCredential } from "./jev-client.js";
 import type { RepositoryResolution } from "./repository-resolver.js";
 import type { SetupState, SetupStateStore } from "./setup-state-store.js";
@@ -84,6 +88,11 @@ export interface GuidedSetupResult {
     readonly claude_code: boolean;
     readonly codex: boolean;
   };
+  /** Present only when the conversation-provider stage was offered. */
+  readonly conversation_provider?: {
+    /** The mode consented to now, or null when the user declined. */
+    readonly consented_mode: EnabledLlmProviderMode | null;
+  };
   readonly resumed: boolean;
   readonly state_path: string;
   readonly storage_root: string;
@@ -126,6 +135,8 @@ export interface GuidedSetupDependencies {
   typesafeApiKeyAvailable?(): boolean;
   /** Offers the optional conversation-source stage when provided. */
   readonly conversationSources?: SetupConversationSources;
+  /** Offers the optional conversation-provider stage when provided. */
+  readonly conversationProvider?: SetupConversationProvider;
 }
 
 /** Local-only conversation ingest, offered once while no config exists. */
@@ -133,6 +144,13 @@ export interface SetupConversationSources {
   configured(): Promise<boolean>;
   /** False when a config appeared meanwhile and was left as it is. */
   enable(selection: ConversationSourceSelection): Promise<boolean>;
+}
+
+/** Consent to send conversation content to the configured LLM provider. */
+export interface SetupConversationProvider {
+  loadConfig(): Promise<LoadedConversationConfig>;
+  /** False when the config is no longer there or no longer enabled. */
+  consent(mode: EnabledLlmProviderMode): Promise<boolean>;
 }
 
 export const CONVERSATION_SOURCES_UNREADABLE_NOTICE =
@@ -152,6 +170,30 @@ export const CONVERSATION_SOURCES_RACED_NOTICE =
 
 export const CONVERSATION_SOURCES_NOTICE =
   "Optional: repo-knowledge can read your local Claude Code and Codex conversation logs to find instructions you repeat. Ingest runs locally: it stores only turns with correction signals, masked, in the private storage root, keeps the last assistant reply of each log (masked) with its read position for the next run, and sends nothing anywhere. Change or turn it off later in conversation-distillation.json.";
+
+export const CONVERSATION_PROVIDER_UNCONFIRMED_NOTICE =
+  "Setup could not confirm that the consent was saved in conversation-distillation.json. Check provider.allowConversationContentTransmission and provider.consentedMode there, or run repo-knowledge setup again.";
+
+/** Shows where the logs come from beside where their content would go. */
+function renderConversationProviderNotice(
+  config: LoadedConversationConfig["config"],
+  mode: EnabledLlmProviderMode,
+): string {
+  const { assistantContext, sources } = config;
+  // Turning a source off keeps what it stored, so both are always named.
+  const ingest = (source: { readonly enabled: boolean }) =>
+    source.enabled ? "ingest on" : "ingest off, but stored messages count";
+  return [
+    "Optional: repo-knowledge can distill the stored conversation instructions with your LLM provider.",
+    `  Conversation logs from: Claude Code (${ingest(sources.claudeCode)}), Codex (${ingest(sources.codex)})`,
+    `  Would be sent to: ${getLlmProviderDefinition(mode).displayName}`,
+    "Sent, after masking: your messages that carry correction signals, the rules and labels distilled from them, and existing rules to compare them with.",
+    assistantContext.enabled
+      ? `Also sent by default: the first ${String(assistantContext.maxCharacters)} characters (after masking) of the assistant message before each of them. Set assistantContext.enabled to false in conversation-distillation.json to leave it out.`
+      : "The assistant message before each of them is not sent: assistantContext is off.",
+    "Masking cannot recognize every secret. This consent is separate from the one for repository content, and covers this provider only.",
+  ].join("\n");
+}
 
 export type GuidedSetupErrorCode =
   | "SETUP_CONFIG_CONFLICT"
@@ -236,6 +278,10 @@ export class GuidedSetupService {
     const conversationSources = await this.configureConversationSources(prompt);
     const { repository, stateStore, storage } = resolution;
     const { config, selected, candidates } = trust;
+    const conversationProvider = await this.configureConversationProvider(
+      config,
+      prompt,
+    );
     const syncSummary = synced.summary;
 
     return {
@@ -243,6 +289,9 @@ export class GuidedSetupService {
       ...(conversationSources === null
         ? {}
         : { conversation_sources: conversationSources }),
+      ...(conversationProvider === null
+        ? {}
+        : { conversation_provider: conversationProvider }),
       doctor: finalDoctor.summary,
       initial_sync: {
         scope: {
@@ -334,6 +383,48 @@ export class GuidedSetupService {
       }
     }
     return { claude_code: claudeCode, codex };
+  }
+
+  /**
+   * The optional stage: offered while conversation ingest is on, a provider
+   * is configured, and its mode has no consent yet (so again after the mode
+   * changed). Declining writes nothing.
+   */
+  private async configureConversationProvider(
+    config: RepoKnowledgeConfig,
+    prompt: GuidedSetupPrompt,
+  ): Promise<{
+    readonly consented_mode: EnabledLlmProviderMode | null;
+  } | null> {
+    const provider = this.dependencies.conversationProvider;
+    const { mode } = config.llm;
+    if (provider === undefined || mode === "disabled") return null;
+    // An unreadable file was already reported by the sources stage.
+    const loaded = await provider.loadConfig().catch(() => null);
+    if (
+      loaded === null ||
+      !loaded.config.enabled ||
+      evaluateConversationProviderTransmission(config, loaded).allowed
+    ) {
+      return null;
+    }
+    prompt.notice?.(renderConversationProviderNotice(loaded.config, mode));
+    const accepted = await prompt.confirm({
+      defaultValue: false,
+      id: "conversations.provider",
+      message: `Send masked conversation content to ${getLlmProviderDefinition(mode).displayName}?`,
+    });
+    if (!accepted) return { consented_mode: null };
+    const saved = await runSetupActivity(
+      prompt,
+      "setup.conversation-provider",
+      "Saving the conversation provider consent",
+      () => provider.consent(mode),
+    ).catch(() => false);
+    if (saved) return { consented_mode: mode };
+    // An optional stage: the rest of setup has already succeeded.
+    prompt.notice?.(CONVERSATION_PROVIDER_UNCONFIRMED_NOTICE);
+    return null;
   }
 
   private async resolve(

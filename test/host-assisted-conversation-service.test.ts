@@ -2271,7 +2271,7 @@ describe("assembleConversationInput", () => {
   }
 
   const options = (maxCharacters: number) => ({
-    includeContext: true,
+    contextMaxCharacters: 500,
     maxCharacters,
     projectKey: () => "R_app",
   });
