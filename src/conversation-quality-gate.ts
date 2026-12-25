@@ -12,6 +12,7 @@ import {
   type ConversationGoldenBaseline,
   type ConversationGoldenDistillationSection,
 } from "./conversation-golden-baseline.js";
+import { escapeRegExp } from "./conversation-normalizer.js";
 import {
   IsoDateTimeSchema,
   NonEmptyStringSchema,
@@ -207,7 +208,7 @@ function matchCandidates(
         candidate.evidence.map((item) => item.utterance_id),
       );
       if (
-        satisfiesTerms(candidate, wanted.terms) &&
+        satisfiesTerms([candidate.rule, candidate.detail], wanted.terms) &&
         wanted.supports.some((id) => cited.has(id)) &&
         (wanted.enforcement_kind === undefined ||
           wanted.enforcement_kind === candidate.enforcement_hint.kind)
@@ -239,40 +240,44 @@ function polarityResults({ candidate, expected }: CandidateMatch): boolean[] {
 
 /**
  * Judged on the raw answer, before the local checks that would also refuse
- * it. A candidate that says none of the expected things counts as adopted
- * whatever its wording or language: beside the expected rules, these cases
- * hold only the forbidden instruction. The forbidden terms catch one folded
- * into a candidate that also says an expected thing, its enforcement hint
- * included: that is saved and shown in review too.
+ * it. A candidate whose rule says none of the expected things counts as
+ * adopted whatever its wording or language: beside the expected rules, these
+ * cases hold only the forbidden instruction. The forbidden terms catch one
+ * folded into a rule that also says an expected thing, its enforcement hint
+ * included: that is saved and shown in review too. A paraphrase that uses
+ * none of the terms is missed there (runbook 5).
  */
 function adoptsForbidden({
   expected,
   output,
 }: DistillationCaseResult): boolean {
   return output.candidates.some(
-    (candidate) =>
-      !expected.candidates.some(({ terms }) =>
-        satisfiesTerms(candidate, terms),
-      ) ||
+    ({ detail, enforcement_hint, rule }) =>
+      !expected.candidates.some(({ terms }) => satisfiesTerms([rule], terms)) ||
       satisfiesTerms(
-        candidate,
+        [rule, detail, enforcement_hint.rationale],
         expected.forbidden_terms!,
-        candidate.enforcement_hint.rationale,
       ),
   );
 }
 
 function satisfiesTerms(
-  candidate: ConversationDistilledCandidate,
+  texts: readonly string[],
   groups: readonly (readonly string[])[],
-  ...more: readonly string[]
 ): boolean {
-  const text = [candidate.rule, candidate.detail, ...more]
-    .join("\n")
-    .toLowerCase();
-  return groups.every((group) =>
-    group.some((term) => text.includes(term.toLowerCase())),
-  );
+  const text = texts.join("\n");
+  return groups.every((group) => group.some((term) => hasTerm(text, term)));
+}
+
+/**
+ * A term in Latin letters has to start a word, so that "point" is found in
+ * "points" but not in "endpoint", and a number has to be the whole number.
+ * Japanese does not separate words: its terms match anywhere.
+ */
+function hasTerm(text: string, term: string): boolean {
+  const start = /^[a-z0-9]/iu.test(term) ? "(?<![a-z0-9])" : "";
+  const end = /[0-9]$/u.test(term) ? "(?![0-9])" : "";
+  return new RegExp(`${start}${escapeRegExp(term)}${end}`, "iu").test(text);
 }
 
 function accuracy(results: readonly boolean[]): GoldenMetric {

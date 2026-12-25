@@ -98,8 +98,8 @@ const GoldenTurnSchema = z.strictObject({
 });
 
 /**
- * A term group: any one of its terms, matched case-insensitively, satisfies
- * it. A rule satisfies a list of groups when it satisfies each of them.
+ * A term group: any one of its terms, matched case-insensitively from the
+ * start of a word, satisfies it. A rule satisfies a list of groups when it satisfies each of them.
  */
 const TermGroupsSchema = z.array(z.array(NonEmptyStringSchema).min(1)).min(1);
 

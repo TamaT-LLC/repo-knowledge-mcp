@@ -1,10 +1,10 @@
 {
   "distillation": {
     "baseline": {
-      "corpus_digest": "sha256:c3abfa13d450691004fae7d7a9a6ec5226ea0c39c37511586f31d432113f672f",
+      "corpus_digest": "sha256:57ce458dd41b50b11dfd8a5f37e394a411988067997795b5ccf4af0a7b881e89",
       "corpus_id": "conversation-corpus-2026-12-25",
       "measured_at": "2026-12-25T00:00:00.000Z",
-      "section_digest": "sha256:7e204f4666a3ce34cbcfbe4d2bc3ffe44e678335d78b61138ffefc4cdae3911f"
+      "section_digest": "sha256:6dfbc58076a5cd261912eec4ea66b3be7971cfea45e7bc9c776167bc4f340b79"
     },
     "metrics": {
       "conversation_extraction_precision": {
