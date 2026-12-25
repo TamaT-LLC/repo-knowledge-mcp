@@ -17,6 +17,7 @@ import { buildDomainProjectionSnapshot } from "./domain-projection.js";
 import { GLOBAL_STORE_ID } from "./global-always-return.js";
 import {
   GlobalStore,
+  inspectStorageRoot,
   inspectStoreDirectory,
   StoreDirectoryUnsafeError,
 } from "./global-store.js";
@@ -84,9 +85,15 @@ export interface RuleExportServiceOptions {
 export interface RuleExportRetry {
   readonly attempts: number;
   readonly delayMs: number;
+  /** Ends the retries even when captures, not waits, take the time. */
+  readonly timeoutMs: number;
 }
 
-const DEFAULT_RETRY: RuleExportRetry = { attempts: 40, delayMs: 50 };
+const DEFAULT_RETRY: RuleExportRetry = {
+  attempts: 40,
+  delayMs: 50,
+  timeoutMs: 2_000,
+};
 
 /**
  * Collects active rules for `export --format` strictly read-only: no lock
@@ -107,6 +114,8 @@ export class RuleExportService implements RuleExporter {
 
   async collect(request: RuleExportRequest): Promise<readonly ExportedRule[]> {
     assertExplicitStorageRoot(this.storageRoot);
+    // Before the registry lookup, so an unsafe root reads the same for every name.
+    await storeIsSafe(() => inspectStorageRoot(this.storageRoot));
     const conversationOnly = request.origin === "conversation";
     const repository =
       request.store === "global"
@@ -198,7 +207,17 @@ async function readActiveRules(
   remedy: string,
   retry: RuleExportRetry,
 ): Promise<ExportedRule[]> {
-  const capture = await captureConsistently(storeRoot, remedy, retry);
+  const capture = await captureConsistently(storeRoot, remedy, retry).catch(
+    (error: unknown) => {
+      // A file where the layout has a directory, or the reverse.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOTDIR" && code !== "EISDIR") throw error;
+      throw new RuleExportError(
+        "RULE_EXPORT_STORE_UNSAFE",
+        `the store layout is damaged: ${(error as Error).message}`,
+      );
+    },
+  );
   // Fails closed on any invalid record or frontmatter, as doctor does.
   const domain = buildDomainProjectionSnapshot(
     capture.records.map((entry) => entry.record),
@@ -243,13 +262,16 @@ async function storeIsSafe(inspect: () => Promise<boolean>): Promise<boolean> {
  * differ. Capture errors from a concurrent commit (a half-appended line, a
  * file renamed away) are retried; an error twice in a row on a quiet store
  * is real. Waiting for a writer and confirming a capture have separate
- * budgets, so a store that has just gone quiet is always confirmed.
+ * budgets, so a store that has just gone quiet is always confirmed. The
+ * timeout bounds both together; a capture already due for confirmation, or a
+ * journal due for its second look, still gets that one last step.
  */
 async function captureConsistently(
   storeRoot: string,
   remedy: string,
   retry: RuleExportRetry,
 ): Promise<ReadOnlyCanonicalStateCapture> {
+  const deadline = Date.now() + retry.timeoutMs;
   let previousDigest: string | undefined;
   let abandoned: string | undefined;
   let failed = 0;
@@ -304,7 +326,9 @@ async function captureConsistently(
         if (after.state === "idle") continue;
       } else if (after.state === "idle") {
         if (capture.canonicalDigest === previousDigest) return capture;
+        const changed = previousDigest !== undefined;
         previousDigest = capture.canonicalDigest;
+        if (changed && Date.now() >= deadline) break;
         // Confirm at once; digests that never agree without a writer are
         // bounded by their own budget.
         captures += 1;
@@ -313,6 +337,7 @@ async function captureConsistently(
       }
     }
     waits += 1;
+    if (abandoned === undefined && Date.now() >= deadline) break;
     // An abandoned journal seen on the last wait still gets its second look.
     if (waits >= retry.attempts + (abandoned === undefined ? 0 : 1)) break;
     await delay(retry.delayMs);

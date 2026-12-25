@@ -27,6 +27,22 @@ export class StoreDirectoryUnsafeError extends Error {
   }
 }
 
+/** Read-only: is the storage root a real directory? A missing one reads as false. */
+export async function inspectStorageRoot(
+  storageRoot: string,
+): Promise<boolean> {
+  try {
+    if (!(await lstat(resolve(storageRoot))).isDirectory())
+      throw new StoreDirectoryUnsafeError(
+        "Storage root must be a real directory",
+      );
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
 /**
  * Read-only: is `<storageRoot>/<relativePath>` a real directory at exactly
  * that path, with no symbolic link anywhere below the storage root and none
@@ -40,10 +56,7 @@ export async function inspectStoreDirectory(
 ): Promise<boolean> {
   try {
     const root = resolve(storageRoot);
-    if (!(await lstat(root)).isDirectory())
-      throw new StoreDirectoryUnsafeError(
-        "Storage root must be a real directory",
-      );
+    if (!(await inspectStorageRoot(root))) return false;
     const parent = await realpath(root);
     const expected = join(parent, relativePath);
     const path = join(root, relativePath);

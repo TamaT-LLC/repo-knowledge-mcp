@@ -35,13 +35,23 @@ describe("guardBrokenPipe", () => {
     const stream = new FakeStream();
     const writer = guardBrokenPipe(stream);
     const failure = errnoError("ENOSPC");
+    writer.write("first\n");
 
     expect(() => stream.emit("error", failure)).toThrow(failure);
     expect(() => stream.emit("error", null)).toThrow();
     writer.write("still written\n");
 
     expect(writer.readerClosed).toBe(false);
-    expect(stream.chunks).toEqual(["still written\n"]);
+    expect(stream.chunks).toEqual(["first\n", "still written\n"]);
+  });
+
+  it("leaves stream errors to other owners until its first write", () => {
+    const stream = new FakeStream();
+    const writer = guardBrokenPipe(stream);
+
+    expect(stream.listenerCount("error")).toBe(0);
+    writer.write("first\n");
+    expect(stream.listenerCount("error")).toBe(1);
   });
 
   it("installs one listener per stream and shares its state", () => {
@@ -49,10 +59,12 @@ describe("guardBrokenPipe", () => {
     const first = guardBrokenPipe(stream);
     const second = guardBrokenPipe(stream);
 
+    first.write("first\n");
+    second.write("second\n");
     expect(second).toBe(first);
     expect(stream.listenerCount("error")).toBe(1);
     stream.emit("error", errnoError("EPIPE"));
     second.write("dropped\n");
-    expect(stream.chunks).toEqual([]);
+    expect(stream.chunks).toEqual(["first\n", "second\n"]);
   });
 });

@@ -63,7 +63,7 @@ vi.mock("../src/sqlite-projection.js", async (importOriginal) => {
   };
 });
 
-const FAST_RETRY = { attempts: 6, delayMs: 1 };
+const FAST_RETRY = { attempts: 6, delayMs: 1, timeoutMs: 60_000 };
 
 /** A lock file as a live writer (this test process) would leave it. */
 async function holdWriterLock(storeRoot: string, pid = process.pid) {
@@ -212,14 +212,15 @@ describe("RuleExportService", () => {
         store: "global",
       }),
     ).rejects.toMatchObject({ code: "CONFIG_PATH_UNSAFE" });
-    // The broad-directory guard protects permission changes, not reads.
+    // The broad-directory guard protects permission changes, not reads. It
+    // compares with process.cwd(), so that is what has to be the storage root.
     const home = await createRuleExportHome(temporaryDirectories);
-    expect(
-      await new RuleExportService({
-        cwd: home.storageRoot,
-        storageRoot: home.storageRoot,
-      }).collect({ origin: "all", store: "global" }),
-    ).toEqual(GLOBAL_RULES);
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(home.storageRoot);
+    try {
+      expect(await collect(home, { store: "global" })).toEqual(GLOBAL_RULES);
+    } finally {
+      cwd.mockRestore();
+    }
   });
 
   it("resolves a registered alias without touching the storage", async () => {
@@ -373,6 +374,39 @@ describe("RuleExportService", () => {
     },
   );
 
+  it.each([EXPORT_REPOSITORY, "owner/unknown"])(
+    "refuses a storage root that is a symbolic link before looking up %s",
+    async (repo) => {
+      const home = await createRuleExportHome(temporaryDirectories);
+      const moved = join(home.root, "outside");
+      await rename(home.storageRoot, moved);
+      await symlink(moved, home.storageRoot);
+
+      await expect(collect(home, { repo })).rejects.toMatchObject({
+        code: "RULE_EXPORT_STORE_UNSAFE",
+      });
+    },
+  );
+
+  it("reports a damaged store layout as unsafe instead of a raw file error", async () => {
+    const home = await createRuleExportHome(temporaryDirectories);
+    await rm(join(home.globalRoot, TRANSACTIONS_DIRECTORY), {
+      force: true,
+      recursive: true,
+    });
+    await writeFile(join(home.globalRoot, TRANSACTIONS_DIRECTORY), "");
+    await expect(collect(home, { store: "global" })).rejects.toMatchObject({
+      code: "RULE_EXPORT_STORE_UNSAFE",
+    });
+
+    await rm(join(home.globalRoot, TRANSACTIONS_DIRECTORY));
+    await openJournal(home.globalRoot);
+    await mkdir(join(home.globalRoot, CANONICAL_WRITE_LOCK_NAME));
+    await expect(collect(home, { store: "global" })).rejects.toMatchObject({
+      code: "RULE_EXPORT_STORE_UNSAFE",
+    });
+  });
+
   it("refuses an interrupted transaction (no live lock holder) and names the recovery command", async () => {
     const home = await createRuleExportHome(temporaryDirectories);
     await openJournal(home.repositoryRoot);
@@ -443,7 +477,7 @@ describe("RuleExportService", () => {
       if (polls === 6) await finishWriter(root);
     };
     const exporter = new RuleExportService({
-      retry: { attempts: 2, delayMs: 1 },
+      retry: { attempts: 2, delayMs: 1, timeoutMs: 60_000 },
       storageRoot: home.storageRoot,
     });
 
@@ -470,7 +504,7 @@ describe("RuleExportService", () => {
       if (polls === 7) await finishWriter(root);
     };
     const exporter = new RuleExportService({
-      retry: { attempts: 2, delayMs: 1 },
+      retry: { attempts: 2, delayMs: 1, timeoutMs: 60_000 },
       storageRoot: home.storageRoot,
     });
 
@@ -511,6 +545,33 @@ describe("RuleExportService", () => {
       // The projection sorts and deduplicates scope patterns.
       scope: ["lib/sql/*.ts", "src/db/**"],
     });
+  });
+
+  it("stops rereading a changing store at the timeout, before its other budgets", async () => {
+    const home = await createRuleExportHome(temporaryDirectories);
+    capture.changing = true;
+
+    await expect(
+      new RuleExportService({
+        retry: { attempts: 1_000, delayMs: 1, timeoutMs: 0 },
+        storageRoot: home.storageRoot,
+      }).collect({ origin: "all", store: "global" }),
+    ).rejects.toMatchObject({ code: "RULE_EXPORT_STORE_BUSY" });
+    // The first capture always gets its confirmation.
+    expect(capture.calls).toBe(2);
+  });
+
+  it("stops waiting for a live writer at the timeout", async () => {
+    const home = await createRuleExportHome(temporaryDirectories);
+    await startWriter(home.globalRoot);
+
+    await expect(
+      new RuleExportService({
+        // One delay would outlast the test.
+        retry: { attempts: 1_000, delayMs: 600_000, timeoutMs: 0 },
+        storageRoot: home.storageRoot,
+      }).collect({ origin: "all", store: "global" }),
+    ).rejects.toMatchObject({ code: "RULE_EXPORT_STORE_BUSY" });
   });
 
   it("refuses a store whose consecutive captures never agree", async () => {
@@ -660,7 +721,7 @@ describe("RuleExportService", () => {
     await writeFile(join(home.globalRoot, "events", "broken.jsonl"), "{");
     // With no writer to wait for, the retry must not sleep at all.
     const exporter = new RuleExportService({
-      retry: { attempts: 3, delayMs: 60_000 },
+      retry: { attempts: 3, delayMs: 60_000, timeoutMs: 180_000 },
       storageRoot: home.storageRoot,
     });
 
@@ -741,40 +802,67 @@ describe("renderRuleExport", () => {
     );
   });
 
-  it("escapes an unclosed backtick in a scoped rule so it pairs with no scope backtick", () => {
-    const line = (text: string, scope: string[]) =>
-      render("claude-md", "repository", [
-        { ...rule("repoPlain"), rule: text, scope },
-      ]).split("\n")[3];
+  const line = (text: string, scope: string[] = []) =>
+    render("claude-md", "repository", [
+      { ...rule("repoPlain"), rule: text, scope },
+    ]).split("\n")[3];
 
-    // A lone backtick in the rule must pair neither with the fence nor with
-    // a backtick inside the scope pattern.
-    expect(line("use `foo", ["src/**"])).toBe(
-      "- use \\`foo（適用範囲: `src/**`）",
+  it("names the paths of a scoped rule first, in code spans no backtick can close", () => {
+    expect(line(RULES.repoPlain, ["src/db/**", "a`b", "x<!--y"])).toBe(
+      `- （適用範囲: \`src/db/**\`, \`\` a\`b \`\`, \`x&lt;!--y\`）${RULES.repoPlain}`,
     );
-    expect(line("use `foo", ["src/`bar"])).toBe(
-      "- use \\`foo（適用範囲: `` src/`bar ``）",
-    );
-    // A code span the rule closes itself is kept; only the unclosed run is escaped.
-    expect(line("run `npm ci` then ``x", ["a`b"])).toBe(
-      "- run `npm ci` then \\`\\`x（適用範囲: `` a`b ``）",
-    );
-    // An already escaped backtick stays a literal and opens nothing.
-    expect(line("keep \\`as is", ["src/**"])).toBe(
-      "- keep \\`as is（適用範囲: `src/**`）",
-    );
-    // An unscoped rule is left as stored.
-    expect(line("use `foo", [])).toBe("- use `foo");
   });
 
-  it("names the paths of a scoped rule in code spans no backtick can close", () => {
-    const block = render("claude-md", "repository", [
-      { ...rule("repoPlain"), scope: ["src/db/**", "a`b", "x<!--y"] },
-    ]);
+  it("keeps the text of a scoped rule as stored, whatever its backticks and links hold", () => {
+    for (const text of [
+      "use `foo",
+      "see <https://example.com/`guide> first",
+      'use <span title="`">x</span> `b`',
+      "[docs]: https://example.test/x",
+    ]) {
+      expect(line(text, ["src/**"])).toBe(`- （適用範囲: \`src/**\`）${text}`);
+    }
+  });
 
-    expect(block.split("\n")[3]).toBe(
-      `- ${RULES.repoPlain}（適用範囲: \`src/db/**\`, \`\` a\`b \`\`, \`x&lt;!--y\`）`,
+  it("renders a blank scope as a closed code span", () => {
+    expect(line("Rule", [" ", "a``b"])).toBe(
+      "- （適用範囲: ` `, ``` a``b ```）Rule",
     );
+  });
+
+  it.each([
+    ["link reference definition", "[docs]: https://example.test/x"],
+    ["thematic break with the list marker", "--"],
+    ["thematic break", "***"],
+    ["underscore break", "_ _ _"],
+    ["code fence", "```js"],
+    ["tilde fence", "~~~"],
+    ["heading", "# Title"],
+    ["quote", "> quoted"],
+    ["nested list", "- item"],
+    ["task checkbox", "[x] done"],
+  ])("escapes a leading %s in an unscoped rule", (_name, text) => {
+    expect(line(text)).toBe(`- \\${text}`);
+  });
+
+  it("escapes a leading ordered list marker at its delimiter", () => {
+    expect(line("1. first")).toBe("- 1\\. first");
+    expect(line("2) second")).toBe("- 2\\) second");
+  });
+
+  it.each([
+    "`npm ci` を使う",
+    "```js``` inline",
+    "**must** hold",
+    "*emphasis* first",
+    "[docs](https://example.test/) を読む",
+    "<https://example.com/`guide>",
+    "-x flag",
+    "#123 を参照",
+    "3.5 以上",
+    "__init__.py を置く",
+  ])("leaves inline syntax at the start of an unscoped rule: %s", (text) => {
+    expect(line(text)).toBe(`- ${text}`);
   });
 
   it("counts rules whose rule or scope text had to be escaped", () => {
@@ -858,6 +946,7 @@ describe("neutralizeExportedRuleText", () => {
     ["ESC sequences", "\u001b[31mred\u001b[0m", "[31mred [0m"],
     ["C1 control", "a\u009bb", "a b"],
     ["surrounding whitespace", "  \n rule \t ", "rule"],
+    ["full-width space", "日本語\u3000ルール", "日本語\u3000ルール"],
   ])("%s", (_name, input, expected) => {
     expect(neutralizeExportedRuleText(input)).toBe(expected);
   });

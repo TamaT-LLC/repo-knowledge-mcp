@@ -241,7 +241,8 @@ export interface RenderedRuleExport {
  * for CLAUDE.md, a note for AGENTS.md (Codex reads no Claude Code hooks).
  * Marker attributes come from validated enums, never from rule text. A
  * scoped rule names its paths, so pasting it does not widen it to the whole
- * repository.
+ * repository; the paths come first, so no backtick in the rule text can pair
+ * with theirs.
  */
 export function renderRuleExport(
   format: RuleExportFormat,
@@ -257,8 +258,8 @@ export function renderRuleExport(
     if ([text, ...scope].some((entry) => entry.escaped)) neutralized += 1;
     const item =
       scope.length === 0
-        ? `- ${text.value}`
-        : `- ${escapeUnclosedBackticks(text.value)}（適用範囲: ${scope.map((entry) => codeSpan(entry.value)).join(", ")}）`;
+        ? `- ${escapeLeadingBlockSyntax(text.value)}`
+        : `- （適用範囲: ${scope.map((entry) => codeSpan(entry.value)).join(", ")}）${text.value}`;
     (rule.hook ? hook : prose).push(item);
   }
   const lines = [
@@ -278,8 +279,13 @@ export function renderRuleExport(
   return { block: `${lines.join("\n")}\n`, neutralized };
 }
 
-/** Wraps neutralized text in a code span whose fence no backtick run in it can close. */
+/**
+ * Wraps neutralized text in a code span whose fence no backtick run in it can
+ * close. Blank text becomes a one-space span: an empty one would be two bare
+ * backticks, which can pair with a later span.
+ */
 function codeSpan(value: string): string {
+  if (value === "") return "` `";
   const longestRun = longestBacktickRun(value);
   const fence = "`".repeat(longestRun + 1);
   const padding = longestRun > 0 ? " " : "";
@@ -287,56 +293,30 @@ function codeSpan(value: string): string {
 }
 
 /**
- * Escapes each backtick run that CommonMark would leave unclosed, so it cannot
- * pair with a backtick inside a scope code span later on the same line. Code
- * spans the text closes itself are kept. CommonMark scans left to right: a
- * backslash escapes the next character outside a code span, and a run opens a
- * span only if a later run of the same length closes it.
+ * Markdown that would make a list item's text a block of its own: a heading,
+ * quote, nested list, thematic break, code fence, task checkbox, or link
+ * reference definition (which would also redirect links outside the block).
  */
-function escapeUnclosedBackticks(text: string): string {
-  let result = "";
-  let index = 0;
-  while (index < text.length) {
-    const character = text[index]!;
-    if (character === "\\" && index + 1 < text.length) {
-      result += text.slice(index, index + 2);
-      index += 2;
-      continue;
-    }
-    if (character !== "`") {
-      result += character;
-      index += 1;
-      continue;
-    }
-    const runEnd = backtickRunEnd(text, index);
-    const closing = closingRunStart(text, runEnd, runEnd - index);
-    if (closing === -1) {
-      result += "\\`".repeat(runEnd - index);
-      index = runEnd;
-    } else {
-      const spanEnd = closing + (runEnd - index);
-      result += text.slice(index, spanEnd);
-      index = spanEnd;
-    }
-  }
-  return result;
-}
+const LEADING_BLOCK_SYNTAX = [
+  /^#{1,6}(?: |$)/u,
+  /^>/u,
+  /^[-+*](?: |$)/u,
+  /^-[- ]*$/u,
+  /^\*[* ]*$/u,
+  /^_[_ ]*$/u,
+  /^`{3,}[^`]*$/u,
+  /^~{3}/u,
+  /^\[[ xX]\] /u,
+  /^\[(?:[^\\[\]]|\\.)+\]:/u,
+];
 
-function backtickRunEnd(text: string, start: number): number {
-  let end = start;
-  while (text[end] === "`") end += 1;
-  return end;
-}
-
-/** Start of the next backtick run of exactly `length`, or -1; backslashes are literal in a span. */
-function closingRunStart(text: string, from: number, length: number): number {
-  let index = text.indexOf("`", from);
-  while (index !== -1) {
-    const end = backtickRunEnd(text, index);
-    if (end - index === length) return index;
-    index = text.indexOf("`", end);
+/** Escapes the start of single-line text that would otherwise not render as a paragraph. */
+function escapeLeadingBlockSyntax(text: string): string {
+  if (LEADING_BLOCK_SYNTAX.some((syntax) => syntax.test(text))) {
+    return `\\${text}`;
   }
-  return -1;
+  // An ordered list marker is escaped at its delimiter; digits have no escape.
+  return text.replace(/^(\d{1,9})(?=[.)](?: |$))/u, "$1\\");
 }
 
 /** Strings that could open, close, or forge a block in the paste target. */
@@ -358,7 +338,7 @@ interface NeutralizedText {
 function neutralizeExportedText(value: string): NeutralizedText {
   const flattened = value
     .replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, "")
-    .replace(/[\p{Cc}\s]+/gu, " ")
+    .replace(/[\p{Cc}\u2028\u2029]+/gu, " ")
     .trim();
   const neutralized = flattened
     .replace(/<(?=!--)/gu, "&lt;")
