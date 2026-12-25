@@ -211,16 +211,17 @@ async function inspectLocalRepository(
   report.add(await inspectRepositoryPermissions(absolutePath));
   await inspectTransactions(report, absolutePath, currentName);
   const canonical = await inspectCanonicalState(
-    report,
     absolutePath,
     repoId,
     currentName,
   );
-  await inspectSqliteProjection(
-    report,
-    absolutePath,
-    canonical,
-    repoId,
-    currentName,
+  report.add(
+    ...canonical.checks,
+    ...(await inspectSqliteProjection(
+      absolutePath,
+      canonical.value,
+      repoId,
+      currentName,
+    )),
   );
 }

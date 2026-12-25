@@ -3,6 +3,8 @@ import {
   chmod,
   mkdir,
   mkdtemp,
+  readFile,
+  readdir,
   realpath,
   rename,
   rm,
@@ -17,12 +19,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { initializeStorage, parseRepoKnowledgeConfig } from "../src/config.js";
 import {
+  inspectCanonicalState,
+  inspectTransactions,
+} from "../src/doctor/checks-canonical.js";
+import {
   bindLocalRepository,
   inspectGithub,
   inspectGithubRepository,
   inspectRegistry,
+  inspectRepositoryPermissions,
   resolveDoctorTarget,
 } from "../src/doctor/checks-github.js";
+import {
+  inspectSqliteProjection,
+  PROJECTION_MISMATCH_CHECKS,
+} from "../src/doctor/checks-projection.js";
 import {
   checkRuntime,
   checkTransmissionConfiguration,
@@ -30,8 +41,14 @@ import {
   inspectSqliteFeatures,
   inspectStorage,
 } from "../src/doctor/checks-runtime.js";
-import { type DoctorCheck } from "../src/doctor/report-builder.js";
+import {
+  DoctorReportBuilder,
+  type DoctorCheck,
+} from "../src/doctor/report-builder.js";
+import { ModelPlaneKnowledgeService } from "../src/model-plane-knowledge-service.js";
+import { PROJECTION_SCHEMA_VERSION } from "../src/sqlite-projection.js";
 import { repositoryStorageId } from "../src/repository-registry.js";
+import { CanonicalTransactionStore } from "../src/canonical-transaction-store.js";
 
 const REPOSITORY = "owner/repository";
 const REPO_ID = "R_repository";
@@ -686,6 +703,442 @@ describe("target reports", () => {
   });
 });
 
+describe("canonical reports", () => {
+  it("explains a healthy repository", async () => {
+    const { inspect, root } = await repository();
+    const { checks, value } = await inspect();
+
+    expect(value).not.toBeNull();
+    expect(render(checks.slice(1), root)).toMatchInlineSnapshot(`
+      "pass canonical.permissions: Canonical files are regular mode-600 files.
+        at <root>
+      pass canonical.domain: Canonical records reduce to a valid domain state.
+        at <root>
+      pass canonical.repo_identity: Canonical repo_id values match the registry binding.
+        at <root>
+      pass canonical.orphan_evidence: Every evidence item references an existing knowledge document.
+        at <root>
+      pass canonical.derived_counts: Any explicitly stored derived metadata agrees with canonical events.
+        at <root>"
+    `);
+    expect(checks[0]).toEqual({
+      details: {
+        canonical_digest: value!.capture.canonicalDigest,
+        knowledge: 1,
+        records: 0,
+      },
+      id: "canonical.files",
+      message:
+        "Canonical Markdown and JSONL are complete, unique, and structurally valid.",
+      path: root,
+      status: "pass",
+    });
+    expect(
+      render([await inspectRepositoryPermissions(root)], root),
+    ).toMatchInlineSnapshot(`
+      "pass repository.permissions: Repository storage directory has mode 700.
+        at <root>"
+    `);
+  });
+
+  it("explains a repository directory that is not private", async () => {
+    const { root } = await repository();
+    await chmod(root, 0o755);
+    const checks = [
+      await inspectRepositoryPermissions(root),
+      await inspectRepositoryPermissions(join(root, "none")),
+    ];
+
+    expect(render(checks, root)).toMatchInlineSnapshot(`
+      "fail repository.permissions: Repository storage must be a mode-700 real directory.
+        at <root>
+        fix: Inspect ownership, remove symlinks, and run chmod 700 <root>.
+        {"mode":"0755"}
+      fail repository.permissions: Repository storage directory is missing or unreadable.
+        at <root>/none
+        {"error":"ENOENT"}"
+    `);
+  });
+
+  it("explains a log line that is not a record", async () => {
+    const { inspect, root } = await repository();
+    await writeLog(root, "events/broken.jsonl", ["not JSON"]);
+
+    const { checks, value } = await inspect();
+
+    expect(value).toBeNull();
+    expect(render(checks, root)).toMatchInlineSnapshot(`
+      "fail canonical.files: Canonical Markdown or JSONL is invalid.
+        at <root>/events/broken.jsonl
+        fix: Restore or repair the reported canonical file, then run repo-knowledge reindex owner/repository.
+        {"error":"Invalid canonical JSONL at events/broken.jsonl:1: invalid JSON"}
+      warn canonical.permissions: Check was skipped because canonical file capture failed.
+      warn canonical.domain: Check was skipped because canonical file capture failed.
+      warn canonical.repo_identity: Check was skipped because canonical file capture failed.
+      warn canonical.orphan_evidence: Check was skipped because canonical file capture failed.
+      warn canonical.derived_counts: Check was skipped because canonical file capture failed."
+    `);
+  });
+
+  it("explains a record that does not fit the domain", async () => {
+    const { inspect, root } = await repository();
+    await writeLog(root, "events/fine.jsonl", [
+      record("evt_fine", "Unknown", {}),
+    ]);
+    await writeLog(root, "events/jobs.jsonl", [
+      record("evt_orphan", "DistillationJobLeased", { job_id: "job_none" }),
+    ]);
+
+    const { checks, value } = await inspect();
+
+    expect(value).toBeNull();
+    expect(
+      render(
+        checks.filter((item) => item.id !== "canonical.files"),
+        root,
+      ),
+    ).toMatchInlineSnapshot(`
+      "pass canonical.permissions: Canonical files are regular mode-600 files.
+        at <root>
+      fail canonical.domain: Canonical records do not reduce to a valid domain state.
+        at <root>/events/jobs.jsonl
+        fix: Repair or restore the reported canonical source, then run repo-knowledge reindex owner/repository.
+        {"error":"Invalid DistillationJobLeased projection record evt_orphan: DISTILL_JOB_NOT_FOUND: event references job job_none before creation"}
+      warn canonical.repo_identity: Check was skipped because canonical domain reduction failed.
+      warn canonical.orphan_evidence: Check was skipped because canonical domain reduction failed.
+      warn canonical.derived_counts: Check was skipped because canonical domain reduction failed."
+    `);
+  });
+
+  it("explains files that are exposed and hold another repository's data", async () => {
+    const { inspect, root } = await repository("R_other");
+    const path = await writeLog(root, "events/other.jsonl", [
+      record("evt_other", "Unknown", { repo_id: "R_third" }),
+    ]);
+    await chmod(path, 0o644);
+
+    const { checks, value } = await inspect();
+
+    expect(value).not.toBeNull();
+    const about = ["canonical.permissions", "canonical.repo_identity"];
+    expect(
+      render(
+        checks.filter((item) => about.includes(item.id)),
+        root,
+      ).replaceAll(/kn_\w+/gu, "<knowledge>"),
+    ).toMatchInlineSnapshot(`
+      "fail canonical.permissions: One or more canonical files have unsafe type or permissions.
+        at <root>/events/other.jsonl
+        fix: Replace symlinks with trusted regular files and set canonical file modes to 600.
+        {"invalid":[{"mode":"0644","path":"events/other.jsonl"}]}
+      fail canonical.repo_identity: Canonical data contains a different repository ID.
+        at <root>/knowledge/<knowledge>.md
+        fix: Do not rewrite IDs automatically; restore data into the correct registry-bound store.
+        {"mismatches":[{"actual":"R_other","expected":"R_repository","path":"knowledge/<knowledge>.md"},{"actual":"R_third","expected":"R_repository","path":"events/other.jsonl","record_id":"evt_other"}]}"
+    `);
+  });
+
+  it("explains evidence without knowledge and outdated derived metadata", async () => {
+    const { inspect, root } = await repository();
+    const [name] = await readdir(join(root, "knowledge"));
+    const path = join(root, "knowledge", name!);
+    const markdown = await readFile(path, "utf8");
+    await writeFile(
+      path,
+      markdown.replace(/^---\n/u, "---\nevidence_count: 5\n"),
+    );
+    const originator = {
+      actor_kind: "user",
+      comment_id: "comment",
+      login: "reviewer",
+      provider: "human",
+      trust: "trusted",
+    };
+    const orphan = {
+      actors: [originator],
+      comment_ids: ["comment"],
+      content_fingerprint: `sha256:${"a".repeat(64)}`,
+      eligible_for_count: true,
+      evidence_id: "ev_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      knowledge_id: "kn_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      observed_at: "2026-08-06T00:00:00.000Z",
+      occurrence_key: "kn_01ARZ3NDEKTSV4RRFFQ69G5FAV:thread",
+      originator,
+      pr_number: 7,
+      repo_id: REPO_ID,
+      sources: ["human"],
+      state_fingerprint: `sha256:${"b".repeat(64)}`,
+      status: "active",
+      thread_id: "thread",
+    };
+    await writeLog(root, "events/evidence.jsonl", [
+      record("evt_1", "EvidenceCreated", orphan),
+    ]);
+
+    const { checks } = await inspect();
+
+    const about = ["canonical.orphan_evidence", "canonical.derived_counts"];
+    expect(
+      render(
+        checks.filter((item) => about.includes(item.id)),
+        root,
+      ).replaceAll(name!, "<knowledge>.md"),
+    ).toMatchInlineSnapshot(`
+      "fail canonical.orphan_evidence: Evidence references missing knowledge, commonly caused by direct Markdown deletion.
+        at <root>/events/evidence.jsonl
+        fix: Restore the deleted knowledge Markdown from backup or version control; prefer status transitions over direct deletion.
+        {"orphaned":[{"evidence_id":"ev_01ARZ3NDEKTSV4RRFFQ69G5FAV","knowledge_id":"kn_01ARZ3NDEKTSV4RRFFQ69G5FAV","path":"events/evidence.jsonl","thread_id":"thread"}]}
+      warn canonical.derived_counts: Stored derived metadata differs from event-derived values.
+        at <root>/knowledge/<knowledge>.md
+        fix: Run repo-knowledge reconcile owner/repository --write-derived-metadata after reviewing canonical events.
+        {"mismatches":[{"actual":5,"expected":0,"field":"evidence_count","path":"knowledge/<knowledge>.md"}]}"
+    `);
+  });
+
+  it("explains transactions that were left behind", async () => {
+    const { root } = await repository();
+    const report = async () => {
+      const builder = new DoctorReportBuilder();
+      await inspectTransactions(builder, root, REPOSITORY);
+      return render(builder.build().checks, root);
+    };
+
+    expect(await report()).toMatchInlineSnapshot(`
+      "pass canonical.transactions: No unresolved canonical transactions exist.
+        at <root>/transactions"
+    `);
+    await mkdir(join(root, "transactions", "txn_b"));
+    await writeFile(join(root, "transactions", "txn_a"), "");
+    expect(await report()).toMatchInlineSnapshot(`
+      "fail canonical.transactions: Unresolved or malformed canonical transaction entries remain.
+        at <root>/transactions
+        fix: Run repo-knowledge reindex owner/repository to invoke canonical recovery. If it reports RECOVERY_CONFLICT or UNRECOVERABLE_TRANSACTION, restore the affected target or staged payload before retrying.
+        {"unresolved":[{"kind":"unexpected-entry","name":"txn_a"},{"kind":"transaction","name":"txn_b"}]}"
+    `);
+    await rm(join(root, "transactions"), { recursive: true });
+    await writeFile(join(root, "transactions"), "");
+    expect(await report()).toMatchInlineSnapshot(`
+      "fail canonical.transactions: Transaction journal could not be inspected.
+        at <root>/transactions
+        {"error":"ENOTDIR"}"
+    `);
+  });
+});
+
+describe("projection reports", () => {
+  const inspect = (root: string) =>
+    inspectSqliteProjection(root, null, REPO_ID, REPOSITORY);
+  /** The projection's bytes, changed and put back. */
+  const rewrite = async (root: string, change: (bytes: Buffer) => Buffer) => {
+    const path = join(root, "index.sqlite");
+    await writeFile(path, change(await readFile(path)));
+  };
+
+  it("closes the snapshot it compared", async () => {
+    const { root } = await repository();
+    const close = vi.spyOn(Database.prototype, "close");
+
+    await inspect(root);
+
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("explains a healthy, a missing, and an exposed projection", async () => {
+    const { root } = await repository();
+    const [journal, projection] = await inspect(root);
+    expect(projection).toMatchObject({ status: "pass" });
+    expect(render([journal!], root)).toMatchInlineSnapshot(`
+      "pass sqlite.journal: SQLite is private, WAL-backed, fully checkpointed, and passes quick_check.
+        at <root>/index.sqlite
+        {"journal_mode":"wal","pending_wal_bytes":0,"quick_check":"ok"}"
+    `);
+
+    await chmod(join(root, "index.sqlite"), 0o644);
+    const exposed = await inspect(root);
+    expect(exposed.map((item) => item.status)).toEqual(["fail", "pass"]);
+    expect(render(exposed.slice(0, 1), root)).toMatchInlineSnapshot(`
+      "fail sqlite.journal: index.sqlite must be a mode-600 regular file.
+        at <root>/index.sqlite
+        fix: Run chmod 600 <root>/index.sqlite, then reindex if integrity checks fail.
+        {"mode":"0644"}"
+    `);
+
+    await rm(join(root, "index.sqlite"));
+    expect(render(await inspect(root), root)).toMatchInlineSnapshot(`
+      "fail sqlite.journal: SQLite projection does not exist.
+        at <root>/index.sqlite
+        fix: Run repo-knowledge reindex owner/repository.
+      warn sqlite.projection: Projection metadata could not be checked without index.sqlite.
+        at <root>/index.sqlite"
+    `);
+  });
+
+  it("explains a projection file it cannot open", async () => {
+    const { root } = await repository();
+    const path = join(root, "index.sqlite");
+    await rename(path, `${path}.real`);
+    await symlink(`${path}.real`, path);
+
+    expect(render(await inspect(root), root)).toMatchInlineSnapshot(`
+      "fail sqlite.journal: index.sqlite must be a mode-600 regular file.
+        at <root>/index.sqlite
+        fix: Run chmod 600 <root>/index.sqlite, then reindex if integrity checks fail.
+        {"mode":"0777"}
+      fail sqlite.journal: SQLite projection could not be read without mutation.
+        at <root>/index.sqlite
+        fix: Restore access to index.sqlite, then run repo-knowledge reindex owner/repository.
+        {"error":"ELOOP"}
+      warn sqlite.projection: Projection metadata could not be read.
+        at <root>/index.sqlite"
+    `);
+  });
+
+  it.each([
+    ["the write version", 18],
+    ["the read version", 19],
+  ])("does not take a database for WAL-backed by half: %s", async (_, at) => {
+    const { root } = await repository();
+    await rewrite(root, (bytes) => {
+      bytes[at] = 1;
+      return bytes;
+    });
+
+    const [first] = await inspect(root);
+
+    expect(first).toMatchObject({ status: "fail" });
+  });
+
+  it("explains a rollback-journal projection", async () => {
+    const { root } = await repository();
+    await rewrite(root, (bytes) => bytes.fill(1, 18, 20));
+
+    const [journal, projection] = await inspect(root);
+
+    expect(projection).toMatchObject({ status: "pass" });
+    expect(render([journal!], root)).toMatchInlineSnapshot(`
+      "fail sqlite.journal: SQLite journal mode, checkpoint state, or integrity is invalid.
+        at <root>/index.sqlite
+        fix: Run repo-knowledge reindex owner/repository.
+        {"journal_mode":"rollback-or-invalid","pending_wal_bytes":0,"quick_check":"ok"}"
+    `);
+  });
+
+  it("explains a WAL that is still pending", async () => {
+    const { root } = await repository();
+    await writeFile(join(root, "index.sqlite-wal"), "frames");
+    expect(render(await inspect(root), root)).toMatchInlineSnapshot(`
+      "fail sqlite.journal: SQLite journal mode, checkpoint state, or integrity is invalid.
+        at <root>/index.sqlite
+        fix: Run repo-knowledge reindex owner/repository.
+        {"journal_mode":"wal","pending_wal_bytes":6,"quick_check":"ok"}
+      warn sqlite.projection: Projection comparison was skipped because the main database snapshot may not include WAL frames.
+        at <root>/index.sqlite
+        fix: Stop repository writers, allow SQLite to checkpoint, then rerun doctor before deciding whether reindex is necessary.
+        {"pending_wal_bytes":6}"
+    `);
+  });
+
+  it("explains a file that is not a database", async () => {
+    const { root } = await repository();
+    await rewrite(root, () => Buffer.from("not a database"));
+    expect(render(await inspect(root), root)).toMatchInlineSnapshot(`
+      "fail sqlite.projection: SQLite projection schema or metadata could not be inspected.
+        at <root>/index.sqlite
+        fix: Run repo-knowledge reindex owner/repository.
+        {"error":"file is not a database"}"
+    `);
+
+    await rewrite(root, () => Buffer.alloc(8_192, "SQLite format 3\0"));
+    expect(render(await inspect(root), root)).toMatchInlineSnapshot(`
+      "fail sqlite.projection: SQLite projection schema or metadata could not be inspected.
+        at <root>/index.sqlite
+        fix: Run repo-knowledge reindex owner/repository.
+        {"error":"file is not a database"}"
+    `);
+  });
+
+  it("explains a database without the projection's tables", async () => {
+    const { root } = await repository();
+    const path = join(root, "index.sqlite");
+    await rm(path);
+    new Database(path).close();
+    await chmod(path, 0o600);
+    const database = new Database(path);
+    database.pragma("journal_mode = WAL");
+    database.exec("CREATE TABLE other (id)");
+    database.close();
+
+    const checks = await inspect(root);
+
+    expect(checks.map((item) => item.status)).toEqual(["pass", "fail"]);
+    expect(render(checks.slice(1), root)).toMatchInlineSnapshot(`
+      "fail sqlite.projection: SQLite projection schema or metadata could not be inspected.
+        at <root>/index.sqlite
+        fix: Run repo-knowledge reindex owner/repository.
+        {"error":"no such table: projection_meta"}"
+    `);
+  });
+
+  it("names what the projection's metadata gets wrong", async () => {
+    const { inspect: canonical } = await repository();
+    const { value } = await canonical();
+    const log = (id: string) => ({
+      lineSha256: "",
+      record: { ...record("evt_1", "Unknown", {}), transaction_id: id },
+      targetPath: "events/a.jsonl",
+    });
+    const database = new Database(":memory:");
+    const mismatches = (
+      meta: Record<string, string | null>,
+      transactions: readonly string[],
+      knowledge = value!.capture.knowledge,
+    ) =>
+      PROJECTION_MISMATCH_CHECKS.slice(0, 2).flatMap((check) =>
+        check.inspect({
+          canonical: {
+            capture: {
+              canonicalDigest: "digest",
+              knowledge,
+              records: transactions.map(log),
+            },
+            domain: value!.domain,
+          },
+          database,
+          meta: {
+            canonical_digest: "digest",
+            index_dirty: "false",
+            last_committed_transaction_id: "txn_2",
+            schema_version: PROJECTION_SCHEMA_VERSION,
+            ...meta,
+          },
+          repoId: REPO_ID,
+        }),
+      );
+    const unset = { last_committed_transaction_id: null };
+
+    expect(mismatches({}, ["txn_1", "txn_2"])).toEqual([]);
+    expect(mismatches({ schema_version: "0" }, [])).toEqual([
+      {
+        actual: "0",
+        expected: PROJECTION_SCHEMA_VERSION,
+        field: "schema_version",
+      },
+    ]);
+    const field = "last_committed_transaction_id";
+    expect(mismatches({}, ["txn_3", "txn_1"])).toEqual([
+      { actual: "txn_2", expected: "at least txn_3", field },
+    ]);
+    expect(mismatches(unset, ["txn_1"], [])).toEqual([
+      { actual: null, expected: "at least txn_1", field },
+    ]);
+    expect(mismatches(unset, [])).toEqual([
+      { actual: null, expected: "a committed transaction id", field },
+    ]);
+    expect(mismatches(unset, [], [])).toEqual([]);
+    database.close();
+  });
+});
+
 const HEALTHY = { auth: true, cli: true, graphql: true };
 
 type GhFailures = Readonly<Record<string, string>>;
@@ -745,6 +1198,50 @@ async function writeRegistry(root: string, repositories: unknown) {
     JSON.stringify({ repositories, schemaVersion: 1 }),
     { mode: 0o600 },
   );
+}
+
+async function writeLog(
+  root: string,
+  path: string,
+  lines: readonly unknown[],
+): Promise<string> {
+  await mkdir(join(root, path, ".."), { recursive: true });
+  const text = lines.map((line) =>
+    typeof line === "string" ? line : JSON.stringify(line),
+  );
+  await writeFile(join(root, path), `${text.join("\n")}\n`, { mode: 0o600 });
+  return join(root, path);
+}
+
+function record(id: string, type: string, payload: unknown) {
+  return {
+    payload,
+    record_id: id,
+    record_type: type,
+    recorded_at: "2026-08-06T00:00:00.000Z",
+    schema_version: 1 as const,
+    transaction_id: "txn_1",
+  };
+}
+
+/** A repository holding one knowledge document, bound as `REPO_ID`. */
+async function repository(repoId = REPO_ID) {
+  const root = await temporaryDirectory();
+  await new ModelPlaneKnowledgeService({
+    repo: REPOSITORY,
+    repoId,
+    repository: new CanonicalTransactionStore(root),
+  }).addKnowledge({
+    category: "architecture",
+    detail: "Detail",
+    rule: "Rule",
+    scope: ["src/**"],
+    severity: "must",
+  });
+  return {
+    inspect: () => inspectCanonicalState(root, REPO_ID, REPOSITORY),
+    root,
+  };
 }
 
 /** One block per check, with the test's own directory left out. */

@@ -66,12 +66,6 @@ export function asObject(value: unknown): Record<string, unknown> {
   return value;
 }
 
-export function asOptionalObject(
-  value: unknown,
-): Record<string, unknown> | null {
-  return isRecord(value) ? value : null;
-}
-
 const CountRowSchema = z.object({ count: z.number() });
 
 /** Reads the `count` column of a `SELECT count(*) AS count` row. */

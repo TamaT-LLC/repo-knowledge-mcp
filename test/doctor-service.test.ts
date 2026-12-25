@@ -36,7 +36,6 @@ import {
   PROJECTION_MISMATCH_CHECKS,
   createProjectionConsistencyContext,
 } from "../src/doctor/checks-projection.js";
-import { DoctorReportBuilder } from "../src/doctor/report-builder.js";
 
 const REPOSITORY = "owner/repository";
 const REPOSITORY_ID = "R_repository";
@@ -293,9 +292,7 @@ describe("RepoKnowledgeDoctor", () => {
 
   it("runs projection consistency checks through isolated seams", async () => {
     const fixture = await createFixture();
-    const report = new DoctorReportBuilder();
-    const canonical = await inspectCanonicalState(
-      report,
+    const { value: canonical } = await inspectCanonicalState(
       fixture.repositoryRoot,
       REPOSITORY_ID,
       REPOSITORY,

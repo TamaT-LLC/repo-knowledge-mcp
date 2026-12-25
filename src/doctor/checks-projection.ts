@@ -3,6 +3,7 @@ import { lstat, open, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 
 import Database from "better-sqlite3";
+import { z } from "zod";
 
 import { canonicalizeJson, compareCodeUnits } from "../canonical.js";
 import type { DomainProjectionSnapshot } from "../domain-projection.js";
@@ -11,8 +12,15 @@ import {
   type ReadOnlyCanonicalStateCapture,
 } from "../sqlite-projection.js";
 import type { CanonicalInspection } from "./checks-canonical.js";
-import { DoctorReportBuilder, type DoctorCheck } from "./report-builder.js";
-import { errorCode, errorMessage, octal } from "./util.js";
+import type { DoctorCheck, DoctorInspection } from "./report-builder.js";
+import {
+  countFromRow,
+  errorCode,
+  errorMessage,
+  isPrivateFile,
+  octal,
+  permissionBits,
+} from "./util.js";
 
 interface ProjectionDiagnosticContext {
   readonly canonical: CanonicalInspection | null;
@@ -44,6 +52,10 @@ export interface ProjectionConsistencyContext {
   readonly repoId: string;
 }
 
+const ProjectionMetaRowsSchema = z.array(
+  z.object({ key: z.string(), value: z.string() }),
+);
+
 type ProjectionMismatch = Readonly<Record<string, unknown>>;
 type ProjectionMismatchCheckId =
   | "derived_counts"
@@ -56,23 +68,6 @@ interface ProjectionMismatchCheck {
   inspect(context: ProjectionConsistencyContext): readonly ProjectionMismatch[];
 }
 
-/** Preserves diagnostic insertion order until the complete phase is emitted. */
-class ProjectionDiagnosticResultBuilder {
-  readonly #checks: DoctorCheck[] = [];
-
-  add(check: DoctorCheck): void {
-    this.#checks.push(check);
-  }
-
-  appendTo(report: DoctorReportBuilder): void {
-    for (const check of this.#checks) report.add(check);
-  }
-
-  build(): readonly DoctorCheck[] {
-    return [...this.#checks];
-  }
-}
-
 export const PROJECTION_MISMATCH_CHECKS = [
   { id: "schema_meta", inspect: inspectSchemaAndMeta },
   { id: "repository_identity", inspect: inspectRepositoryIdentity },
@@ -81,164 +76,177 @@ export const PROJECTION_MISMATCH_CHECKS = [
 ] as const satisfies readonly ProjectionMismatchCheck[];
 
 export async function inspectSqliteProjection(
-  report: DoctorReportBuilder,
   repositoryRoot: string,
   canonical: CanonicalInspection | null,
   repoId: string,
   repository: string,
-): Promise<void> {
+): Promise<readonly DoctorCheck[]> {
   const context = Object.freeze({
     canonical,
     path: join(repositoryRoot, "index.sqlite"),
     repoId,
     repository,
   });
-  const results = new ProjectionDiagnosticResultBuilder();
+  const read = await readProjectionFile(context);
+  if (read.value === null) return read.checks;
+  const opened = openProjectionSnapshot(context, read.value);
+  if (opened.value === null) return [...read.checks, ...opened.checks];
   try {
-    const file = await inspectProjectionFile(context, results);
-    if (file === null) return;
-    const database = openProjectionSnapshot(context, file, results);
-    if (database === null) return;
-    try {
-      inspectOpenProjection(context, file, database, results);
-    } finally {
-      database.close();
-    }
+    return [
+      ...read.checks,
+      ...inspectOpenProjection(context, read.value, opened.value),
+    ];
   } finally {
-    results.appendTo(report);
+    opened.value.close();
   }
 }
 
-async function inspectProjectionFile(
+async function readProjectionFile(
   context: ProjectionDiagnosticContext,
-  results: ProjectionDiagnosticResultBuilder,
-): Promise<ProjectionFileInspection | null> {
-  const handle = await openProjectionFileHandle(context, results);
-  if (handle === null) return null;
-  let permission = 0;
+): Promise<DoctorInspection<ProjectionFileInspection | null>> {
+  const opened = await openProjectionFileHandle(context);
+  if (opened.value === null) return { ...opened, value: null };
+  let checks: readonly DoctorCheck[] = [];
+  let permission: number;
   let databaseBytes: Buffer;
   try {
-    permission = inspectProjectionFileMode(
-      context,
-      await handle.stat(),
-      results,
-    );
-    databaseBytes = await handle.readFile();
+    const metadata = await opened.value.stat();
+    permission = permissionBits(metadata);
+    checks = projectionFileModeChecks(context, metadata);
+    databaseBytes = await opened.value.readFile();
   } catch (error) {
-    addUnreadableProjectionChecks(context, error, results);
-    return null;
+    return {
+      checks: [...checks, ...unreadableProjectionChecks(context, error)],
+      value: null,
+    };
   } finally {
-    await handle.close();
+    await opened.value.close();
   }
   const sqliteHeader = databaseBytes
     .subarray(0, 16)
     .equals(Buffer.from("SQLite format 3\0", "binary"));
-  const walHeader =
-    sqliteHeader && databaseBytes[18] === 2 && databaseBytes[19] === 2;
-  const walPath = `${context.path}-wal`;
-  let pendingWalBytes = 0;
-  let walInspectionError: string | null = null;
+  return {
+    checks,
+    value: Object.freeze({
+      databaseBytes,
+      permission,
+      sqliteHeader,
+      walHeader:
+        sqliteHeader && databaseBytes[18] === 2 && databaseBytes[19] === 2,
+      ...(await inspectPendingWal(context.path)),
+    }),
+  };
+}
+
+async function inspectPendingWal(
+  databasePath: string,
+): Promise<
+  Pick<ProjectionFileInspection, "pendingWalBytes" | "walInspectionError">
+> {
   try {
-    pendingWalBytes = (await lstat(walPath)).size;
+    const { size } = await lstat(`${databasePath}-wal`);
+    return { pendingWalBytes: size, walInspectionError: null };
   } catch (error) {
-    if (errorCode(error) !== "ENOENT") {
-      walInspectionError = errorCode(error);
-    }
+    const code = errorCode(error);
+    return {
+      pendingWalBytes: 0,
+      walInspectionError: code === "ENOENT" ? null : code,
+    };
   }
-  return Object.freeze({
-    databaseBytes,
-    pendingWalBytes,
-    permission,
-    sqliteHeader,
-    walHeader,
-    walInspectionError,
-  });
 }
 
 async function openProjectionFileHandle(
   context: ProjectionDiagnosticContext,
-  results: ProjectionDiagnosticResultBuilder,
-): Promise<FileHandle | null> {
+): Promise<DoctorInspection<FileHandle | null>> {
   try {
-    return await open(context.path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    return {
+      checks: [],
+      value: await open(
+        context.path,
+        constants.O_RDONLY | constants.O_NOFOLLOW,
+      ),
+    };
   } catch (error) {
     let metadata: Stats;
     try {
       metadata = await lstat(context.path);
     } catch {
-      addMissingProjectionChecks(context, results);
-      return null;
+      return { checks: missingProjectionChecks(context), value: null };
     }
-    inspectProjectionFileMode(context, metadata, results);
-    addUnreadableProjectionChecks(context, error, results);
-    return null;
+    return {
+      checks: [
+        ...projectionFileModeChecks(context, metadata),
+        ...unreadableProjectionChecks(context, error),
+      ],
+      value: null,
+    };
   }
 }
 
-function inspectProjectionFileMode(
+/** Reports a projection file that is not private; a private one adds nothing. */
+function projectionFileModeChecks(
   context: ProjectionDiagnosticContext,
   metadata: Stats,
-  results: ProjectionDiagnosticResultBuilder,
-): number {
-  const permission = metadata.mode & 0o777;
-  if (!metadata.isFile() || metadata.isSymbolicLink() || permission !== 0o600) {
-    results.add({
-      details: { mode: octal(permission) },
+): readonly DoctorCheck[] {
+  if (isPrivateFile(metadata)) return [];
+  return [
+    {
+      details: { mode: octal(permissionBits(metadata)) },
       id: "sqlite.journal",
       message: "index.sqlite must be a mode-600 regular file.",
       path: context.path,
       remedy: `Run chmod 600 ${context.path}, then reindex if integrity checks fail.`,
       status: "fail",
-    });
-  }
-  return permission;
+    },
+  ];
 }
 
-function addMissingProjectionChecks(
+function missingProjectionChecks(
   context: ProjectionDiagnosticContext,
-  results: ProjectionDiagnosticResultBuilder,
-): void {
-  results.add({
-    id: "sqlite.journal",
-    message: "SQLite projection does not exist.",
-    path: context.path,
-    remedy: `Run repo-knowledge reindex ${context.repository}.`,
-    status: "fail",
-  });
-  results.add({
-    id: "sqlite.projection",
-    message: "Projection metadata could not be checked without index.sqlite.",
-    path: context.path,
-    status: "warn",
-  });
+): readonly DoctorCheck[] {
+  return [
+    {
+      id: "sqlite.journal",
+      message: "SQLite projection does not exist.",
+      path: context.path,
+      remedy: `Run repo-knowledge reindex ${context.repository}.`,
+      status: "fail",
+    },
+    {
+      id: "sqlite.projection",
+      message: "Projection metadata could not be checked without index.sqlite.",
+      path: context.path,
+      status: "warn",
+    },
+  ];
 }
 
-function addUnreadableProjectionChecks(
+function unreadableProjectionChecks(
   context: ProjectionDiagnosticContext,
   error: unknown,
-  results: ProjectionDiagnosticResultBuilder,
-): void {
-  results.add({
-    details: { error: errorCode(error) },
-    id: "sqlite.journal",
-    message: "SQLite projection could not be read without mutation.",
-    path: context.path,
-    remedy: `Restore access to index.sqlite, then run repo-knowledge reindex ${context.repository}.`,
-    status: "fail",
-  });
-  results.add({
-    id: "sqlite.projection",
-    message: "Projection metadata could not be read.",
-    path: context.path,
-    status: "warn",
-  });
+): readonly DoctorCheck[] {
+  return [
+    {
+      details: { error: errorCode(error) },
+      id: "sqlite.journal",
+      message: "SQLite projection could not be read without mutation.",
+      path: context.path,
+      remedy: `Restore access to index.sqlite, then run repo-knowledge reindex ${context.repository}.`,
+      status: "fail",
+    },
+    {
+      id: "sqlite.projection",
+      message: "Projection metadata could not be read.",
+      path: context.path,
+      status: "warn",
+    },
+  ];
 }
 
 function openProjectionSnapshot(
   context: ProjectionDiagnosticContext,
   file: ProjectionFileInspection,
-  results: ProjectionDiagnosticResultBuilder,
-): Database.Database | null {
+): DoctorInspection<Database.Database | null> {
   // A WAL-format database cannot be deserialized directly. Flip only the
   // private in-memory snapshot to rollback format; the on-disk projection is
   // never opened. Pending WAL frames gate projection comparison later.
@@ -248,63 +256,79 @@ function openProjectionSnapshot(
     snapshotBytes[19] = 1;
   }
   try {
-    return new Database(snapshotBytes, { readonly: true });
+    return {
+      checks: [],
+      value: new Database(snapshotBytes, { readonly: true }),
+    };
   } catch (error) {
-    if (file.permission === 0o600) {
-      results.add({
-        details: {
-          error: errorMessage(error),
-          sqlite_header: file.sqliteHeader,
-          ...(file.walInspectionError === null
-            ? {}
-            : { wal_error: file.walInspectionError }),
-        },
-        id: "sqlite.journal",
-        message: "SQLite journal state or database header is invalid.",
-        path: context.path,
-        remedy: `Run repo-knowledge reindex ${context.repository}.`,
-        status: "fail",
-      });
-    }
-    results.add({
-      details: { error: errorMessage(error) },
-      id: "sqlite.projection",
-      message: "SQLite projection snapshot could not be opened read-only.",
+    return {
+      checks: unopenableProjectionChecks(context, file, error),
+      value: null,
+    };
+  }
+}
+
+function unopenableProjectionChecks(
+  context: ProjectionDiagnosticContext,
+  file: ProjectionFileInspection,
+  error: unknown,
+): readonly DoctorCheck[] {
+  const projection: DoctorCheck = {
+    details: { error: errorMessage(error) },
+    id: "sqlite.projection",
+    message: "SQLite projection snapshot could not be opened read-only.",
+    path: context.path,
+    remedy: `Run repo-knowledge reindex ${context.repository}.`,
+    status: "fail",
+  };
+  if (file.permission !== 0o600) return [projection];
+  return [
+    {
+      details: {
+        error: errorMessage(error),
+        sqlite_header: file.sqliteHeader,
+        ...(file.walInspectionError === null
+          ? {}
+          : { wal_error: file.walInspectionError }),
+      },
+      id: "sqlite.journal",
+      message: "SQLite journal state or database header is invalid.",
       path: context.path,
       remedy: `Run repo-knowledge reindex ${context.repository}.`,
       status: "fail",
-    });
-    return null;
-  }
+    },
+    projection,
+  ];
 }
 
 function inspectOpenProjection(
   context: ProjectionDiagnosticContext,
   file: ProjectionFileInspection,
   database: Database.Database,
-  results: ProjectionDiagnosticResultBuilder,
-): void {
+): readonly DoctorCheck[] {
+  let journal: readonly DoctorCheck[] = [];
   try {
     const quickCheck = String(
       database.pragma("quick_check", { simple: true }),
     ).toLowerCase();
-    const journal = inspectProjectionJournal(context, file, quickCheck);
-    if (journal !== null) results.add(journal);
-    const comparisonGate = inspectProjectionComparisonGate(context, file);
-    if (comparisonGate !== null) {
-      results.add(comparisonGate);
-      return;
-    }
-    results.add(inspectProjectionConsistency(context, database));
+    journal = inspectProjectionJournal(context, file, quickCheck);
+    return [
+      ...journal,
+      inspectProjectionComparisonGate(context, file) ??
+        inspectProjectionConsistency(context, database),
+    ];
   } catch (error) {
-    results.add({
-      details: { error: errorMessage(error) },
-      id: "sqlite.projection",
-      message: "SQLite projection schema or metadata could not be inspected.",
-      path: context.path,
-      remedy: `Run repo-knowledge reindex ${context.repository}.`,
-      status: "fail",
-    });
+    return [
+      ...journal,
+      {
+        details: { error: errorMessage(error) },
+        id: "sqlite.projection",
+        message: "SQLite projection schema or metadata could not be inspected.",
+        path: context.path,
+        remedy: `Run repo-knowledge reindex ${context.repository}.`,
+        status: "fail",
+      },
+    ];
   }
 }
 
@@ -312,42 +336,44 @@ function inspectProjectionJournal(
   context: ProjectionDiagnosticContext,
   file: ProjectionFileInspection,
   quickCheck: string,
-): DoctorCheck | null {
-  if (file.permission !== 0o600) return null;
+): readonly DoctorCheck[] {
+  if (file.permission !== 0o600) return [];
   const journalOk =
     file.walHeader &&
     file.pendingWalBytes === 0 &&
     file.walInspectionError === null &&
     quickCheck === "ok";
-  return journalOk
-    ? {
-        details: {
-          journal_mode: "wal",
-          pending_wal_bytes: file.pendingWalBytes,
-          quick_check: quickCheck,
+  return [
+    journalOk
+      ? {
+          details: {
+            journal_mode: "wal",
+            pending_wal_bytes: file.pendingWalBytes,
+            quick_check: quickCheck,
+          },
+          id: "sqlite.journal",
+          message:
+            "SQLite is private, WAL-backed, fully checkpointed, and passes quick_check.",
+          path: context.path,
+          status: "pass",
+        }
+      : {
+          details: {
+            journal_mode: file.walHeader ? "wal" : "rollback-or-invalid",
+            pending_wal_bytes: file.pendingWalBytes,
+            quick_check: quickCheck,
+            ...(file.walInspectionError === null
+              ? {}
+              : { wal_error: file.walInspectionError }),
+          },
+          id: "sqlite.journal",
+          message:
+            "SQLite journal mode, checkpoint state, or integrity is invalid.",
+          path: context.path,
+          remedy: `Run repo-knowledge reindex ${context.repository}.`,
+          status: "fail",
         },
-        id: "sqlite.journal",
-        message:
-          "SQLite is private, WAL-backed, fully checkpointed, and passes quick_check.",
-        path: context.path,
-        status: "pass",
-      }
-    : {
-        details: {
-          journal_mode: file.walHeader ? "wal" : "rollback-or-invalid",
-          pending_wal_bytes: file.pendingWalBytes,
-          quick_check: quickCheck,
-          ...(file.walInspectionError === null
-            ? {}
-            : { wal_error: file.walInspectionError }),
-        },
-        id: "sqlite.journal",
-        message:
-          "SQLite journal mode, checkpoint state, or integrity is invalid.",
-        path: context.path,
-        remedy: `Run repo-knowledge reindex ${context.repository}.`,
-        status: "fail",
-      };
+  ];
 }
 
 function inspectProjectionComparisonGate(
@@ -429,100 +455,96 @@ function runProjectionMismatchChecks(
 function inspectSchemaAndMeta(
   context: ProjectionConsistencyContext,
 ): readonly ProjectionMismatch[] {
-  const mismatches: ProjectionMismatch[] = [];
-  if (context.meta.schema_version !== PROJECTION_SCHEMA_VERSION) {
-    mismatches.push({
+  return [
+    {
       actual: context.meta.schema_version,
       expected: PROJECTION_SCHEMA_VERSION,
       field: "schema_version",
-    });
-  }
-  if (context.meta.index_dirty !== "false") {
-    mismatches.push({
+    },
+    {
       actual: context.meta.index_dirty,
       expected: "false",
       field: "index_dirty",
-    });
-  }
-  return mismatches;
+    },
+  ].filter(({ actual, expected }) => actual !== expected);
 }
 
 function inspectRepositoryIdentity(
   context: ProjectionConsistencyContext,
 ): readonly ProjectionMismatch[] {
-  const mismatches: ProjectionMismatch[] = [];
-  if (context.canonical === null) return mismatches;
+  if (context.canonical === null) return [];
+  const { capture } = context.canonical;
+  const digestMismatch = {
+    actual: context.meta.canonical_digest,
+    expected: capture.canonicalDigest,
+    field: "canonical_digest",
+  };
+  return [
+    ...(digestMismatch.actual === digestMismatch.expected
+      ? []
+      : [digestMismatch]),
+    ...checkpointMismatches(
+      capture,
+      context.meta.last_committed_transaction_id,
+    ),
+  ];
+}
 
-  if (
-    context.meta.canonical_digest !== context.canonical.capture.canonicalDigest
-  ) {
-    mismatches.push({
-      actual: context.meta.canonical_digest,
-      expected: context.canonical.capture.canonicalDigest,
-      field: "canonical_digest",
-    });
+/** The checkpoint must exist and reach the latest canonical transaction. */
+function checkpointMismatches(
+  capture: ReadOnlyCanonicalStateCapture,
+  checkpoint: string | null,
+): readonly ProjectionMismatch[] {
+  const floor = latestCanonicalTransactionId(capture);
+  const field = "last_committed_transaction_id";
+  if (checkpoint === null) {
+    const hasCanonicalState =
+      capture.knowledge.length > 0 || capture.records.length > 0;
+    return hasCanonicalState
+      ? [
+          {
+            actual: null,
+            expected:
+              floor === null
+                ? "a committed transaction id"
+                : `at least ${floor}`,
+            field,
+          },
+        ]
+      : [];
   }
-
-  const checkpointFloor = latestCanonicalTransactionId(
-    context.canonical.capture,
-  );
-  const checkpoint = context.meta.last_committed_transaction_id;
-  const hasCanonicalState =
-    context.canonical.capture.knowledge.length > 0 ||
-    context.canonical.capture.records.length > 0;
-  if (hasCanonicalState && checkpoint === null) {
-    mismatches.push({
-      actual: null,
-      expected:
-        checkpointFloor === null
-          ? "a committed transaction id"
-          : `at least ${checkpointFloor}`,
-      field: "last_committed_transaction_id",
-    });
-  } else if (
-    checkpointFloor !== null &&
-    checkpoint !== null &&
-    compareCodeUnits(checkpoint, checkpointFloor) < 0
-  ) {
-    mismatches.push({
-      actual: checkpoint,
-      expected: `at least ${checkpointFloor}`,
-      field: "last_committed_transaction_id",
-    });
-  }
-  return mismatches;
+  return floor !== null && compareCodeUnits(checkpoint, floor) < 0
+    ? [{ actual: checkpoint, expected: `at least ${floor}`, field }]
+    : [];
 }
 
 function inspectDerivedCounts(
   context: ProjectionConsistencyContext,
 ): readonly ProjectionMismatch[] {
-  const mismatches: ProjectionMismatch[] = [];
-  if (context.canonical !== null) {
-    compareProjectionCounts(context.database, context.canonical, mismatches);
-  }
-  return mismatches;
+  return context.canonical === null
+    ? []
+    : findProjectionCountMismatches(context.database, context.canonical);
 }
 
 function inspectKnowledgeConsistency(
   context: ProjectionConsistencyContext,
 ): readonly ProjectionMismatch[] {
-  const mismatches: ProjectionMismatch[] = [];
-  if (context.canonical !== null) {
-    compareProjectedKnowledge(
-      context.database,
-      context.canonical.domain,
-      context.repoId,
-      mismatches,
-    );
-  }
-  return mismatches;
+  return context.canonical === null
+    ? []
+    : findProjectedKnowledgeMismatches(
+        context.database,
+        context.canonical.domain,
+        context.repoId,
+      );
 }
 
 function readProjectionMeta(database: Database.Database): ProjectionMeta {
   const rows = database
     .prepare("SELECT key, value FROM projection_meta ORDER BY key")
-    .all() as Array<{ key: string; value: string }>;
-  const values = new Map(rows.map((row) => [row.key, row.value]));
+    .all();
+  const values = new Map(
+    ProjectionMetaRowsSchema.parse(rows).map((row) => [row.key, row.value]),
+  );
   return {
     canonical_digest: values.get("canonical_digest") ?? null,
     index_dirty: values.get("index_dirty") ?? null,
@@ -543,12 +565,11 @@ function latestCanonicalTransactionId(
   }, null);
 }
 
-function compareProjectionCounts(
+function findProjectionCountMismatches(
   database: Database.Database,
   canonical: CanonicalInspection,
-  mismatches: ProjectionMismatch[],
-): void {
-  const expected = new Map<string, number>([
+): readonly ProjectionMismatch[] {
+  const expectedCounts: readonly (readonly [string, number])[] = [
     ["canonical_records", canonical.capture.records.length],
     ["knowledge_documents", canonical.capture.knowledge.length],
     ["knowledge", canonical.domain.knowledge.length],
@@ -561,38 +582,30 @@ function compareProjectionCounts(
     ["revision_proposals", canonical.domain.revisionProposals.length],
     ["submission_receipts", canonical.domain.submissionReceipts.length],
     ["outcomes", canonical.domain.outcomes.length],
-  ]);
-  for (const [table, count] of expected) {
-    const row = database
-      .prepare(`SELECT count(*) AS count FROM ${table}`)
-      .get() as { count: number };
-    if (row.count !== count) {
-      mismatches.push({ actual: row.count, expected: count, table });
-    }
-  }
+  ];
+  return expectedCounts
+    .map(([table, expected]) => ({
+      actual: countFromRow(
+        database.prepare(`SELECT count(*) AS count FROM ${table}`).get(),
+      ),
+      expected,
+      table,
+    }))
+    .filter(({ actual, expected }) => actual !== expected);
 }
 
-function compareProjectedKnowledge(
+function findProjectedKnowledgeMismatches(
   database: Database.Database,
   domain: DomainProjectionSnapshot,
   repoId: string,
-  mismatches: ProjectionMismatch[],
-): void {
+): readonly ProjectionMismatch[] {
   const rows = database
     .prepare(
       `SELECT id, repo_id, evidence_count, violation_count, applied_count,
               not_applicable_count, false_positive_count
        FROM knowledge WHERE repo_id = ? ORDER BY id`,
     )
-    .all(repoId) as Array<{
-    applied_count: number;
-    evidence_count: number;
-    false_positive_count: number;
-    id: string;
-    not_applicable_count: number;
-    repo_id: string;
-    violation_count: number;
-  }>;
+    .all(repoId);
   const expected = domain.knowledge
     .filter((item) => item.repoId === repoId)
     .map((item) => ({
@@ -604,7 +617,7 @@ function compareProjectedKnowledge(
       repo_id: item.repoId,
       violation_count: item.violationCount,
     }));
-  if (canonicalizeJson(rows) !== canonicalizeJson(expected)) {
-    mismatches.push({ actual: rows, expected, table: "knowledge counts" });
-  }
+  return canonicalizeJson(rows) === canonicalizeJson(expected)
+    ? []
+    : [{ actual: rows, expected, table: "knowledge counts" }];
 }
