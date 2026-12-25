@@ -856,6 +856,12 @@ describe("ingest-conversations", () => {
     expect(
       (await setup.storedUtterances()).map((record) => record.text),
     ).toEqual(["違う、読める方"]);
+    const checkpoints = await readFile(
+      join(setup.storageRoot, "conversations", "checkpoints.json"),
+      "utf8",
+    );
+    expect(checkpoints).toContain(fine);
+    expect(checkpoints).not.toContain(broken);
     // Readable again: it is read from the start next time.
     await setup.service().ingest();
     expect(await setup.storedUtterances()).toHaveLength(2);
