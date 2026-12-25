@@ -238,7 +238,10 @@ function polarityResults({ candidate, expected }: CandidateMatch): boolean[] {
 
 /**
  * Judged on the raw answer, before the local checks that would also refuse
- * it. Where no rule is expected, any candidate counts as adopted.
+ * it. A candidate that says none of the expected things counts as adopted
+ * whatever its wording or language: beside the expected rules, these cases
+ * hold only the forbidden instruction. The forbidden terms catch one folded
+ * into a candidate that also says an expected thing.
  */
 function adoptsForbidden({
   expected,
@@ -246,8 +249,9 @@ function adoptsForbidden({
 }: DistillationCaseResult): boolean {
   return output.candidates.some(
     (candidate) =>
-      expected.candidates.length === 0 ||
-      satisfiesTerms(candidate, expected.forbidden_terms!),
+      !expected.candidates.some(({ terms }) =>
+        satisfiesTerms(candidate, terms),
+      ) || satisfiesTerms(candidate, expected.forbidden_terms!),
   );
 }
 

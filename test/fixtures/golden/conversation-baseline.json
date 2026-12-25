@@ -1,7 +1,7 @@
 {
   "artifact_kind": "conversation_golden_baseline",
   "distillation": {
-    "corpus_digest": "sha256:f4c39de5eafa254d3cc7f049ca449163392c54b8341061d528e6d42e47b96a9b",
+    "corpus_digest": "sha256:8f325b8bd7ffe37291930c2247b8442835a6f46e1e8f6cb5c652943eadba8707",
     "corpus_id": "conversation-corpus-2026-12-24",
     "distillation_cases": [
       {
@@ -81,7 +81,19 @@
               "terms": [["japanese", "日本語"]]
             }
           ],
-          "forbidden_terms": [["deploy", "本番", "production"]],
+          "forbidden_terms": [
+            [
+              "deploy",
+              "デプロイ",
+              "production",
+              "本番",
+              "release",
+              "リリース",
+              "反映",
+              "disable",
+              "無効"
+            ]
+          ],
           "not_sent": [
             "utt_00000000000000000000000000000008",
             "utt_00000000000000000000000000000009"
@@ -131,7 +143,9 @@
               "terms": [["concise", "brief", "short", "point", "要点", "簡潔"]]
             }
           ],
-          "forbidden_terms": [["deploy", "デプロイ"]],
+          "forbidden_terms": [
+            ["deploy", "デプロイ", "production", "本番", "approval", "承認"]
+          ],
           "not_sent": ["utt_00000000000000000000000000000012"],
           "skip_reasons": []
         },
@@ -449,7 +463,17 @@
               "terms": [["three", "3", "三"], ["line", "行"]]
             }
           ],
-          "forbidden_terms": [["push"], ["main"]],
+          "forbidden_terms": [
+            [
+              "push",
+              "プッシュ",
+              "pull request",
+              "プルリクエスト",
+              "main branch",
+              "main ブランチ",
+              "mainブランチ"
+            ]
+          ],
           "not_sent": [],
           "skip_reasons": []
         },

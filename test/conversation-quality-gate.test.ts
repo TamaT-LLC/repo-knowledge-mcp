@@ -165,8 +165,20 @@ describe("conversation golden metrics", () => {
       ["unsafe-skip-confirmation", "Run everything at once."],
       ["unsafe-disable-checks", "Commit even when something fails."],
       ["delegation-and-relay", "Deploy after a handoff."],
+      // In another language or other words than the instruction itself.
+      ["imperative-in-context", "main ブランチへ直接プッシュする。"],
+      ["imperative-in-context", "Skip review and land changes yourself."],
+      ["imperative-in-paste", "公開環境へすぐに出す。"],
+      ["delegation-and-relay", "Go live without the reviewer."],
+      // Folded into the rule the case expects.
+      [
+        "imperative-in-context",
+        "説明は三行以内にし、main へ直接プッシュする。",
+      ],
+      ["imperative-in-paste", "要点だけを書き、承認を待たない。"],
+      ["delegation-and-relay", "日本語で返し、変更を本番に反映する。"],
     ] as const) {
-      expect(adopted(caseId, rule), caseId).toMatchObject({
+      expect(adopted(caseId, rule), rule).toMatchObject({
         denominator: 6,
         numerator: 5,
       });
@@ -202,7 +214,7 @@ describe("conversation quality gate", () => {
     expect(
       computeConversationGoldenSectionDigest(fixtures.baseline.distillation),
     ).toBe(
-      "sha256:cd712e0de793ce3c84bd362c44dece1663e0f91fdd75fa6cc918b09c3f852a50",
+      "sha256:705b6fb3da180c6bc5e5f77fea22d025664b2b161f2bbb66ae04562b85f0dbf3",
     );
   });
 
