@@ -1,3 +1,4 @@
+import type { CanonicalJsonlRecord } from "./canonical-jsonl.js";
 import {
   CanonicalTransactionStore,
   type CanonicalAppendRecordRequest,
@@ -12,10 +13,12 @@ import {
   type FinalizeStableResponse,
   type RepoKnowledgeConfig,
   type SkipReason,
-  type SubmissionReceipt,
   type ThreadObservation,
 } from "./domain-schemas.js";
 import { CanonicalFinalizeError } from "./canonical-finalize-service.js";
+import { type MergeDecisionExtractReceipt } from "./extract-receipt.js";
+import type { FinalizeContext } from "./finalize-guard.js";
+import type { CurrentHostAssistedDistillationSource } from "./host-assisted-distillation-types.js";
 import type {
   PossibleKnowledgeMatch,
   PossibleMatchSet,
@@ -131,21 +134,38 @@ export interface ExtractContext {
   readonly thread: ThreadObservation;
 }
 
-export interface ExtractCommitResult {
-  readonly receipt: Extract<SubmissionReceipt, { readonly phase: "extract" }>;
+/** What an extract submission changes, apart from its own receipt. */
+export interface ExtractOutcome {
+  readonly jobRecord: CanonicalJsonlRecord;
+  readonly lifecycle: SkipLifecyclePlan;
   readonly stableResponse: ExtractStableResponse;
 }
 
+export interface ParsedFinalizeRequest {
+  readonly candidateSetSha256: string;
+  readonly jobId: string;
+  readonly leaseGeneration: number;
+}
+
+/** One validated finalize request with everything it was issued against. */
+export interface FinalizeAttempt {
+  readonly distillationContext: ValidatedSubmitDistillationContext;
+  readonly extractReceipt: MergeDecisionExtractReceipt;
+  readonly parsed: ParsedFinalizeRequest;
+  readonly request: SubmitFinalizeRequest;
+  readonly requestSha256: string;
+  readonly runtimeContext: FinalizeContext;
+  readonly submissionId: string;
+  readonly threadId: string;
+}
+
+export interface AuthorizedFinalizeJob {
+  readonly job: DistillJob;
+  readonly source: CurrentHostAssistedDistillationSource;
+}
+
 export interface FinalizeReceiptMiss {
-  readonly extractReceipt: Extract<
-    SubmissionReceipt,
-    { readonly phase: "extract" }
-  > & {
-    readonly stable_response: Extract<
-      ExtractStableResponse,
-      { readonly state: "merge_decision_required" }
-    >;
-  };
+  readonly extractReceipt: MergeDecisionExtractReceipt;
   readonly kind: "miss";
   readonly threadId: string;
 }
@@ -157,7 +177,7 @@ interface FinalizeReceiptReplay {
 
 export type FinalizeReceiptLookup = FinalizeReceiptMiss | FinalizeReceiptReplay;
 
-interface FinalizeMatchChanged {
+export interface FinalizeMatchChanged {
   readonly contentFingerprint: string;
   readonly distillationKey: string;
   readonly expiresAt: string;

@@ -1,10 +1,4 @@
-import {
-  canonicalizeJson,
-  compareCodeUnits,
-  sortAndDedupeStrings,
-} from "./canonical.js";
-import { type CanonicalFileWriteRequest } from "./canonical-transaction-store.js";
-import { evaluateCodeExampleGrounding } from "./code-example-grounding.js";
+import { canonicalizeJson, compareCodeUnits } from "./canonical.js";
 import { computeTrustPolicyDigest } from "./config.js";
 import {
   DistillationOutputSchema,
@@ -17,25 +11,25 @@ import {
   type DistilledCandidate,
   type ExtractCandidate,
   type FinalizeStableResponse,
-  type KnowledgeEvidence,
   type SubmissionReceipt,
   type ThreadObservation,
 } from "./domain-schemas.js";
+import { candidateEvidenceIssue } from "./canonical-finalize-plan.js";
 import { CanonicalFinalizeError } from "./canonical-finalize-service.js";
 import {
   DISTILLATION_OUTPUT_SCHEMA_DIGEST,
   DISTILLATION_OUTPUT_SCHEMA_VERSION,
 } from "./distillation-prompt.js";
+import {
+  awaitingMergeDecision,
+  extractReceiptsForJob,
+  type ExtractReceipt,
+} from "./extract-receipt.js";
 import type { FinalizeContext } from "./finalize-guard.js";
-import { reviewSummaryThreadId } from "./pull-request-snapshot-view.js";
 import {
   HostAssistedDistillationError,
   computeCandidateSetSha256,
 } from "./host-assisted-distillation-service.js";
-import {
-  applyKnowledgeDocumentPatch,
-  type KnowledgeDocument,
-} from "./knowledge-document.js";
 import { MergeClassifierError } from "./merge-classifier.js";
 import type { DistillationProvenance } from "./provider-distillation-service.js";
 import {
@@ -54,15 +48,10 @@ import {
   SubmitDistillationError,
   type OperationTime,
   type FinalizeReceiptMiss,
+  type ParsedFinalizeRequest,
   type ValidatedSubmitDistillationContext,
   type SkipLifecyclePlan,
 } from "./submit-distillation-types.js";
-
-interface ParsedFinalizeRequest {
-  readonly candidateSetSha256: string;
-  readonly jobId: string;
-  readonly leaseGeneration: number;
-}
 
 export function parseFinalizeRequest(
   request: SubmitFinalizeRequest,
@@ -102,27 +91,39 @@ export function parseFinalizeRequest(
   }
 }
 
+/** The receipt of this same request; the ID cannot serve another one. */
+function committedSubmission<Phase extends SubmissionReceipt["phase"]>(
+  snapshot: CanonicalProjectionSnapshot,
+  submissionId: string,
+  phase: Phase,
+  requestSha256: string,
+): Extract<SubmissionReceipt, { readonly phase: Phase }> | undefined {
+  const receipt = snapshot.domain.submissionReceipts.find(
+    (candidate) => candidate.submission_id === submissionId,
+  );
+  if (receipt === undefined) return undefined;
+  if (receipt.phase !== phase || receipt.request_sha256 !== requestSha256) {
+    throw new RequestIntegrityError(
+      "IDEMPOTENCY_KEY_REUSED",
+      "submission_id was already committed for a different request",
+    );
+  }
+  return receipt as Extract<SubmissionReceipt, { readonly phase: Phase }>;
+}
+
 export function findFinalizeReceiptReplay(
   snapshot: CanonicalProjectionSnapshot,
   submissionId: string,
   jobId: string,
   requestSha256: string,
 ): FinalizeStableResponse | undefined {
-  const bySubmission = snapshot.domain.submissionReceipts.find(
-    (receipt) => receipt.submission_id === submissionId,
+  const bySubmission = committedSubmission(
+    snapshot,
+    submissionId,
+    "finalize",
+    requestSha256,
   );
-  if (bySubmission !== undefined) {
-    if (
-      bySubmission.phase !== "finalize" ||
-      bySubmission.request_sha256 !== requestSha256
-    ) {
-      throw new RequestIntegrityError(
-        "IDEMPOTENCY_KEY_REUSED",
-        "submission_id was already committed for a different request",
-      );
-    }
-    return bySubmission.stable_response;
-  }
+  if (bySubmission !== undefined) return bySubmission.stable_response;
 
   const phaseReceipt = snapshot.domain.submissionReceipts.find(
     (
@@ -140,30 +141,58 @@ export function findFinalizeReceiptReplay(
   return phaseReceipt.stable_response;
 }
 
+/** The committed extract receipt this request replays, if there is one. */
+export function findExtractReceiptReplay(
+  snapshot: CanonicalProjectionSnapshot,
+  submissionId: string,
+  requestedJobId: string,
+  requestSha256: string,
+): ExtractReceipt | undefined {
+  const bySubmission = committedSubmission(
+    snapshot,
+    submissionId,
+    "extract",
+    requestSha256,
+  );
+  if (bySubmission !== undefined) return bySubmission;
+
+  const jobId = JobIdSchema.parse(requestedJobId);
+  const phaseReceipt = extractReceiptsForJob(
+    snapshot.domain.submissionReceipts,
+    jobId,
+  )[0];
+  if (phaseReceipt === undefined) return undefined;
+  if (phaseReceipt.request_sha256 !== requestSha256) {
+    throw submitError(
+      "PHASE_ALREADY_COMMITTED",
+      `extract was already committed for job ${jobId}`,
+    );
+  }
+  return phaseReceipt;
+}
+
 export function requiredExtractCandidateReceipt(
   snapshot: CanonicalProjectionSnapshot,
   jobId: string,
 ): FinalizeReceiptMiss["extractReceipt"] {
-  const receipts = snapshot.domain.submissionReceipts.filter(
-    (
-      receipt,
-    ): receipt is Extract<SubmissionReceipt, { readonly phase: "extract" }> =>
-      receipt.job_id === jobId && receipt.phase === "extract",
+  const [receipt, ...others] = extractReceiptsForJob(
+    snapshot.domain.submissionReceipts,
+    jobId,
   );
-  if (receipts.length !== 1) {
+  if (receipt === undefined || others.length > 0) {
     throw submitError(
       "FINALIZE_REQUEST_INVALID",
       `job ${jobId} does not have exactly one canonical extract receipt`,
     );
   }
-  const receipt = receipts[0]!;
-  if (receipt.stable_response.state !== "merge_decision_required") {
+  const awaiting = awaitingMergeDecision(receipt);
+  if (awaiting === null) {
     throw submitError(
       "FINALIZE_REQUEST_INVALID",
       `job ${jobId} has a terminal extract receipt and cannot be finalized`,
     );
   }
-  return receipt as FinalizeReceiptMiss["extractReceipt"];
+  return awaiting;
 }
 
 export function validateFinalizeRuntimeBinding(
@@ -314,114 +343,8 @@ export function validateCandidateEvidenceComments(
   thread: ThreadObservation,
   comments: readonly CommentObservation[],
 ): void {
-  const currentIds = new Set(comments.map((comment) => comment.comment_id));
-  const invalid = sortAndDedupeStrings(
-    candidates.flatMap((candidate) => [
-      ...candidate.candidate.evidence_comment_ids,
-      ...(candidate.candidate.code_example?.evidence_comment_ids ?? []),
-    ]),
-  ).filter((id) => !thread.comment_ids.includes(id) || !currentIds.has(id));
-  if (invalid.length > 0) {
-    throw submitError(
-      "EVIDENCE_COMMENTS_INVALID",
-      `evidence comments are outside the current snapshot: ${invalid.join(", ")}`,
-    );
-  }
-  const sources = comments.map((comment) => ({
-    body: comment.body,
-    ...(comment.diff_hunk === undefined ? {} : { diffHunk: comment.diff_hunk }),
-    id: comment.comment_id,
-  }));
-  for (const candidate of candidates) {
-    const example = candidate.candidate.code_example;
-    if (example === undefined) continue;
-    const grounding = evaluateCodeExampleGrounding(example, sources);
-    if (!grounding.grounded) {
-      throw submitError(
-        "EVIDENCE_COMMENTS_INVALID",
-        `code_example content references tokens absent from its cited evidence: ${grounding.ungrounded_tokens.join(
-          ", ",
-        )}`,
-      );
-    }
-  }
-}
-
-export function currentActiveEvidence(
-  snapshot: CanonicalProjectionSnapshot,
-  repoId: string,
-  threadId: string,
-): KnowledgeEvidence[] {
-  return snapshot.domain.evidence
-    .filter(
-      (evidence) =>
-        evidence.repo_id === repoId &&
-        evidence.thread_id === threadId &&
-        evidence.status === "active",
-    )
-    .sort((left, right) =>
-      compareCodeUnits(left.evidence_id, right.evidence_id),
-    );
-}
-
-export function staleKnowledgeFileWrites(
-  knowledgeIds: readonly string[],
-  snapshot: CanonicalProjectionSnapshot,
-  recordedAt: string,
-  transactionId: string,
-): CanonicalFileWriteRequest[] {
-  const documents = knowledgeDocumentsById(snapshot);
-  return knowledgeIds.map((knowledgeId) => {
-    const current = documents.get(knowledgeId)!;
-    return {
-      content: applyKnowledgeDocumentPatch(current, {
-        frontmatter: {
-          last_automatic_update: {
-            at: recordedAt,
-            transaction_id: transactionId,
-          },
-          status: "stale",
-          updated_at: recordedAt,
-        },
-      }),
-      expectedSha256: current.etag,
-      targetPath: current.path,
-    };
-  });
-}
-
-function knowledgeDocumentsById(
-  snapshot: CanonicalProjectionSnapshot,
-): Map<string, KnowledgeDocument> {
-  return new Map(
-    snapshot.knowledge.map((document) => [
-      NonEmptyStringSchema.parse(document.frontmatter.id),
-      document,
-    ]),
-  );
-}
-
-export function isAutomaticStaleCandidate(
-  knowledgeId: string,
-  snapshot: CanonicalProjectionSnapshot,
-): boolean {
-  const document = knowledgeDocumentsById(snapshot).get(knowledgeId);
-  const projected = snapshot.domain.knowledge.find(
-    (knowledge) => knowledge.id === knowledgeId,
-  );
-  if (
-    document === undefined ||
-    projected === undefined ||
-    (projected.status !== "active" && projected.status !== "proposed")
-  ) {
-    return false;
-  }
-  const activation = asRecord(document.frontmatter.activation);
-  if (activation?.origin === "human" || activation?.pinned === true) {
-    return false;
-  }
-  const origin = asRecord(document.frontmatter.origin);
-  return activation?.origin === "automatic" || origin?.type === "distilled";
+  const issue = candidateEvidenceIssue(candidates, thread, comments);
+  if (issue !== null) throw submitError("EVIDENCE_COMMENTS_INVALID", issue);
 }
 
 export function emptySkipLifecycle(): SkipLifecyclePlan {
@@ -431,42 +354,6 @@ export function emptySkipLifecycle(): SkipLifecyclePlan {
     staledKnowledgeIds: [],
     withdrawnEvidenceIds: [],
   };
-}
-
-export function currentPullRequestSnapshotId(
-  snapshot: CanonicalProjectionSnapshot,
-  repoId: string,
-  prNumber: number,
-): string | null {
-  const pullRequest = snapshot.domain.pullRequests.find(
-    (candidate) =>
-      candidate.repo_id === repoId && candidate.pr_number === prNumber,
-  );
-  if (pullRequest !== undefined) return pullRequest.snapshot_id;
-  return (
-    snapshot.domain.pullRequestSnapshots
-      .filter(
-        (candidate) =>
-          candidate.repo_id === repoId && candidate.pr_number === prNumber,
-      )
-      .sort(
-        (first, second) =>
-          compareCodeUnits(second.observed_at, first.observed_at) ||
-          compareCodeUnits(second.snapshot_id, first.snapshot_id),
-      )[0]?.snapshot_id ?? null
-  );
-}
-
-export function snapshotContainsThread(
-  snapshot: CanonicalProjectionSnapshot["domain"]["pullRequestSnapshots"][number],
-  threadId: string,
-): boolean {
-  return (
-    snapshot.thread_ids.includes(threadId) ||
-    snapshot.review_summary_ids.some(
-      (reviewId) => reviewSummaryThreadId(reviewId) === threadId,
-    )
-  );
 }
 
 export function operationTime(now: () => Date, job: DistillJob): OperationTime {
@@ -484,16 +371,6 @@ export function operationTime(now: () => Date, job: DistillJob): OperationTime {
   };
 }
 
-export function compareComments(
-  left: CommentObservation,
-  right: CommentObservation,
-): number {
-  return (
-    compareCodeUnits(left.created_at, right.created_at) ||
-    compareCodeUnits(left.comment_id, right.comment_id)
-  );
-}
-
 export function canonicalEventPath(value: string): string {
   const segments = value.split("/");
   if (
@@ -508,12 +385,6 @@ export function canonicalEventPath(value: string): string {
     throw new TypeError("event path must be a safe events/**/*.jsonl path");
   }
   return value;
-}
-
-function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Readonly<Record<string, unknown>>)
-    : null;
 }
 
 export function submitError(

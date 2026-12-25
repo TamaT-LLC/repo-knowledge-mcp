@@ -206,19 +206,7 @@ export class ReceiptReplayEngine {
 
     const job = await this.dependencies.loadJob(receipt.jobId);
     if (job?.id === receipt.jobId && job.status === "finalized") {
-      const finalizeReceipt = this.dependencies.receiptStore.findFinalizeByJob(
-        receipt.jobId,
-      );
-      if (finalizeReceipt !== undefined) {
-        return {
-          kind: "finalize_replay",
-          response: finalizeReceipt.stableResponse,
-        };
-      }
-      throw replayError(
-        "JOB_ALREADY_FINALIZED",
-        "The extract job has already been finalized",
-      );
+      return this.#replayFinalize(receipt.jobId);
     }
 
     if (!hasValidLease(job, request, this.dependencies.now())) {
@@ -233,29 +221,43 @@ export class ReceiptReplayEngine {
         receipt.stableResponse.candidates,
       ),
     );
-    const finalizeToken = issueRequestBoundToken(
-      {
-        kind: "finalize",
-        requestSha256: receipt.requestSha256,
-        tokenId: this.dependencies.nextTokenId(),
-      },
-      this.dependencies.tokenSecret,
-    );
-    if (this.#issuedFinalizeTokens.has(finalizeToken)) {
-      throw new TypeError("nextTokenId must produce a fresh finalize token");
-    }
-    this.#issuedFinalizeTokens.add(finalizeToken);
-
     return {
       kind: "extract_replay",
       response: {
         candidates: receipt.stableResponse.candidates,
-        finalize_token: finalizeToken,
+        finalize_token: this.#issueFinalizeToken(receipt.requestSha256),
         match_set_digest: computeMatchSetDigest(possibleMatches),
         possible_matches: possibleMatches,
         state: "merge_decision_required",
       },
     };
+  }
+
+  #replayFinalize(jobId: string): FinalizeReplayResult {
+    const receipt = this.dependencies.receiptStore.findFinalizeByJob(jobId);
+    if (receipt === undefined) {
+      throw replayError(
+        "JOB_ALREADY_FINALIZED",
+        "The extract job has already been finalized",
+      );
+    }
+    return { kind: "finalize_replay", response: receipt.stableResponse };
+  }
+
+  #issueFinalizeToken(requestSha256: string): string {
+    const token = issueRequestBoundToken(
+      {
+        kind: "finalize",
+        requestSha256,
+        tokenId: this.dependencies.nextTokenId(),
+      },
+      this.dependencies.tokenSecret,
+    );
+    if (this.#issuedFinalizeTokens.has(token)) {
+      throw new TypeError("nextTokenId must produce a fresh finalize token");
+    }
+    this.#issuedFinalizeTokens.add(token);
+    return token;
   }
 }
 

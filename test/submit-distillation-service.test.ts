@@ -25,11 +25,19 @@ import {
   parseRepoKnowledgeConfig,
   serializeKnowledgeDocument,
   type CanonicalJsonlRecord,
+  type CommentObservation,
   type DistilledCandidate,
   type KnowledgeEvidence,
+  type PullRequestObservation,
   type RepoKnowledgeConfig,
   type SubmitExtractRequest,
 } from "../src/experimental.js";
+import {
+  changeJob,
+  storeSeeing,
+  type DomainChange,
+} from "./support/altered-store.js";
+import { eventsInIssueOrder } from "./support/issued-events.js";
 
 const REPO_ID = "repo-submit-extract";
 const REPOSITORY_NAME = "owner/repo";
@@ -159,14 +167,24 @@ describe("SubmitDistillationService extract", () => {
         ...request,
         candidates: [candidate(fixture.commentId, "Changed rule")],
       }),
-    ).rejects.toMatchObject({ code: "IDEMPOTENCY_KEY_REUSED" });
+    ).rejects.toMatchObject({
+      code: "IDEMPOTENCY_KEY_REUSED",
+      message: expect.stringContaining(
+        "submission_id was already committed for a different request",
+      ),
+    });
     await expect(
       submitter.submitExtract({
         ...request,
         candidates: [candidate(fixture.commentId, "Changed rule")],
         submission_id: "different-submission",
       }),
-    ).rejects.toMatchObject({ code: "PHASE_ALREADY_COMMITTED" });
+    ).rejects.toMatchObject({
+      code: "PHASE_ALREADY_COMMITTED",
+      message: expect.stringContaining(
+        `extract was already committed for job ${fixture.jobId}`,
+      ),
+    });
 
     const expiredSubmitter = service(
       fixture.store,
@@ -239,6 +257,207 @@ describe("SubmitDistillationService extract", () => {
     const invalidSnapshot = await invalidFixture.store.readSnapshot();
     expect(invalidSnapshot.domain.submissionReceipts).toHaveLength(0);
     expect(invalidSnapshot.domain.distillJobs[0]?.state).toBe("processing");
+  });
+
+  it.each<readonly [string, string, string, DomainChange]>([
+    [
+      "the job was finalized",
+      "JOB_ALREADY_FINALIZED",
+      "is already finalized",
+      changeJob({ state: "done" }),
+    ],
+    [
+      "the job was reset",
+      "JOB_CONTEXT_MISMATCH",
+      "is pending, not processing",
+      changeJob({ state: "pending" }),
+    ],
+    [
+      "a comment of the thread is missing",
+      "CURRENT_SNAPSHOT_INCOMPLETE",
+      "is missing current comments",
+      () => ({ comments: [] }),
+    ],
+    [
+      "a comment is stored under another thread",
+      "CURRENT_SNAPSHOT_INCOMPLETE",
+      "is missing current comments",
+      changeComments({ thread_id: "thread-other" }),
+    ],
+    [
+      "a comment is from another snapshot",
+      "CURRENT_SNAPSHOT_INCOMPLETE",
+      "is missing current comments",
+      changeComments({ snapshot_id: "snapshot-other" }),
+    ],
+    [
+      "the pull request has a newer snapshot",
+      "DISTILLATION_SOURCE_CHANGED",
+      "no longer in the current PR snapshot",
+      ({ threads }) => ({
+        pullRequests: [
+          {
+            pr_number: threads[0]!.pr_number,
+            repo_id: REPO_ID,
+            snapshot_id: "snapshot-newer",
+          } as PullRequestObservation,
+        ],
+      }),
+    ],
+  ])("refuses an extract when %s", async (_, code, message, onMutation) => {
+    const fixture = await createFixture();
+
+    await expect(
+      service(
+        storeSeeing(fixture.store, { onMutation }),
+        runtimeContexts([], START + 2_000),
+        START + 2_000,
+      ).submitExtract(extractRequest(fixture)),
+    ).rejects.toMatchObject({
+      code,
+      message: expect.stringContaining(message),
+    });
+    const { domain } = await fixture.store.readSnapshot();
+    expect(domain.submissionReceipts).toEqual([]);
+  });
+
+  it("counts only the thread's own current comments", async () => {
+    const fixture = await createFixture();
+    const onMutation: DomainChange = ({ comments }) => ({
+      comments: [
+        ...comments,
+        { ...comments[0]!, thread_id: "thread-other" },
+        { ...comments[0]!, snapshot_id: "snapshot-other" },
+        { ...comments[0]!, comment_id: "comment-unlisted" },
+      ],
+    });
+
+    await expect(
+      service(
+        storeSeeing(fixture.store, { onMutation }),
+        runtimeContexts(["finalize-token"], START + 2_000),
+        START + 2_000,
+      ).submitExtract(extractRequest(fixture)),
+    ).resolves.toMatchObject({ state: "merge_decision_required" });
+  });
+
+  it.each<readonly [string, string, string, DomainChange]>([
+    [
+      "the job was reset",
+      "RESUME_REQUIRED",
+      "is no longer awaiting finalize under this lease",
+      changeJob({ state: "pending" }),
+    ],
+    [
+      "the job was finalized",
+      "JOB_ALREADY_FINALIZED",
+      "is already finalized",
+      changeJob({ state: "done" }),
+    ],
+    [
+      "the comment it cites left the thread",
+      "EVIDENCE_COMMENTS_INVALID",
+      "evidence comments are outside the current snapshot",
+      ({ comments, threads }) => ({
+        comments: comments.map((comment) => ({
+          ...comment,
+          comment_id: "comment-new",
+        })),
+        threads: threads.map((thread) => ({
+          ...thread,
+          comment_ids: ["comment-new"],
+        })),
+      }),
+    ],
+  ])(
+    "issues no handle for a committed extract when %s",
+    async (_, code, message, onSearch) => {
+      const fixture = await createFixture();
+
+      await expect(
+        service(
+          storeSeeing(fixture.store, { onSearch }),
+          runtimeContexts([], START + 2_000),
+          START + 2_000,
+        ).submitExtract(extractRequest(fixture)),
+      ).rejects.toMatchObject({
+        code,
+        message: expect.stringContaining(message),
+      });
+    },
+  );
+
+  it("issues no handle for another job's receipt", async () => {
+    const fixture = await createFixture();
+    const request = extractRequest(fixture);
+    await service(
+      fixture.store,
+      runtimeContexts(["finalize-token"], START + 2_000),
+      START + 2_000,
+    ).submitExtract(request);
+    const job_id = createDomainId("job");
+    const onMutation: DomainChange = ({ submissionReceipts }) => ({
+      submissionReceipts: submissionReceipts.map((receipt) => ({
+        ...receipt,
+        job_id,
+      })),
+    });
+
+    await expect(
+      service(
+        storeSeeing(fixture.store, {
+          onMutation,
+          onRead: changeJob({ job_id }),
+        }),
+        runtimeContexts([], START + 2_000),
+        START + 2_000,
+      ).submitExtract(request),
+    ).rejects.toMatchObject({
+      code: "JOB_CONTEXT_MISMATCH",
+      message: expect.stringContaining(
+        "extract receipt is bound to a different job",
+      ),
+    });
+  });
+
+  it("commits nothing when the candidate limit is out of range", async () => {
+    const fixture = await createFixture();
+
+    await expect(
+      new SubmitDistillationService({
+        candidateLimit: 3,
+        finalizeContexts: runtimeContexts([], START + 2_000),
+        now: () => new Date(START + 2_000),
+        repoId: REPO_ID,
+        repository: fixture.store,
+      }).submitExtract(extractRequest(fixture)),
+    ).rejects.toThrow(TypeError);
+    const { domain } = await fixture.store.readSnapshot();
+    expect(domain.submissionReceipts).toEqual([]);
+    expect(domain.distillJobs[0]).toMatchObject({ state: "processing" });
+  });
+
+  it("offers at most the configured number of matches", async () => {
+    const fixture = await createFixture();
+    for (let index = 0; index < 6; index += 1) {
+      await writeKnowledge(
+        fixture.root,
+        `kn_01ARZ3NDEKTSV4RRFFQ69G5FB${String(index)}`,
+      );
+    }
+
+    const response = await new SubmitDistillationService({
+      candidateLimit: 5,
+      finalizeContexts: runtimeContexts(["finalize-token"], START + 2_000),
+      now: () => new Date(START + 2_000),
+      repoId: REPO_ID,
+      repository: fixture.store,
+    }).submitExtract(extractRequest(fixture));
+
+    if (response.state !== "merge_decision_required") {
+      throw new Error("expected a merge decision");
+    }
+    expect(response.possible_matches[0]!.possible_matches).toHaveLength(5);
   });
 
   it("commits a candidate whose grounded code example cites current comments", async () => {
@@ -362,6 +581,11 @@ describe("SubmitDistillationService extract", () => {
       )
       .map((item) => item.record.transaction_id);
     expect(new Set(transactionIds).size).toBe(1);
+    expect(
+      eventsInIssueOrder(snapshot.records, transactionIds[0]!).map(
+        (record) => record.record_type,
+      ),
+    ).toEqual(["EvidenceWithdrawn", "DistillationJobSkipped"]);
     const document = snapshot.knowledge.find(
       (item) => item.frontmatter.id === KNOWLEDGE_ID,
     )!;
@@ -453,6 +677,12 @@ describe("SubmitDistillationService extract", () => {
     });
   });
 });
+
+function changeComments(change: Partial<CommentObservation>): DomainChange {
+  return ({ comments }) => ({
+    comments: comments.map((comment) => ({ ...comment, ...change })),
+  });
+}
 
 interface FixtureOptions {
   readonly conversationEvidence?: boolean;
@@ -747,8 +977,8 @@ function runtimeContexts(
   });
 }
 
-async function writeKnowledge(root: string): Promise<void> {
-  const path = `knowledge/${KNOWLEDGE_ID}.md`;
+async function writeKnowledge(root: string, id = KNOWLEDGE_ID): Promise<void> {
+  const path = `knowledge/${id}.md`;
   await writeFile(
     join(root, path),
     serializeKnowledgeDocument(
@@ -757,7 +987,7 @@ async function writeKnowledge(root: string): Promise<void> {
         activation: { origin: "automatic", pinned: false },
         category: "architecture",
         created_at: new Date(START).toISOString(),
-        id: KNOWLEDGE_ID,
+        id,
         origin: { type: "distilled" },
         related_ids: [],
         repo_id: REPO_ID,
