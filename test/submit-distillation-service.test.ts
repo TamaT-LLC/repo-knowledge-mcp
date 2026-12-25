@@ -37,6 +37,7 @@ import {
   storeSeeing,
   type DomainChange,
 } from "./support/altered-store.js";
+import { eventsInIssueOrder } from "./support/issued-events.js";
 
 const REPO_ID = "repo-submit-extract";
 const REPOSITORY_NAME = "owner/repo";
@@ -580,6 +581,11 @@ describe("SubmitDistillationService extract", () => {
       )
       .map((item) => item.record.transaction_id);
     expect(new Set(transactionIds).size).toBe(1);
+    expect(
+      eventsInIssueOrder(snapshot.records, transactionIds[0]!).map(
+        (record) => record.record_type,
+      ),
+    ).toEqual(["EvidenceWithdrawn", "DistillationJobSkipped"]);
     const document = snapshot.knowledge.find(
       (item) => item.frontmatter.id === KNOWLEDGE_ID,
     )!;

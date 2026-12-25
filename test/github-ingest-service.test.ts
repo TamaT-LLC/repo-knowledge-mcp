@@ -24,6 +24,7 @@ import {
   type RepositoryResolution,
   type TrustConfig,
 } from "../src/experimental.js";
+import { eventsInIssueOrder } from "./support/issued-events.js";
 
 const REPO_ID = "R_repo_node";
 const REPOSITORY = "owner/repository";
@@ -461,6 +462,60 @@ describe("GitHubIngestService", () => {
         (entry) => entry.record.record_type === THREAD_REMOVED_RECORD_TYPE,
       ),
     ).toHaveLength(1);
+  });
+
+  it("issues event IDs in the order the jobs change", async () => {
+    const repository = await createRepository();
+    const thread = (id: string, body: string, updatedAt: string = TIMES[0]) =>
+      reviewThread(id, [
+        reviewComment(`comment-of-${id}`, body, { updatedAt }),
+      ]);
+    const service = ingestService(
+      repository,
+      new QueueSnapshotFetcher([
+        completeSnapshot({
+          snapshotId: SNAPSHOT_IDS[0],
+          threads: [
+            thread("thread-1", "Edit this"),
+            thread("thread-2", "This will be deleted"),
+          ],
+        }),
+        completeSnapshot({
+          observedAt: TIMES[1],
+          snapshotId: SNAPSHOT_IDS[1],
+          threads: [
+            thread("thread-1", "Edited", TIMES[1]),
+            thread("thread-3", "Newly added", TIMES[1]),
+          ],
+        }),
+      ]),
+    );
+    await service.ingest({ pr_number: 7, repo: REPOSITORY });
+    await service.ingest({ pr_number: 7, repo: REPOSITORY });
+
+    const { domain, records } = await new CanonicalTransactionStore(
+      repository,
+    ).readSnapshot();
+    const events = eventsInIssueOrder(
+      records,
+      records.find(
+        ({ record }) => record.record_type === "DistillationJobObsoleted",
+      )!.record.transaction_id,
+    );
+    expect(
+      events.map(({ payload, record_type }) => {
+        const { job_id } = payload as { readonly job_id: string };
+        return [
+          record_type,
+          domain.distillJobs.find((job) => job.job_id === job_id)!.thread_id,
+        ];
+      }),
+    ).toEqual([
+      ["DistillationJobObsoleted", "thread-1"],
+      ["DistillationJobCreated", "thread-1"],
+      ["DistillationJobCreated", "thread-3"],
+      ["DistillationJobObsoleted", "thread-2"],
+    ]);
   });
 
   it("stores unknown bot observations as raw-only without creating jobs", async () => {
