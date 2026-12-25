@@ -256,7 +256,7 @@ corpus、記録、baseline、閾値を読む処理も、同じ検査を先に行
 
 合成 corpus だけを入力に、maintainer の端末で一度実行する。CI では実行できない。
 
-1. 記録用の storage root を別に用意し、使う provider を `config.json` の `llm.mode`（`openai` など。必要なら `llm.model`）に設定する。provider の CLI にはログインしておく
+1. 記録用の storage root を別に用意し、使う provider の `llm.mode`（`openai` など）と、応答に使う model の `llm.model` を `config.json` に設定する。`llm.model` には既定値がなく、未設定だと最初の問題で `INVALID_CONFIGURATION` になり、何も送らない。provider の CLI にはログインしておく
 2. 同じ storage root の `conversation-distillation.json` で、会話内容の送信に自分で同意する。`consentedMode` は `llm.mode` と同じ値にする
 
    ```json
@@ -286,11 +286,16 @@ corpus、記録、baseline、閾値を読む処理も、同じ検査を先に行
    ```
 
 5. 出力の `distillation` にある `baseline` と `source` を `conversation-quality-thresholds.json` に写し、`measured`、`minimum`、`margin`、`rationale`、`reviewed` を手順 4（閾値の確定）と 4.1 の規約に従って更新し、`thresholds_version` を進める
-6. 文脈の切り出し位置（先頭 500 字）で `context-dependent-correction` が正しい候補になったかを確かめる。ならない場合は、設計書 M4-FR-020 の切り出し位置を見直す
-7. `npm run golden` と `npm run quality:gate` が通ることを確かめる
+6. 文脈の切り出し（先頭 500 字、設計書 M4-FR-020）を、次の二つの問題で確かめる
+   - `context-dependent-correction` は手がかりが 500 字以内にある。正しい候補にならない場合は、prompt か文脈の渡し方を見直す
+   - `context-beyond-the-cut` は手がかりが 500 字より後ろにあり、provider には届かない。期待する結果は `insufficient_context` の skip で、候補が出た場合は、届いていない内容を推測している。この問題は切り出しで失うものを示すためのもので、合格しても 500 字で足りることの裏付けにはならない。切り出しの位置か字数を変えて手がかりが届くようになったら、期待する結果を候補に書き換える
+7. `npm run golden`、`npm run quality:gate`、`npm run check` が通ることを確かめる。集計と gate のテストは、記録した応答ではなく、corpus の期待する結果から作った応答を使うため、応答を置き換えてもテストの書き換えは要らない。失敗した場合は次を確かめる
+   - `reproduces the committed baseline`: 手順 4 の baseline の作り直しが済んでいない
+   - `passes the committed fixtures`、`evaluates the fixture`: 手順 5 の写しが古いか、下限が測定値より高い
 
 prompt、schema、corpus の発言を変えると、記録済み応答は `CONVERSATION_GOLDEN_RECORDING_STALE` で使えなくなる。
 その場合は記録し直す。手書きの応答のまま corpus を変える場合だけ、応答を見直したうえで、エラーに出る現在の `requests_digest` を写す。
+問題を増減すると指標の分母も変わるため、`conversation-quality-gate.test.ts` の件数と、閾値の `margin` と `rationale` も合わせる。
 
 ## 失敗時の診断
 

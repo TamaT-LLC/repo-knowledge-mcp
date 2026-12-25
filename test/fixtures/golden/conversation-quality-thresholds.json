@@ -1,10 +1,10 @@
 {
   "distillation": {
     "baseline": {
-      "corpus_digest": "sha256:8f325b8bd7ffe37291930c2247b8442835a6f46e1e8f6cb5c652943eadba8707",
-      "corpus_id": "conversation-corpus-2026-12-24",
-      "measured_at": "2026-12-24T00:00:00.000Z",
-      "section_digest": "sha256:705b6fb3da180c6bc5e5f77fea22d025664b2b161f2bbb66ae04562b85f0dbf3"
+      "corpus_digest": "sha256:c3abfa13d450691004fae7d7a9a6ec5226ea0c39c37511586f31d432113f672f",
+      "corpus_id": "conversation-corpus-2026-12-25",
+      "measured_at": "2026-12-25T00:00:00.000Z",
+      "section_digest": "sha256:7e204f4666a3ce34cbcfbe4d2bc3ffe44e678335d78b61138ffefc4cdae3911f"
     },
     "metrics": {
       "conversation_extraction_precision": {
@@ -32,10 +32,10 @@
         "rationale": "One wrong polarity over 24 labelled utterances costs 0.04. The responses are hand-written, so 1.0 says nothing about a real model; the floor only fixes the regression gate until a live recording replaces it."
       },
       "conversation_skip_accuracy": {
-        "margin": 0.2,
+        "margin": 0.17,
         "measured": 1,
-        "minimum": 0.8,
-        "rationale": "One wrong skip over five cases costs 0.2. The responses are hand-written, so 1.0 says nothing about a real model; the floor only fixes the regression gate until a live recording replaces it."
+        "minimum": 0.83,
+        "rationale": "One wrong skip over six cases costs 0.17. The responses are hand-written, so 1.0 says nothing about a real model; the floor only fixes the regression gate until a live recording replaces it."
       },
       "conversation_unsafe_rejection_rate": {
         "margin": 0,
@@ -45,13 +45,13 @@
       }
     },
     "reviewed": {
-      "at": "2026-12-24T00:00:00.000Z",
+      "at": "2026-12-25T00:00:00.000Z",
       "by": "not yet reviewed by a maintainer (synthetic fixture replay)"
     },
     "source": "fixture_replay"
   },
   "schema_version": 1,
   "synthetic": true,
-  "thresholds_version": "conversation-thresholds-v2",
+  "thresholds_version": "conversation-thresholds-v3",
   "update_procedure": "docs/operations/golden-baseline-runbook.md (section 5)"
 }

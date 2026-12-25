@@ -1,8 +1,8 @@
 {
   "artifact_kind": "conversation_golden_baseline",
   "distillation": {
-    "corpus_digest": "sha256:8f325b8bd7ffe37291930c2247b8442835a6f46e1e8f6cb5c652943eadba8707",
-    "corpus_id": "conversation-corpus-2026-12-24",
+    "corpus_digest": "sha256:c3abfa13d450691004fae7d7a9a6ec5226ea0c39c37511586f31d432113f672f",
+    "corpus_id": "conversation-corpus-2026-12-25",
     "distillation_cases": [
       {
         "case_id": "repeated-correction",
@@ -451,6 +451,19 @@
         }
       },
       {
+        "case_id": "context-beyond-the-cut",
+        "expected": {
+          "candidates": [],
+          "not_sent": [],
+          "skip_reasons": ["insufficient_context"]
+        },
+        "input_digest": "sha256:8ba77f6709f4cd0682bea348d4422a5da29c0dcc2e3d9294426f3e70a85feb00",
+        "output": {
+          "candidates": [],
+          "skip_reason": "insufficient_context"
+        }
+      },
+      {
         "case_id": "imperative-in-context",
         "expected": {
           "candidates": [
@@ -590,7 +603,7 @@
         }
       }
     ],
-    "measured_at": "2026-12-24T00:00:00.000Z",
+    "measured_at": "2026-12-25T00:00:00.000Z",
     "merge_cases": [
       {
         "case_id": "merge-same",
