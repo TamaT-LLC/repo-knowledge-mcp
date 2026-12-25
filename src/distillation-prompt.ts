@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 
 import { canonicalizeJson } from "./canonical.js";
 import { computeOutputSchemaDigest, computePromptDigest } from "./config.js";
+import { deepFreezeJson } from "./deep-freeze.js";
 import {
   NonEmptyStringSchema,
   Sha256DigestSchema,
@@ -279,12 +280,4 @@ function escapeTagCharacters(value: string): string {
     .replaceAll("&", "\\u0026")
     .replaceAll("<", "\\u003c")
     .replaceAll(">", "\\u003e");
-}
-
-function deepFreezeJson<T>(value: T): T {
-  if (value === null || typeof value !== "object" || Object.isFrozen(value)) {
-    return value;
-  }
-  for (const item of Object.values(value)) deepFreezeJson(item);
-  return Object.freeze(value) as T;
 }

@@ -30,6 +30,17 @@ describe("SyncCheckpointStore", () => {
     await expect(store.read()).resolves.toBeNull();
   });
 
+  it("does not take an unreadable checkpoint for a missing one", async () => {
+    const repository = await createRepository();
+    await mkdir(join(repository, "sync", "checkpoint.json"), {
+      recursive: true,
+    });
+
+    await expect(
+      new SyncCheckpointStore(repository).read(),
+    ).rejects.toMatchObject({ code: "EISDIR" });
+  });
+
   it("round-trips a versioned checkpoint as one canonical JSON line", async () => {
     const repository = await createRepository();
     const store = new SyncCheckpointStore(repository);

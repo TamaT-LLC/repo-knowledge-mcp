@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { GitHubNodeIdSchema, IsoDateTimeSchema } from "./domain-schemas.js";
+import { isRecord } from "./is-record.js";
 import { compileWhenHot } from "./zod-compile-when-hot.js";
 
 export const SYNC_CURSOR_VERSION = 1;
@@ -199,8 +200,4 @@ export function parseIsoTimestampMs(value: string): number {
     throw new TypeError(`invalid ISO timestamp: ${value}`);
   }
   return ms;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }

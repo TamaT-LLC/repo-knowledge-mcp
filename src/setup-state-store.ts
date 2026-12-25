@@ -9,6 +9,7 @@ import {
   RepositoryIdSchema,
   RepositoryNameSchema,
 } from "./domain-schemas.js";
+import { hasErrorCode } from "./error-code.js";
 import { createDomainId } from "./ids.js";
 import { withPosixFileLock } from "./posix-file-lock.js";
 import { fsyncDirectory } from "./durable-fs.js";
@@ -161,14 +162,5 @@ function ioError(path: string, error: unknown): SetupStateStoreError {
     path,
     error instanceof Error ? error.message : String(error),
     { cause: error },
-  );
-}
-
-function hasErrorCode(error: unknown, code: string): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    error.code === code
   );
 }

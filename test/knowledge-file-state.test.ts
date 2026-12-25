@@ -80,6 +80,17 @@ describe("knowledge_file_state", () => {
       ensureProjectionCurrent(repository, snapshot.state),
     ).resolves.toEqual(snapshot.state);
   });
+
+  it("does not take an unreadable knowledge directory for a missing one", async () => {
+    const repository = await createRepository({
+      createKnowledgeDirectory: false,
+    });
+    await writeFile(join(repository, "knowledge"), "not a directory");
+
+    await expect(readKnowledgeSnapshot(repository)).rejects.toMatchObject({
+      code: "ENOTDIR",
+    });
+  });
 });
 
 describe("acceptance test 63", () => {

@@ -4,6 +4,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 
 import { compareCodeUnits, sha256Jcs } from "./canonical.js";
+import { hasErrorCode } from "./error-code.js";
 
 export interface KnowledgeFileHash {
   readonly path: string;
@@ -123,7 +124,7 @@ async function readAllKnowledgeMarkdownBytes(
   try {
     entries = await readdir(knowledgeDirectory, { withFileTypes: true });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    if (hasErrorCode(error, "ENOENT")) {
       return [];
     }
     throw error;

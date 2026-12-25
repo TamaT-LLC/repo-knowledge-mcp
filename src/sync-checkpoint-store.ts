@@ -1,10 +1,12 @@
-import { mkdir, readFile, rename, unlink } from "node:fs/promises";
+import { mkdir, readFile, rename, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import { z } from "zod";
 
 import { canonicalizeJson } from "./canonical.js";
 import { IsoDateTimeSchema } from "./domain-schemas.js";
+import { hasErrorCode } from "./error-code.js";
+import { isRecord } from "./is-record.js";
 import { SyncCursorSchema } from "./sync-cursor.js";
 import { fsyncDirectory, writeDurable } from "./durable-fs.js";
 import { compileWhenHot } from "./zod-compile-when-hot.js";
@@ -66,7 +68,7 @@ export class SyncCheckpointStore {
     try {
       bytes = await readFile(this.checkpointPath);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      if (hasErrorCode(error, "ENOENT")) return null;
       throw error;
     }
     let value: unknown;
@@ -105,20 +107,11 @@ export class SyncCheckpointStore {
     await mkdir(this.directoryPath, { mode: 0o700, recursive: true });
     const bytes = Buffer.from(`${canonicalizeJson(parsed)}\n`, "utf8");
     const temporaryPath = `${this.checkpointPath}.tmp`;
-    await unlinkIfPresent(temporaryPath);
+    await rm(temporaryPath, { force: true });
     await writeDurable(temporaryPath, bytes, "wx");
     await rename(temporaryPath, this.checkpointPath);
     await fsyncDirectory(this.directoryPath);
     return parsed;
-  }
-}
-
-async function unlinkIfPresent(path: string): Promise<void> {
-  try {
-    await unlink(path);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw error;
   }
 }
 
@@ -132,8 +125,4 @@ function decodeUtf8(path: string, bytes: Uint8Array): string {
       { cause: error },
     );
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }
