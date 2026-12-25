@@ -921,7 +921,11 @@ export class HostAssistedConversationService {
       // The message leaves out which store, which may be another repository.
       throw new HostAssistedConversationError(
         "CONVERSATION_REMOTE_STORE_UNREADABLE",
-        "a store whose rules this job is compared with could not be read; run repo-knowledge doctor",
+        `a store whose rules this job is compared with could not be read; run ${
+          job.store_id === GLOBAL_STORE_ID
+            ? "repo-knowledge doctor <owner/repository> for each repository the utterances came from"
+            : "repo-knowledge doctor and see global.canonical"
+        }`,
         { cause: error },
       );
     }
