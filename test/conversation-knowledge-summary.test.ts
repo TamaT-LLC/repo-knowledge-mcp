@@ -115,6 +115,61 @@ describe("conversationSummary", () => {
     expect(ConversationSummarySchema.parse(summary)).toEqual(summary);
   });
 
+  it("M4-AC-033: counts a pseudo session beside a real one of the same project once", () => {
+    const document = knowledgeDocument({ origin: CONVERSATION_ORIGIN });
+    const id = document.frontmatter.id;
+    const real = {
+      knowledge_id: id,
+      observed_at: "2026-01-01T00:00:00.000Z",
+      project_key: "p1",
+      session_key: sessionKey("real"),
+    };
+    const pseudo = {
+      ...real,
+      human_tier: "sdk_allowlisted",
+      observed_at: "2026-01-01T00:10:00.000Z",
+      session_key: sessionKey("pseudo"),
+      session_kind: "pseudo",
+    };
+    const countsOf = (records: readonly ProjectedCanonicalRecord[]) => {
+      const { conversationCounts, knowledge } = snapshot(records, [
+        document,
+      ]).domain;
+      const [counts] = conversationCounts;
+      return {
+        evidence_count: knowledge[0]!.evidenceCount,
+        sdk_sessions: counts!.by_human_tier.sdk_allowlisted.sessions,
+        session_count: counts!.session_count,
+      };
+    };
+
+    expect(countsOf([created(real), created(pseudo)])).toEqual({
+      evidence_count: 1,
+      sdk_sessions: 0,
+      session_count: 1,
+    });
+    const counted = { evidence_count: 2, sdk_sessions: 1, session_count: 2 };
+    // Another project, or more than ten minutes apart.
+    expect(
+      countsOf([created(real), created({ ...pseudo, project_key: "p2" })]),
+    ).toEqual(counted);
+    expect(
+      countsOf([
+        created(real),
+        created({ ...pseudo, observed_at: "2026-01-01T00:10:00.001Z" }),
+      ]),
+    ).toEqual(counted);
+    // Only active support of the same rule makes the pseudo session a copy.
+    const withdrawn = created(real);
+    expect(
+      countsOf([
+        withdrawn,
+        lifecycle("ConversationEvidenceWithdrawn", withdrawn),
+        created(pseudo),
+      ]),
+    ).toEqual({ evidence_count: 1, sdk_sessions: 1, session_count: 1 });
+  });
+
   it("orders the period by instant rather than by string when offsets differ", () => {
     const document = knowledgeDocument({ origin: CONVERSATION_ORIGIN });
     const id = document.frontmatter.id;

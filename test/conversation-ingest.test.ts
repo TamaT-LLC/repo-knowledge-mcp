@@ -933,6 +933,56 @@ describe("ingest-conversations", () => {
     ]);
   });
 
+  it("skips cwd-less Codex history with project exclusions even when MCP stops before the rollout", async () => {
+    const setup = await fixture();
+    const excluded = join(setup.work, "private");
+    await mkdir(excluded);
+    await setup.writeConfig({ excludeProjects: [excluded] });
+    const history = join(setup.home, ".codex", "history.jsonl");
+    const rollout = join(setup.home, ".codex", "sessions", "rollout.jsonl");
+    const privateSession = id();
+    const privateText = "違う、除外する発言";
+    await writeLines(history, [
+      codexHistoryLine({
+        sessionId: privateSession,
+        text: privateText,
+        timestamp: at(1),
+      }),
+    ]);
+    await writeLines(rollout, [
+      codexMetaLine({
+        cwd: excluded,
+        sessionId: privateSession,
+        timestamp: at(0),
+      }),
+      codexUserLine({ text: privateText, timestamp: at(1) }),
+    ]);
+
+    let readings = 0;
+    const now = () => (readings++ === 0 ? 0 : Number.MAX_SAFE_INTEGER);
+    const first = await setup.service({ now }).ingestFromMcp({});
+    expect(first).toMatchObject({
+      counts: { excluded_by_reason: { project_unknown: 1 } },
+      state: "completed",
+      truncated: true,
+    });
+    expect(await setup.storedUtterances()).toEqual([]);
+
+    const publicText = "違う、残す発言";
+    await writeLines(join(setup.home, ".codex", "sessions", "public.jsonl"), [
+      codexMetaLine({ cwd: setup.work, sessionId: id(), timestamp: at(2) }),
+      codexUserLine({ text: publicText, timestamp: at(3) }),
+    ]);
+    const second = await setup.service().ingest();
+    expect(second).toMatchObject({
+      counts: { excluded_by_reason: { excluded_project: 1 } },
+      state: "completed",
+    });
+    expect(
+      (await setup.storedUtterances()).map((record) => record.text),
+    ).toEqual([publicText]);
+  });
+
   it("resumes a log the MCP deadline cut, though the file is unchanged", async () => {
     const setup = await fixture();
     await setup.writeConfig({});

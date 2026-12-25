@@ -34,6 +34,7 @@ import {
   projectPathMatchKey,
 } from "./conversation-paths.js";
 import {
+  assertHashedWithKey,
   type ConversationDataRecord,
   ConversationDataRecordSchema,
   type ConversationSource,
@@ -242,6 +243,19 @@ export interface ConversationIngestSession {
     excludeProjects: readonly string[],
   ): Promise<number>;
   writeState(file: IngestStateFile, value: unknown): Promise<void>;
+}
+
+/** What work under `.lock` may write in the data area. */
+export interface ConversationDataArea {
+  /**
+   * Counts characters about to be sent on a route. Counted under the lock
+   * the content was chosen under, so nothing is waited for between the choice
+   * and the request: settings can change and utterances go during a wait.
+   */
+  recordTransmission(
+    route: keyof TransmissionTotals,
+    characters: number,
+  ): Promise<void>;
 }
 
 /** What job planning reads and writes in the data area, under `.lock`. */
@@ -673,32 +687,33 @@ export class ConversationStore {
     );
   }
 
-  /**
-   * Adds characters sent on a route. Takes `.lock`, so a caller must not
-   * hold a store writer lock (lock order: `.lock`, then a store).
-   */
-  async recordTransmission(
+  async #recordTransmissionLocked(
     route: keyof TransmissionTotals,
     characters: number,
   ): Promise<void> {
     if (characters === 0) return;
-    await this.#withLock(async () => {
-      const totals = await this.readTransmissionTotals();
-      await this.#writeJsonFile(FILES.transmission, {
-        ...totals,
-        [route]: totals[route] + characters,
-      });
+    const totals = await this.readTransmissionTotals();
+    await this.#writeJsonFile(FILES.transmission, {
+      ...totals,
+      [route]: totals[route] + characters,
     });
   }
 
   /**
-   * Runs work under `.lock` without writing here, so no ingest, purge, or
-   * reset-key changes the data area (purge conditions included) until it
-   * returns. The work may take store writer locks after this one (lock
-   * order) but must not call a method here that takes `.lock`.
+   * Runs work under `.lock`, so no ingest, purge, or reset-key changes the
+   * data area (purge conditions included) until it returns. The work may take
+   * store writer locks after this one (lock order) but must not call a method
+   * here that takes `.lock`.
    */
-  async withDataAreaLock<T>(work: () => Promise<T>): Promise<T> {
-    return this.#withLock(work);
+  async withDataAreaLock<T>(
+    work: (area: ConversationDataArea) => Promise<T>,
+  ): Promise<T> {
+    return this.#withLock(() =>
+      work({
+        recordTransmission: (route, characters) =>
+          this.#recordTransmissionLocked(route, characters),
+      }),
+    );
   }
 
   /** Every record in `utterances.jsonl` (an incomplete last line is ignored). */
@@ -1353,7 +1368,7 @@ export class ConversationStore {
       // the sweep below finishes the purge. A path filter needs a usable
       // key, as when it was first requested.
       if (resumed.filter.project_path_prefix !== undefined) {
-        await this.#assertPathMatchable();
+        await this.#assertPathPurgeable();
       }
       resumedFilterSaved = await this.#saveFilter(resumed.filter);
     } else if (resumed !== null) {
@@ -1367,7 +1382,7 @@ export class ConversationStore {
     let filterAdded = false;
     if (filter !== null && !containsFilter(state.filters, filter)) {
       if (filter.project_path_prefix !== undefined) {
-        await this.#assertPathMatchable();
+        await this.#assertPathPurgeable();
       }
       await this.#writeJsonFile(FILES.purgeProgress, {
         filter,
@@ -1410,7 +1425,7 @@ export class ConversationStore {
       filter?.project_path_prefix !== undefined ||
       pendingFilter?.project_path_prefix !== undefined
     ) {
-      await this.#assertPathMatchable();
+      await this.#assertPathPurgeable();
     }
     const state = await this.#readPurgeState();
     const { ids } = await this.#matchRecords({
@@ -1444,6 +1459,16 @@ export class ConversationStore {
   async #assertPathMatchable(): Promise<void> {
     if ((await this.readKey()) !== null) return;
     if (await this.#hasStoredUtterances()) throw missingKeyWithData();
+  }
+
+  /**
+   * A path purge also needs the key the stored records were hashed with:
+   * under another one it would remove nothing and still report success.
+   */
+  async #assertPathPurgeable(): Promise<void> {
+    await this.#assertPathMatchable();
+    const key = await this.readKey();
+    if (key !== null) assertHashedWithKey(await this.readRecords(), key);
   }
 
   /** True when any utterance or tombstone is stored (links alone do not count). */

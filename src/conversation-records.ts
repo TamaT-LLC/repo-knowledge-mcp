@@ -1,6 +1,10 @@
 import { z } from "zod";
 
 import {
+  type ConversationKey,
+  ConversationStoreError,
+} from "./conversation-key.js";
+import {
   ProjectPathSchema,
   projectPathMatchKey,
   projectPathPrefixes,
@@ -248,6 +252,34 @@ export function storedMatchTarget(
     source: record.source,
     timestamp: record.timestamp,
   };
+}
+
+/**
+ * Refuses records whose path hashes were made with another key (one restored
+ * from a backup, say). No path condition matches them: a job, which names
+ * the key of its members' hashes, would be planned from an excluded project,
+ * and a path purge would remove nothing. Every path has the hash of the root
+ * among its own, which tells the key.
+ */
+export function assertHashedWithKey(
+  records: readonly ConversationDataRecord[],
+  key: ConversationKey,
+): void {
+  const rootHmac = key.pathPrefixHmac("/");
+  if (
+    records.every(
+      (record) =>
+        record.type === "superseded" ||
+        record.project.path_prefix_hmacs.length === 0 ||
+        record.project.path_prefix_hmacs.includes(rootHmac),
+    )
+  ) {
+    return;
+  }
+  throw new ConversationStoreError(
+    "CONVERSATION_KEY_MISMATCH",
+    "stored utterances were saved with another local.key; restore that key, or run repo-knowledge conversations reset-key (the only way out once two keys have saved utterances)",
+  );
 }
 
 function sameRepositoryName(left: string, right: string): boolean {

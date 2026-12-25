@@ -28,6 +28,7 @@ import {
   isUnfinished,
 } from "./conversation-job-state.js";
 import type { ConversationKey } from "./conversation-key.js";
+import { assertHashedWithKey } from "./conversation-records.js";
 import type {
   ConversationCanonicalFollowUp,
   ConversationKeyState,
@@ -335,6 +336,7 @@ export class ConversationJobCoordinator
   ): Promise<DistillConversationsReport> {
     const key = await area.key();
     const records = key === null ? [] : await area.readRecords();
+    if (key !== null) assertHashedWithKey(records, key);
     const candidates = clusteringCandidates(records);
     const { clusters, newEpisodes } = assignEpisodes(
       candidates,
