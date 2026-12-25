@@ -18,7 +18,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 /** The release before conversation jobs; bump after each release. */
-const LEGACY = "@tamat-llc/repo-knowledge-mcp@0.4.4";
+const LEGACY = "@tamat-llc/repo-knowledge-mcp@0.4.6";
 const REPOSITORY = "owner/repository";
 const REPO_ID = "R_legacy_compat_repository";
 const KNOWLEDGE_ID = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAV";
