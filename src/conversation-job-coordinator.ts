@@ -27,11 +27,8 @@ import {
   createConversationDistillJobEventRecord,
   isUnfinished,
 } from "./conversation-job-state.js";
-import {
-  ConversationStoreError,
-  type ConversationKey,
-} from "./conversation-key.js";
-import type { ConversationDataRecord } from "./conversation-records.js";
+import type { ConversationKey } from "./conversation-key.js";
+import { assertHashedWithKey } from "./conversation-records.js";
 import type {
   ConversationCanonicalFollowUp,
   ConversationKeyState,
@@ -140,33 +137,6 @@ export function storageRootJobStores(
       return global.reference;
     },
   };
-}
-
-/**
- * A job names the key its members' path hashes were made with. Under another
- * key (one restored from a backup, say) no path condition matches them, so
- * an excluded project would be planned and sent. Every path has the hash of
- * the root among its own, which tells the key.
- */
-function assertHashedWithKey(
-  records: readonly ConversationDataRecord[],
-  key: ConversationKey,
-): void {
-  const rootHmac = key.pathPrefixHmac("/");
-  if (
-    records.every(
-      (record) =>
-        record.type === "superseded" ||
-        record.project.path_prefix_hmacs.length === 0 ||
-        record.project.path_prefix_hmacs.includes(rootHmac),
-    )
-  ) {
-    return;
-  }
-  throw new ConversationStoreError(
-    "CONVERSATION_KEY_MISMATCH",
-    "stored utterances were saved with another local.key; restore that key, or run repo-knowledge conversations reset-key (the only way out once two keys have saved utterances)",
-  );
 }
 
 async function isDirectory(path: string): Promise<boolean> {

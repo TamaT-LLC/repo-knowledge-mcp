@@ -685,6 +685,8 @@ purge は最後の段（`jobs_failed`）で、削除した発言を入力に持�
 purge や `reset-key` が中断している間、`distill-conversations` は `CONVERSATION_PURGE_PENDING` または `CONVERSATION_RESET_PENDING` で止まります。先に `conversations purge --resume` か `reset-key` を最後まで実行してください。
 パスを条件にした purge が条件の保存の段（`filter_saved`）で中断し、保存済みの発言が残ったまま古い `local.key` を失った場合、`reset-key` は止まります（それより後の段で中断した purge は、控えた ID で片付けて先へ進みます）。リンクでつながったコピーを古い鍵なしでは探せないためです。`local.key` を戻して再実行するか、そのコピーの追跡を諦めて `purge-progress.json` を削除してから再実行します。削除条件そのものは保存済みで、以後の取り込みにも適用されます。
 
+`local.key` が、保存済みの発言を取り込んだときと別の鍵（バックアップから戻したものなど）に入れ替わっている場合、パスを条件にした purge は `CONVERSATION_KEY_MISMATCH` で止まり、条件の保存も削除もしません。元の鍵を戻して再実行するか、`reset-key` で保存済みの発言を破棄します。二つの鍵で保存した発言が混ざっている場合は、`reset-key` だけで解消できます。`--session` や `--before` など、パスを使わない条件の purge は鍵に関係なく動きます。
+
 鍵ファイル `local.key` が symlink の場合、group や others に何らかの権限がある場合、他のユーザーが所有している場合は使いません。
 例外は `reset-key` が中断中のパス purge を片付けるときだけです。直後に捨てる古い鍵なので、権限や所有者に問題があっても読めれば照合に使います（symlink は使いません）。
 `repo-knowledge doctor` の `conversations.store` が状態と対処方法を表示します。
