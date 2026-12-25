@@ -23,11 +23,11 @@ import {
   type DistillationJobEvent,
 } from "./distill-job-state.js";
 import { DISTILL_JOB_EVENT_PATH } from "./distill-job-coordinator.js";
-import {
-  type CompleteGitHubPullRequestSnapshot,
-  type FetchGitHubPullRequestRequest,
-  reviewSummaryThreadId,
+import type {
+  CompleteGitHubPullRequestSnapshot,
+  FetchGitHubPullRequestRequest,
 } from "./github-pull-request-client.js";
+import { reviewSummaryThreadId } from "./pull-request-snapshot-view.js";
 import {
   normalizeGitHubPullRequestSnapshot,
   type NormalizedGitHubPullRequestSnapshot,

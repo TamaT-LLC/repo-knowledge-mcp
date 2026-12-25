@@ -25,12 +25,12 @@ import {
   type ThreadObservation,
   type TrustConfig,
 } from "./domain-schemas.js";
-import {
-  reviewSummaryThreadId,
-  type CompleteGitHubPullRequestSnapshot,
-  type GitHubReviewActor,
+import type {
+  CompleteGitHubPullRequestSnapshot,
+  GitHubReviewActor,
 } from "./github-pull-request-client.js";
 import { createDomainId } from "./ids.js";
+import { reviewSummaryThreadId } from "./pull-request-snapshot-view.js";
 
 export const RAW_PULL_REQUEST_RECORD_TYPE = "PullRequestObservation";
 export const RAW_THREAD_RECORD_TYPE = "ThreadObservation";

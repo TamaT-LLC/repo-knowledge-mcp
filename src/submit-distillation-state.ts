@@ -27,7 +27,7 @@ import {
   DISTILLATION_OUTPUT_SCHEMA_VERSION,
 } from "./distillation-prompt.js";
 import type { FinalizeContext } from "./finalize-guard.js";
-import { reviewSummaryThreadId } from "./github-pull-request-client.js";
+import { reviewSummaryThreadId } from "./pull-request-snapshot-view.js";
 import {
   HostAssistedDistillationError,
   computeCandidateSetSha256,
