@@ -42,6 +42,7 @@ import {
   EVIDENCE_EVENT_PATH,
   type CanonicalFinalizeMutationPlan,
 } from "./canonical-finalize-service.js";
+import { hasActiveConversationEvidence } from "./conversation-evidence.js";
 import { isDefinitiveNonKnowledge } from "./evidence-policy.js";
 import {
   computeCandidateSetSha256,
@@ -969,7 +970,12 @@ export class SubmitDistillationService {
             evidence.knowledge_id === knowledgeId &&
             evidence.thread_id !== context.thread.thread_id &&
             evidence.status === "active",
-        ) && isAutomaticStaleCandidate(knowledgeId, snapshot),
+        ) &&
+        !hasActiveConversationEvidence(
+          snapshot.domain.conversationEvidence,
+          knowledgeId,
+        ) &&
+        isAutomaticStaleCandidate(knowledgeId, snapshot),
     );
     return {
       fileWrites: staleKnowledgeFileWrites(

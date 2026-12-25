@@ -233,6 +233,172 @@ describe("domain SQLite projection", () => {
     }
   });
 
+  it("projects conversation jobs into conversation_jobs at schema version 5", async () => {
+    expect(PROJECTION_SCHEMA_VERSION).toBe("5");
+    const repository = await createRepository();
+    const jobId = createDomainId("job");
+    const created = {
+      cluster_id: `cl_${"1".repeat(32)}`,
+      distillation_key: HASH_A,
+      job_id: jobId,
+      key_id: "0123456789abcdef",
+      member_utterance_ids: [`utt_${"2".repeat(32)}`],
+      project_keys: ["R_conversation"],
+      session_keys: [`ses_${"3".repeat(32)}`],
+      store_id: "R_conversation",
+    };
+    await writeRecords(repository, [
+      canonicalRecord("ConversationDistillJobCreated", created),
+    ]);
+    const projection = new SqliteCanonicalProjection(repository);
+    await projection.rebuild();
+
+    // A database left by version 3 has no conversation_jobs table.
+    const database = new Database(projection.databasePath);
+    try {
+      database.exec("DROP TABLE conversation_jobs");
+      database
+        .prepare("UPDATE projection_meta SET value = '3' WHERE key = ?")
+        .run("schema_version");
+    } finally {
+      database.close();
+    }
+    const snapshot = await projection.ensureCurrent();
+    expect(snapshot.domain.conversationJobs).toEqual([
+      expect.objectContaining({ ...created, state: "pending" }),
+    ]);
+    expect(snapshot.domain.distillJobs).toEqual([]);
+
+    const reopened = new Database(projection.databasePath);
+    try {
+      expect(
+        reopened
+          .prepare(
+            "SELECT store_id, cluster_id, distillation_key, state FROM conversation_jobs",
+          )
+          .all(),
+      ).toEqual([
+        {
+          cluster_id: created.cluster_id,
+          distillation_key: HASH_A,
+          state: "pending",
+          store_id: "R_conversation",
+        },
+      ]);
+      expect(() =>
+        reopened
+          .prepare(
+            "INSERT INTO conversation_jobs (job_id, store_id, cluster_id, distillation_key, state, attempts, lease_generation, updated_at, payload_json) VALUES (?, ?, ?, ?, 'pending', 0, 0, ?, '{}')",
+          )
+          .run(
+            createDomainId("job"),
+            created.store_id,
+            created.cluster_id,
+            HASH_A,
+            NOW,
+          ),
+      ).toThrow(/UNIQUE constraint failed/u);
+    } finally {
+      reopened.close();
+    }
+  });
+
+  it("folds conversation records apart from review evidence and adds their sessions to evidence_count", async () => {
+    const repository = await createRepository();
+    const knowledgeId = createDomainId("knowledge");
+    const otherId = createDomainId("knowledge");
+    await writeKnowledge(repository, knowledgeId, "repo-1");
+    const conversation = (session: string, human_tier = "human") => ({
+      evidence_id: createDomainId("evidence"),
+      human_tier,
+      key_id: "0123456789abcdef",
+      knowledge_id: knowledgeId,
+      observed_at: NOW,
+      polarity: "supports",
+      project_key: "repo-1",
+      session_key: `ses_${session.repeat(32)}`,
+      session_kind: "real",
+      signals: ["correction_keyword"],
+      source: "claude-code",
+      status: "active",
+      utterance_id: `utt_${session.repeat(32)}`,
+    });
+    const first = conversation("1");
+    const second = conversation("2", "sdk_allowlisted");
+    const withdrawn = conversation("3");
+    const proposalId = "proposal_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const [low, high] = [knowledgeId, otherId].sort();
+    await writeRecords(repository, [
+      canonicalRecord("ConversationEvidenceCreated", first),
+      canonicalRecord("ConversationEvidenceCreated", second),
+      canonicalRecord("ConversationEvidenceCreated", withdrawn),
+      canonicalRecord("ConversationEvidenceWithdrawn", {
+        ...withdrawn,
+        status: "withdrawn",
+      }),
+      canonicalRecord("ConversationConflictRecorded", {
+        conflict_id: "conflict_1",
+        job_id: createDomainId("job"),
+        knowledge_ids: [low, high],
+        newer_knowledge_id: knowledgeId,
+        recorded_at: NOW,
+      }),
+      canonicalRecord("ConversationRevisionEvidenceLinked", {
+        evidence_ids: [second.evidence_id, first.evidence_id],
+        proposal_id: proposalId,
+      }),
+    ]);
+
+    const projection = new SqliteCanonicalProjection(repository);
+    await projection.rebuild();
+    // Read back from SQLite, not from the in-memory rebuild.
+    const snapshot = await projection.ensureCurrent();
+
+    expect(snapshot.domain.evidence).toEqual([]);
+    expect(
+      snapshot.domain.conversationEvidence.map((item) => item.status),
+    ).toEqual(
+      [first, second, withdrawn]
+        .sort((left, right) => (left.evidence_id < right.evidence_id ? -1 : 1))
+        .map((item) => (item === withdrawn ? "withdrawn" : "active")),
+    );
+    expect(snapshot.domain.conversationConflicts).toHaveLength(1);
+    expect(snapshot.domain.conversationRevisionLinks).toEqual([
+      {
+        evidence_ids: [first.evidence_id, second.evidence_id].sort(),
+        proposal_id: proposalId,
+      },
+    ]);
+    expect(snapshot.domain.conversationCounts).toEqual([
+      expect.objectContaining({
+        by_human_tier: {
+          human: { projects: 1, sessions: 1 },
+          sdk_allowlisted: { projects: 1, sessions: 1 },
+        },
+        knowledge_id: knowledgeId,
+        project_count: 1,
+        session_count: 2,
+      }),
+    ]);
+    expect(snapshot.domain.knowledge[0]!.evidenceCount).toBe(2);
+  });
+
+  it("fails closed on a malformed conversation record instead of reading it as review evidence", async () => {
+    const repository = await createRepository();
+    await writeRecords(repository, [
+      canonicalRecord("ConversationEvidenceCreated", {
+        evidence_id: createDomainId("evidence"),
+      }),
+    ]);
+
+    await expect(
+      new SqliteCanonicalProjection(repository).rebuild(),
+    ).rejects.toMatchObject({
+      name: "DomainProjectionError",
+      recordType: "ConversationEvidenceCreated",
+    });
+  });
+
   // The compiled observation parsers must accept and reject what the runtime
   // ones do. `npm run test:compiled` runs the rest of the projection compiled.
   it("accepts and rejects edge inputs like the runtime parser", async () => {
