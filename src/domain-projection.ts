@@ -30,6 +30,19 @@ import {
   type ThreadObservation,
 } from "./domain-schemas.js";
 import {
+  CONVERSATION_EVIDENCE_RECORD_TYPES,
+  ConversationRecordError,
+  conversationEvidenceCounts,
+  reduceConversationRecords,
+  type ConversationEvidenceCounts,
+  type ReducedConversationRecords,
+} from "./conversation-evidence.js";
+import {
+  CONVERSATION_DISTILL_JOB_RECORD_TYPES,
+  reduceConversationDistillJobRecords,
+  type ConversationDistillJob,
+} from "./conversation-job-state.js";
+import {
   DISTILLATION_JOB_RECORD_TYPES,
   DistillJobStateError,
   reduceDistillationJobRecords,
@@ -91,8 +104,9 @@ export interface ProjectedKnowledgeOutcome extends KnowledgeOutcome {
   readonly recordId: string;
 }
 
-export interface ReducedDomainProjection {
+export interface ReducedDomainProjection extends ReducedConversationRecords {
   readonly comments: readonly CommentObservation[];
+  readonly conversationJobs: readonly ConversationDistillJob[];
   readonly distillJobs: readonly DistillJob[];
   readonly evidence: readonly KnowledgeEvidence[];
   readonly outcomes: readonly ProjectedKnowledgeOutcome[];
@@ -127,6 +141,8 @@ export interface ProjectedKnowledge {
 }
 
 export interface DomainProjectionSnapshot extends ReducedDomainProjection {
+  /** Active `supports` conversation evidence, counted per knowledge item. */
+  readonly conversationCounts: readonly ConversationEvidenceCounts[];
   readonly knowledge: readonly ProjectedKnowledge[];
 }
 
@@ -145,6 +161,8 @@ export function reduceDomainRecords(
   const threads = new Map<string, Sequenced<ThreadObservation>>();
   const comments = new Map<string, Sequenced<CommentObservation>>();
   const jobRecords: CanonicalJsonlRecord[] = [];
+  const conversationJobRecords: CanonicalJsonlRecord[] = [];
+  const conversationRecords: CanonicalJsonlRecord[] = [];
   const evidence = new Map<string, Sequenced<KnowledgeEvidence>>();
   const proposals = new Map<string, Sequenced<KnowledgeRevisionProposal>>();
   const receipts = new Map<string, Sequenced<SubmissionReceipt>>();
@@ -242,6 +260,15 @@ export function reduceDomainRecords(
       jobRecords.push(record);
       return;
     }
+    if (CONVERSATION_DISTILL_JOB_RECORD_TYPES.has(record.record_type)) {
+      conversationJobRecords.push(record);
+      return;
+    }
+    // Never the review evidence types: KnowledgeEvidenceSchema would reject them.
+    if (CONVERSATION_EVIDENCE_RECORD_TYPES.has(record.record_type)) {
+      conversationRecords.push(record);
+      return;
+    }
     if (EVIDENCE_RECORD_TYPES.has(record.record_type)) {
       const value = parsePayload(record, KnowledgeEvidenceSchema);
       upsertLatest(
@@ -265,23 +292,32 @@ export function reduceDomainRecords(
     }
   });
 
-  let distillJobs: readonly DistillJob[];
+  const distillJobs: readonly DistillJob[] = reduceJobs(
+    () => reduceDistillationJobRecords(jobRecords),
+    "DistillJobEvent",
+  );
+  const conversationJobs = reduceJobs(
+    () => reduceConversationDistillJobRecords(conversationJobRecords),
+    "ConversationDistillJobEvent",
+  );
+
+  let conversation: ReducedConversationRecords;
   try {
-    distillJobs = reduceDistillationJobRecords(jobRecords);
+    conversation = reduceConversationRecords(conversationRecords);
   } catch (error) {
-    if (error instanceof DistillJobStateError) {
-      throw new DomainProjectionError(
-        error.recordId ?? "unknown",
-        error.recordType ?? "DistillJobEvent",
-        error.message,
-        { cause: error },
-      );
-    }
-    throw error;
+    if (!(error instanceof ConversationRecordError)) throw error;
+    throw new DomainProjectionError(
+      error.recordId,
+      error.recordType,
+      error.message,
+      { cause: error },
+    );
   }
 
   return {
+    ...conversation,
     comments: sortedValues(comments),
+    conversationJobs,
     distillJobs,
     evidence: sortedValues(evidence),
     outcomes: sortedValues(outcomes),
@@ -292,6 +328,23 @@ export function reduceDomainRecords(
     threadRemovals: sortedValues(threadRemovals),
     threads: sortedValues(threads),
   };
+}
+
+/** Job state errors become projection errors naming the bad record. */
+function reduceJobs<T>(reduce: () => T[], fallbackType: string): T[] {
+  try {
+    return reduce();
+  } catch (error) {
+    if (error instanceof DistillJobStateError) {
+      throw new DomainProjectionError(
+        error.recordId ?? "unknown",
+        error.recordType ?? fallbackType,
+        error.message,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
 }
 
 /** Combines canonical Markdown with event-derived counters and sources. */
@@ -306,6 +359,12 @@ export function projectKnowledgeDocuments(
   const outcomesByKnowledge = Map.groupBy(
     domain.outcomes,
     (item) => item.knowledge_id,
+  );
+  const conversationSessions = new Map(
+    conversationEvidenceCounts(domain.conversationEvidence).map((counts) => [
+      counts.knowledge_id,
+      counts.session_count,
+    ]),
   );
 
   return documents
@@ -335,9 +394,11 @@ export function projectKnowledgeDocuments(
         createdAt: parsed.data.created_at,
         detail: document.body,
         etag: document.etag,
-        evidenceCount: matchingEvidence.filter(
-          (item) => item.eligible_for_count,
-        ).length,
+        // Review evidence, plus the distinct sessions of active conversation
+        // support (design: projection).
+        evidenceCount:
+          matchingEvidence.filter((item) => item.eligible_for_count).length +
+          (conversationSessions.get(parsed.data.id) ?? 0),
         falsePositiveCount: matchingOutcomes.filter(
           (item) => item.outcome === "false_positive",
         ).length,
@@ -371,6 +432,7 @@ export function buildDomainProjectionSnapshot(
   const domain = reduceDomainRecords(records);
   return {
     ...domain,
+    conversationCounts: conversationEvidenceCounts(domain.conversationEvidence),
     knowledge: projectKnowledgeDocuments(documents, domain),
   };
 }
