@@ -17,8 +17,11 @@ import {
   type ExtractCandidate,
   type KnowledgeEvidence,
   type KnowledgeRevisionPatch,
+  type SkipReason,
   type ThreadObservation,
 } from "./domain-schemas.js";
+import { isDefinitiveNonKnowledge } from "./evidence-policy.js";
+import { asRecord } from "./is-record.js";
 import { renderKnowledgeBodyWithCodeExample } from "./knowledge-code-example.js";
 import {
   applyKnowledgeDocumentPatch,
@@ -31,6 +34,7 @@ import type { CanonicalProjectionSnapshot } from "./sqlite-projection.js";
 import {
   CanonicalFinalizeError,
   type CanonicalFinalizeSourceBinding,
+  type CanonicalSkipFinalizeResult,
   type OperationTime,
   type NewAssignedCandidate,
   type AssignedCandidate,
@@ -128,7 +132,7 @@ function compareEvidenceActors(
   return compareCodeUnits(left.comment_id, right.comment_id);
 }
 
-export function compareComments(
+function compareComments(
   left: CommentObservation,
   right: CommentObservation,
 ): number {
@@ -143,7 +147,30 @@ export function validateCandidateEvidenceComments(
   thread: ThreadObservation,
   comments: readonly CommentObservation[],
 ): void {
-  validateEvidenceCommentIds(
+  assertNoEvidenceIssue(candidateEvidenceIssue(candidates, thread, comments));
+}
+
+export function validateEvidenceCommentIds(
+  values: readonly string[],
+  thread: ThreadObservation,
+  comments: readonly CommentObservation[],
+): void {
+  assertNoEvidenceIssue(evidenceCommentIdsIssue(values, thread, comments));
+}
+
+function assertNoEvidenceIssue(issue: string | null): void {
+  if (issue !== null) {
+    throw new CanonicalFinalizeError("EVIDENCE_COMMENTS_INVALID", issue);
+  }
+}
+
+/** Why the candidates' evidence does not hold for the thread, if it does not. */
+export function candidateEvidenceIssue(
+  candidates: readonly ExtractCandidate[],
+  thread: ThreadObservation,
+  comments: readonly CommentObservation[],
+): string | null {
+  const idsIssue = evidenceCommentIdsIssue(
     candidates.flatMap((candidate) => [
       ...candidate.candidate.evidence_comment_ids,
       ...(candidate.candidate.code_example?.evidence_comment_ids ?? []),
@@ -151,6 +178,7 @@ export function validateCandidateEvidenceComments(
     thread,
     comments,
   );
+  if (idsIssue !== null) return idsIssue;
   const sources = comments.map((comment) => ({
     body: comment.body,
     ...(comment.diff_hunk === undefined ? {} : { diffHunk: comment.diff_hunk }),
@@ -161,31 +189,126 @@ export function validateCandidateEvidenceComments(
     if (example === undefined) continue;
     const grounding = evaluateCodeExampleGrounding(example, sources);
     if (!grounding.grounded) {
-      throw new CanonicalFinalizeError(
-        "EVIDENCE_COMMENTS_INVALID",
-        `code_example content references tokens absent from its cited evidence: ${grounding.ungrounded_tokens.join(
-          ", ",
-        )}`,
-      );
+      return `code_example content references tokens absent from its cited evidence: ${grounding.ungrounded_tokens.join(", ")}`;
     }
   }
+  return null;
 }
 
-export function validateEvidenceCommentIds(
+function evidenceCommentIdsIssue(
   values: readonly string[],
   thread: ThreadObservation,
   comments: readonly CommentObservation[],
-): void {
+): string | null {
   const currentIds = new Set(comments.map((comment) => comment.comment_id));
   const invalid = sortAndDedupeStrings(values).filter(
     (id) => !thread.comment_ids.includes(id) || !currentIds.has(id),
   );
-  if (invalid.length > 0) {
+  return invalid.length === 0
+    ? null
+    : `evidence comments are outside the current snapshot: ${invalid.join(", ")}`;
+}
+
+/** The thread as last observed, still holding what the job distilled. */
+export function currentThread(
+  snapshot: CanonicalProjectionSnapshot,
+  repoId: string,
+  source: CanonicalFinalizeSourceBinding,
+): ThreadObservation {
+  const thread = snapshot.domain.threads.find(
+    (candidate) =>
+      candidate.repo_id === repoId && candidate.thread_id === source.thread_id,
+  );
+  if (thread === undefined) {
     throw new CanonicalFinalizeError(
-      "EVIDENCE_COMMENTS_INVALID",
-      `evidence comments are outside the current snapshot: ${invalid.join(", ")}`,
+      "CURRENT_SNAPSHOT_INCOMPLETE",
+      `thread ${source.thread_id} has no current observation`,
     );
   }
+  if (thread.content_fingerprint !== source.content_fingerprint) {
+    throw new CanonicalFinalizeError(
+      "DISTILLATION_SOURCE_CHANGED",
+      "the review thread content changed before finalize",
+    );
+  }
+  const completeSnapshot = snapshot.domain.pullRequestSnapshots.some(
+    (candidate) =>
+      candidate.snapshot_id === thread.snapshot_id &&
+      candidate.repo_id === repoId &&
+      candidate.pr_number === thread.pr_number,
+  );
+  if (!completeSnapshot) {
+    throw new CanonicalFinalizeError(
+      "CURRENT_SNAPSHOT_INCOMPLETE",
+      `thread ${thread.thread_id} is not bound to a complete snapshot`,
+    );
+  }
+  return thread;
+}
+
+export function currentComments(
+  snapshot: CanonicalProjectionSnapshot,
+  thread: ThreadObservation,
+): readonly CommentObservation[] {
+  const comments = snapshot.domain.comments
+    .filter(
+      (comment) =>
+        comment.thread_id === thread.thread_id &&
+        comment.snapshot_id === thread.snapshot_id &&
+        thread.comment_ids.includes(comment.comment_id),
+    )
+    .sort(compareComments);
+  if (comments.length !== thread.comment_ids.length) {
+    throw new CanonicalFinalizeError(
+      "CURRENT_SNAPSHOT_INCOMPLETE",
+      `thread ${thread.thread_id} is missing current comment observations`,
+    );
+  }
+  return comments;
+}
+
+/** Evidence stays active when context was missing, so a person must look. */
+export function manualReviewFor(
+  skipReason: SkipReason,
+  activeForThread: readonly KnowledgeEvidence[],
+): CanonicalSkipFinalizeResult["manual_review"] {
+  return skipReason === "insufficient_context"
+    ? {
+        evidenceIds: activeForThread.map((evidence) => evidence.evidence_id),
+        reason: "insufficient_context",
+        required: true,
+      }
+    : null;
+}
+
+/** What a skip does to the evidence the thread already supports. */
+type SkipEvidenceChange =
+  | { readonly kind: "preserve" }
+  | { readonly group: EvidenceGroup; readonly kind: "reassociate" }
+  | { readonly kind: "withdraw" };
+
+export function skipEvidenceChange(
+  skipReason: SkipReason,
+  duplicateKnowledgeId: string | undefined,
+  activeForThread: readonly KnowledgeEvidence[],
+): SkipEvidenceChange {
+  if (isDefinitiveNonKnowledge(skipReason)) return { kind: "withdraw" };
+  if (
+    skipReason === "duplicate_noise" &&
+    duplicateKnowledgeId !== undefined &&
+    activeForThread.length > 0
+  ) {
+    return {
+      group: {
+        commentIds: sortAndDedupeStrings(
+          activeForThread.flatMap((evidence) => evidence.comment_ids),
+        ),
+        knowledgeId: duplicateKnowledgeId,
+      },
+      kind: "reassociate",
+    };
+  }
+  return { kind: "preserve" };
 }
 
 export function newKnowledgeFileWrite(
@@ -455,10 +578,4 @@ export function canonicalEventPath(value: string): string {
     throw new TypeError("canonical event paths must be events/*.jsonl");
   }
   return path;
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }
