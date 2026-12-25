@@ -700,6 +700,102 @@ describe("KnowledgeReadService.getKnowledge", () => {
     ).toBe(3);
   });
 
+  it("pages only the evidence of this knowledge in this repository", async () => {
+    const repository = await createRepository();
+    const id = await writeKnowledge(repository, { rule: "Asked for" });
+    const otherId = await writeKnowledge(repository, { rule: "Another" });
+    const held = (observedAt: string, knowledgeId = id) =>
+      evidence({
+        evidenceId: createDomainId("evidence"),
+        knowledgeId,
+        observedAt,
+        source: "human",
+        status: "active",
+        threadId: `thread-${observedAt}`,
+      });
+    const older = held("2026-08-06T01:00:00.000Z");
+    const newer = held("2026-08-06T02:00:00.000Z");
+    const store = new CanonicalTransactionStore(repository);
+    const view = await store.readKnowledgeView();
+    const readService = new KnowledgeReadService({
+      repo: REPO_NAME,
+      repoId: REPO_ID,
+      repository: {
+        readKnowledgeView: async () => ({
+          ...view,
+          snapshot: {
+            ...view.snapshot,
+            domain: {
+              ...view.snapshot.domain,
+              evidence: [
+                older,
+                newer,
+                held("2026-08-06T03:00:00.000Z", otherId),
+                { ...held("2026-08-06T04:00:00.000Z"), repo_id: "R_other" },
+              ],
+            },
+          },
+        }),
+        searchKnowledge: async (request) => store.searchKnowledge(request),
+      },
+    });
+
+    const result = await readService.getKnowledge({ evidenceLimit: 2, id });
+
+    expect(result.evidence).toEqual([newer, older]);
+    expect(result.next_cursor).toBeNull();
+  });
+
+  it("names the knowledge it cannot return, and does not take another repository's", async () => {
+    const repository = await createRepository();
+    const id = await writeKnowledge(repository, { rule: "Rule" });
+    const store = new CanonicalTransactionStore(repository);
+    const { searchResult, snapshot } = await store.readKnowledgeView();
+    const reading = (changed: Partial<typeof snapshot>) =>
+      new KnowledgeReadService({
+        repo: REPO_NAME,
+        repoId: REPO_ID,
+        repository: {
+          readKnowledgeView: async () => ({
+            searchResult,
+            snapshot: { ...snapshot, ...changed },
+          }),
+          searchKnowledge: async (request) => store.searchKnowledge(request),
+        },
+      }).getKnowledge({ id });
+
+    await expect(
+      reading({
+        domain: {
+          ...snapshot.domain,
+          knowledge: snapshot.domain.knowledge.map((item) => ({
+            ...item,
+            repoId: "R_other",
+          })),
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "KNOWLEDGE_NOT_FOUND",
+      message: expect.stringContaining(
+        `active knowledge ${id} was not found in ${REPO_NAME}`,
+      ),
+    });
+    await expect(reading({ knowledge: [] })).rejects.toMatchObject({
+      code: "KNOWLEDGE_PROJECTION_INVALID",
+      message: expect.stringContaining(
+        `projection ${id} has no matching canonical Markdown`,
+      ),
+    });
+    await expect(
+      reading({
+        knowledge: snapshot.knowledge.map((document) => ({
+          ...document,
+          frontmatter: { ...document.frontmatter, id: "kn_other" },
+        })),
+      }),
+    ).rejects.toMatchObject({ code: "KNOWLEDGE_PROJECTION_INVALID" });
+  });
+
   it("binds cursors to one knowledge item and hides non-active knowledge", async () => {
     const repository = await createRepository();
     const firstId = await writeKnowledge(repository, {

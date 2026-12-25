@@ -1,3 +1,4 @@
+import { findUnavailableRelatedId } from "./related-knowledge.js";
 import { GLOBAL_STORE_ID } from "./global-always-return.js";
 import { createInterface } from "node:readline/promises";
 
@@ -666,20 +667,16 @@ export class AdminPlaneService {
           `generated knowledge ID ${knowledgeId} already exists`,
         );
       }
-      for (const relatedId of input.related_ids) {
-        const related = snapshot.domain.knowledge.find(
-          (item) => item.id === relatedId && item.repoId === this.repoId,
+      const unavailable = findUnavailableRelatedId(
+        snapshot,
+        this.repoId,
+        input.related_ids,
+      );
+      if (unavailable !== undefined) {
+        throw new AdminPlaneError(
+          "KNOWLEDGE_NOT_FOUND",
+          `related knowledge ${unavailable} is not available in this repository`,
         );
-        if (
-          related === undefined ||
-          related.status === "deprecated" ||
-          related.status === "rejected"
-        ) {
-          throw new AdminPlaneError(
-            "KNOWLEDGE_NOT_FOUND",
-            `related knowledge ${relatedId} is not available in this repository`,
-          );
-        }
       }
       const transactionId = TransactionIdSchema.parse(
         this.nextTransactionId(operation.timestamp),

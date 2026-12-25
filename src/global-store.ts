@@ -162,48 +162,24 @@ export class GlobalStore {
         reserved_count: configured.size,
         ...(current ? { set_by: current.actor } : {}),
       };
-      const reject = (reason: NonNullable<AlwaysReturnResult["reason"]>) => ({
-        transaction: null,
-        value: { ...result, state: "rejected" as const, reason },
+      const refusal = alwaysReturnRefusal({
+        actor,
+        current,
+        enabled,
+        known: knowledge !== undefined,
+        isActive,
+        reservedCount: configured.size,
       });
-      const removingCliReservation =
-        !enabled && !!current && actor.actor === "cli";
-      if (!knowledge && !removingCliReservation) return reject("not_global");
-      if (!isActive && !removingCliReservation) return reject("not_active");
-      if (!enabled && actor.actor === "mcp" && current?.actor === "cli")
-        return reject("set_by_cli");
-      if (enabled && !current && configured.size >= ALWAYS_RETURN_LIMIT)
-        return reject("limit_reached");
+      if (refusal !== null) {
+        return {
+          transaction: null,
+          value: { ...result, state: "rejected", reason: refusal },
+        };
+      }
       if (enabled === !!current)
         return { transaction: null, value: { ...result, state: "unchanged" } };
-      const recordedAt = new Date().toISOString();
-      const transactionId = createDomainId("transaction");
-      const eventId = createDomainId("event");
       return {
-        transaction: {
-          createdAt: recordedAt,
-          transactionId,
-          fileWrites: [],
-          appendRecords: [
-            {
-              targetPath: ALWAYS_RETURN_PATH,
-              record: {
-                schema_version: 1,
-                record_id: eventId,
-                record_type: "GlobalAlwaysReturnChanged",
-                recorded_at: recordedAt,
-                transaction_id: transactionId,
-                payload: AlwaysReturnChangeSchema.parse({
-                  event_id: eventId,
-                  knowledge_id: id,
-                  enabled,
-                  ...actor,
-                  recorded_at: recordedAt,
-                }),
-              },
-            },
-          ],
-        },
+        transaction: alwaysReturnTransaction(id, enabled, actor),
         value: {
           knowledge_id: id,
           state: "changed",
@@ -215,4 +191,66 @@ export class GlobalStore {
       };
     });
   }
+}
+
+/** Why a request to set or clear "always return" is refused, if it is. */
+export function alwaysReturnRefusal(request: {
+  readonly actor: AlwaysReturnActor;
+  readonly current: Pick<AlwaysReturnActor, "actor"> | undefined;
+  readonly enabled: boolean;
+  readonly isActive: boolean;
+  readonly known: boolean;
+  readonly reservedCount: number;
+}): NonNullable<AlwaysReturnResult["reason"]> | null {
+  const { actor, current, enabled } = request;
+  // The CLI may clear a setting whose knowledge is gone or inactive.
+  const clearsFromCli =
+    !enabled && current !== undefined && actor.actor === "cli";
+  if (!request.known && !clearsFromCli) return "not_global";
+  if (!request.isActive && !clearsFromCli) return "not_active";
+  if (!enabled && actor.actor === "mcp" && current?.actor === "cli") {
+    return "set_by_cli";
+  }
+  if (
+    enabled &&
+    current === undefined &&
+    request.reservedCount >= ALWAYS_RETURN_LIMIT
+  ) {
+    return "limit_reached";
+  }
+  return null;
+}
+
+function alwaysReturnTransaction(
+  id: string,
+  enabled: boolean,
+  actor: AlwaysReturnActor,
+) {
+  const recordedAt = new Date().toISOString();
+  const transactionId = createDomainId("transaction");
+  const eventId = createDomainId("event");
+  return {
+    createdAt: recordedAt,
+    transactionId,
+    fileWrites: [],
+    appendRecords: [
+      {
+        targetPath: ALWAYS_RETURN_PATH,
+        record: {
+          schema_version: 1 as const,
+          record_id: eventId,
+          record_type: "GlobalAlwaysReturnChanged",
+          recorded_at: recordedAt,
+          transaction_id: transactionId,
+          payload: AlwaysReturnChangeSchema.parse({
+            event_id: eventId,
+            knowledge_id: id,
+            enabled,
+            ...actor,
+            recorded_at: recordedAt,
+          }),
+        },
+      },
+    ],
+  };
 }

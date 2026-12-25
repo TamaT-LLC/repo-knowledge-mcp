@@ -153,6 +153,109 @@ describe("ModelPlaneKnowledgeService", () => {
     );
   });
 
+  it.each([
+    ["stale", true],
+    ["rejected", false],
+    ["deprecated", false],
+  ] as const)(
+    "decides whether %s knowledge accepts an edit proposal",
+    async (status, accepted) => {
+      const fixture = await createFixture();
+      const added = await addKnowledge(fixture.service);
+      const current = await fixture.store.updateKnowledge({
+        expectedEtag: added.etag,
+        expectedRevision: added.revision,
+        patch: { frontmatter: { status } },
+        targetPath: `knowledge/${KNOWLEDGE_ID}.md`,
+        transactionId: TRANSACTION_2,
+      });
+      const update = fixture.service.updateKnowledge({
+        expected_etag: current.etag,
+        expected_revision: current.revision,
+        id: added.id,
+        patch: { rule: "Replacement" },
+      });
+
+      if (accepted) {
+        await expect(update).resolves.toMatchObject({ status: "pending" });
+        return;
+      }
+      await expect(update).rejects.toMatchObject({
+        code: "INVALID_KNOWLEDGE_STATE",
+        message: expect.stringContaining(
+          `${added.id} in ${status} state cannot receive an edit proposal`,
+        ),
+      });
+    },
+  );
+
+  it("never reuses the ID of existing knowledge", async () => {
+    const { service, store } = await createFixture();
+    await addKnowledge(service);
+
+    await expect(addKnowledge(service)).rejects.toMatchObject({
+      code: "MODEL_PLANE_PROJECTION_INVALID",
+      message: expect.stringContaining(
+        `generated knowledge ID ${KNOWLEDGE_ID} already exists`,
+      ),
+    });
+    expect((await store.readSnapshot()).knowledge).toHaveLength(1);
+  });
+
+  it("adds nothing that relates to knowledge the repository lacks", async () => {
+    const { service, store } = await createFixture();
+    const missing = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAW";
+
+    await expect(
+      addKnowledge(service, { related_ids: [missing] }),
+    ).rejects.toMatchObject({
+      code: "KNOWLEDGE_NOT_FOUND",
+      message: expect.stringContaining(
+        `related knowledge ${missing} is not available in this repository`,
+      ),
+    });
+    expect((await store.readSnapshot()).knowledge).toEqual([]);
+  });
+
+  it("never reuses the ID of an existing proposal", async () => {
+    const fixture = await createFixture();
+    const added = await addKnowledge(fixture.service);
+    const update = async (rule: string, service = fixture.service) =>
+      service.updateKnowledge({
+        expected_etag: added.etag,
+        expected_revision: added.revision,
+        id: added.id,
+        patch: { rule },
+      });
+    await update("First replacement");
+    const withProposalId = (nextProposalId: () => string) =>
+      new ModelPlaneKnowledgeService({
+        nextProposalId,
+        now: () => NOW,
+        repo: REPOSITORY,
+        repoId: REPOSITORY_ID,
+        repository: fixture.store,
+      });
+
+    await expect(
+      update(
+        "Second replacement",
+        withProposalId(() => PROPOSAL_ID),
+      ),
+    ).rejects.toMatchObject({
+      code: "MODEL_PLANE_PROJECTION_INVALID",
+      message: expect.stringContaining(
+        `generated proposal ID ${PROPOSAL_ID} already exists`,
+      ),
+    });
+    await expect(
+      update(
+        "Second replacement",
+        withProposalId(() => "proposal_01ARZ3NDEKTSV4RRFFQ69G5FAW"),
+      ),
+    ).resolves.toMatchObject({ status: "pending" });
+  });
+
   it("protects hand-edited example bodies with byte ETag CAS and removes examples via proposals", async () => {
     const fixture = await createFixture();
     const example: GeneratedCodeExample = {
@@ -322,13 +425,17 @@ async function createFixture(): Promise<Fixture> {
   };
 }
 
-function addKnowledge(service: ModelPlaneKnowledgeService) {
+function addKnowledge(
+  service: ModelPlaneKnowledgeService,
+  overrides: { readonly related_ids?: string[] } = {},
+) {
   return service.addKnowledge({
     category: "architecture",
     detail: "Use a single server factory for every protocol era.",
     rule: "Build MCP servers from one factory",
     scope: ["src/**"],
     severity: "must",
+    ...overrides,
   });
 }
 

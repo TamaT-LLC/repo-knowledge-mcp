@@ -20,6 +20,8 @@ import {
   KnowledgeStatusSchema,
   RepositoryIdSchema,
   SeveritySchema,
+  type KnowledgeCategory,
+  type KnowledgeStatus,
 } from "./domain-schemas.js";
 import { openRegularFileNoFollow } from "./durable-fs.js";
 import {
@@ -770,29 +772,7 @@ function rebuildDatabase(
     replaceExistingProjection(database);
     writeProjectionEntities(context);
     if (global) {
-      database.exec(
-        "CREATE TABLE IF NOT EXISTS global_always_return (knowledge_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, payload_json TEXT NOT NULL); DELETE FROM global_always_return",
-      );
-      database
-        .prepare(
-          "INSERT OR REPLACE INTO projection_meta (key, value) VALUES ('global_settings_version', '1')",
-        )
-        .run();
-      const insert = database.prepare(
-        "INSERT INTO global_always_return VALUES (?, ?, ?)",
-      );
-      const active = new Set(
-        domain.knowledge
-          .filter((k) => k.repoId === GLOBAL_STORE_ID && k.status === "active")
-          .map((k) => k.id),
-      );
-      for (const event of latestAlwaysReturn(capture.records).values()) {
-        insert.run(
-          event.knowledge_id,
-          Number(event.enabled && active.has(event.knowledge_id)),
-          JSON.stringify(event),
-        );
-      }
+      writeAlwaysReturnSettings(context);
     }
     writeKnowledgeSearchIndex(context.database, context.knowledge);
     finalizeProjectionMetadata(
@@ -804,6 +784,36 @@ function rebuildDatabase(
   } catch (error) {
     if (database.inTransaction) database.exec("ROLLBACK");
     throw error;
+  }
+}
+
+function writeAlwaysReturnSettings({
+  capture,
+  database,
+  domain,
+}: ProjectionRebuildContext): void {
+  database.exec(
+    "CREATE TABLE IF NOT EXISTS global_always_return (knowledge_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, payload_json TEXT NOT NULL); DELETE FROM global_always_return",
+  );
+  database
+    .prepare(
+      "INSERT OR REPLACE INTO projection_meta (key, value) VALUES ('global_settings_version', '1')",
+    )
+    .run();
+  const insert = database.prepare(
+    "INSERT INTO global_always_return VALUES (?, ?, ?)",
+  );
+  const active = new Set(
+    domain.knowledge
+      .filter((k) => k.repoId === GLOBAL_STORE_ID && k.status === "active")
+      .map((k) => k.id),
+  );
+  for (const event of latestAlwaysReturn(capture.records).values()) {
+    insert.run(
+      event.knowledge_id,
+      Number(event.enabled && active.has(event.knowledge_id)),
+      JSON.stringify(event),
+    );
   }
 }
 
@@ -1544,6 +1554,38 @@ function searchKnowledgeDatabase(
   exhaustive = false,
   known?: ReadonlyMap<string, ProjectedKnowledge>,
 ): KnowledgeSearchResult {
+  const filter = parseSearchFilter(request, exhaustive);
+  const query = normalizeKnowledgeSearchQuery(request.query, request.queryMode);
+  const rows = selectSearchRows(
+    database,
+    query,
+    filter,
+    known ? "k.id" : "k.*",
+  );
+  const hits = rows.map((row, textRank) =>
+    searchHit(
+      known ? known.get(row.id)! : projectedKnowledgeFromRow(row),
+      row.bm25_score,
+      textRank,
+    ),
+  );
+  // The sort is stable, so equal scores keep the text rank of the rows.
+  hits.sort((left, right) => right.score - left.score);
+  return { hits, mode: query.mode, normalizedQuery: query.normalized };
+}
+
+interface SearchFilter {
+  /** `null` returns every match. */
+  readonly candidateLimit: number | null;
+  readonly category: KnowledgeCategory | undefined;
+  readonly repoId: string;
+  readonly statuses: readonly KnowledgeStatus[];
+}
+
+function parseSearchFilter(
+  request: KnowledgeSearchRequest,
+  exhaustive: boolean,
+): SearchFilter {
   const repoId = RepositoryIdSchema.parse(request.repoId);
   const category =
     request.category === undefined
@@ -1560,22 +1602,36 @@ function searchKnowledgeDatabase(
       "statuses must contain at least one value",
     );
   }
-  const orderedStatuses = [...statuses].sort(compareCodeUnits);
-  const candidateLimit = exhaustive
-    ? null
-    : validateKnowledgeSearchCandidateLimit(request.candidateLimit);
-  const limitClause = candidateLimit === null ? "" : "LIMIT ?";
-  const query = normalizeKnowledgeSearchQuery(request.query, request.queryMode);
-  const statusPlaceholders = orderedStatuses.map(() => "?").join(", ");
-  const categoryClause = category === undefined ? "" : "AND k.category = ?";
-  const columns = known ? "k.id" : "k.*";
-  let rows: SearchKnowledgeRow[];
+  return {
+    candidateLimit: exhaustive
+      ? null
+      : validateKnowledgeSearchCandidateLimit(request.candidateLimit),
+    category,
+    repoId,
+    statuses: [...statuses],
+  };
+}
 
+function selectSearchRows(
+  database: Database.Database,
+  query: ReturnType<typeof normalizeKnowledgeSearchQuery>,
+  { candidateLimit, category, repoId, statuses }: SearchFilter,
+  columns: "k.*" | "k.id",
+): SearchKnowledgeRow[] {
+  const statusPlaceholders = statuses.map(() => "?").join(", ");
+  const categoryClause = category === undefined ? "" : "AND k.category = ?";
+  const limitClause = candidateLimit === null ? "" : "LIMIT ?";
+  const filterValues = [
+    repoId,
+    ...statuses,
+    ...(category === undefined ? [] : [category]),
+  ];
+  const limitValues = candidateLimit === null ? [] : [candidateLimit];
   if (query.mode === "fts") {
     if (query.ftsQuery === null) {
       throw new TypeError("FTS search mode requires at least one literal term");
     }
-    rows = database
+    return database
       .prepare(
         `SELECT ${columns}, bm25(knowledge_fts) AS bm25_score
          FROM knowledge_fts
@@ -1589,15 +1645,13 @@ function searchKnowledgeDatabase(
       )
       .all(
         query.ftsQuery,
-        repoId,
-        ...orderedStatuses,
-        ...(category === undefined ? [] : [category]),
-        ...(candidateLimit === null ? [] : [candidateLimit]),
+        ...filterValues,
+        ...limitValues,
       ) as unknown as SearchKnowledgeRow[];
-  } else {
-    rows = database
-      .prepare(
-        `SELECT ${columns}, NULL AS bm25_score
+  }
+  return database
+    .prepare(
+      `SELECT ${columns}, NULL AS bm25_score
          FROM knowledge AS k
          WHERE (
            k.search_rule LIKE ? ESCAPE '\\'
@@ -1611,42 +1665,33 @@ function searchKnowledgeDatabase(
            ELSE 1
          END ASC, k.id ASC
          ${limitClause}`,
-      )
-      .all(
-        query.likePattern,
-        query.likePattern,
-        repoId,
-        ...orderedStatuses,
-        ...(category === undefined ? [] : [category]),
-        query.folded,
-        query.folded,
-        ...(candidateLimit === null ? [] : [candidateLimit]),
-      ) as unknown as SearchKnowledgeRow[];
-  }
+    )
+    .all(
+      query.likePattern,
+      query.likePattern,
+      ...filterValues,
+      query.folded,
+      query.folded,
+      ...limitValues,
+    ) as unknown as SearchKnowledgeRow[];
+}
 
-  const hits: KnowledgeSearchHit[] = rows.map((row, textRank) => {
-    const knowledge = known
-      ? known.get(row.id)!
-      : projectedKnowledgeFromRow(row);
-    return {
-      ...knowledge,
-      bm25Score: row.bm25_score,
-      score: computeKnowledgeSearchScore(
-        textRank,
-        knowledge.severity,
-        knowledge.evidenceCount,
-        knowledge,
-      ),
+function searchHit(
+  knowledge: ProjectedKnowledge,
+  bm25Score: number | null,
+  textRank: number,
+): KnowledgeSearchHit {
+  return {
+    ...knowledge,
+    bm25Score,
+    score: computeKnowledgeSearchScore(
       textRank,
-    };
-  });
-  hits.sort(
-    (left, right) =>
-      right.score - left.score ||
-      left.textRank - right.textRank ||
-      compareCodeUnits(left.id, right.id),
-  );
-  return { hits, mode: query.mode, normalizedQuery: query.normalized };
+      knowledge.severity,
+      knowledge.evidenceCount,
+      knowledge,
+    ),
+    textRank,
+  };
 }
 
 function foldSearchText(value: string): string {
