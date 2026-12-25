@@ -652,7 +652,7 @@ symlink は拒否します。group や others に何らかの権限（読み・�
 - `retentionDays` を過ぎた発話は、取り込みの開始時に本文を消し、削除条件の照合に必要な値だけを残します。`null`（既定）は無期限です。
 - `redactTerms` は保存前に置換する語です。秘密情報の既定パターンに加えて適用されます。
   語を変えても効くのは新しい取り込みだけです。保存済みの発言に効かせるには `conversations reset-key` で取り込み直します。
-- `excludeProjects` は `owner/name` または `/` から始まる path prefix です。一致するプロジェクトの発言は取り込みません。`owner/name` も path も大文字小文字を区別せずに照合します。
+- `excludeProjects` は `owner/name` または `/` から始まる path prefix です。一致するプロジェクトの発言は取り込みません。除外を設定すると、cwd のない Codex の `history.jsonl` の発言もスキップします。Codex の会話ファイルは引き続き取り込み対象です。`owner/name` も path も大文字小文字を区別せずに照合します。
 
 | command | 用途 |
 | --- | --- |
@@ -687,6 +687,8 @@ purge は最後の段（`jobs_failed`）で、削除した発言を入力に持�
 purge や `reset-key` が中断している間、`distill-conversations` は `CONVERSATION_PURGE_PENDING` または `CONVERSATION_RESET_PENDING` で止まります。先に `conversations purge --resume` か `reset-key` を最後まで実行してください。
 パスを条件にした purge が条件の保存の段（`filter_saved`）で中断し、保存済みの発言が残ったまま古い `local.key` を失った場合、`reset-key` は止まります（それより後の段で中断した purge は、控えた ID で片付けて先へ進みます）。リンクでつながったコピーを古い鍵なしでは探せないためです。`local.key` を戻して再実行するか、そのコピーの追跡を諦めて `purge-progress.json` を削除してから再実行します。削除条件そのものは保存済みで、以後の取り込みにも適用されます。
 
+`local.key` が、保存済みの発言を取り込んだときと別の鍵（バックアップから戻したものなど）に入れ替わっている場合、パスを条件にした purge は `CONVERSATION_KEY_MISMATCH` で止まり、条件の保存も削除もしません。元の鍵を戻して再実行するか、`reset-key` で保存済みの発言を破棄します。二つの鍵で保存した発言が混ざっている場合は、`reset-key` だけで解消できます。`--session` や `--before` など、パスを使わない条件の purge は鍵に関係なく動きます。
+
 鍵ファイル `local.key` が symlink の場合、group や others に何らかの権限がある場合、他のユーザーが所有している場合は使いません。
 例外は `reset-key` が中断中のパス purge を片付けるときだけです。直後に捨てる古い鍵なので、権限や所有者に問題があっても読めれば照合に使います（symlink は使いません）。
 `repo-knowledge doctor` の `conversations.store` が状態と対処方法を表示します。
@@ -720,7 +722,7 @@ purge や `reset-key` が中断している間、`distill-conversations` は `CO
 - 消えたログ: 一覧から消えたファイルの位置は記録から外します。ホームやその下のディレクトリが一時的に読めない間は、そのソースの位置をすべて残し、読めるようになった後にその位置から読み直します。
 - 試し実行: `--dry-run` の件数は目安です。同じ実行での cwd の解決し直しによる付け替えと除外を、重複の判定に反映しません。
 
-プロジェクトは git の origin（削除された `.claude/worktrees/<name>` は元のリポジトリ）、`workspaceMappings` の最長一致、前回の解決結果の順に解決します。
+プロジェクトは git の origin（削除された `.claude/worktrees/<name>` は元のリポジトリ）、`workspaceMappings` の最長一致、前回の解決結果の順に解決します。削除された Codex の worktree は、`workspaceMappings` または前回の解決結果から特定できる場合に解決します。
 登録済みなら `repository`、origin はあるが未登録なら `unregistered`、origin のないディレクトリなら `no_repository`、cwd が消えていて解決できなければ `unresolved` です。
 git が答えられなかった場合（タイムアウト、所有者の不一致や権限のエラー）も `unresolved` として保留し、次回の取り込みで解決し直します。
 登録済みの複数のリポジトリが同じ名前（現在の名前と別のリポジトリの旧名）を持つ場合は、どちらにも割り当てずに `unregistered` として保留します。
@@ -730,7 +732,7 @@ git が答えられなかった場合（タイムアウト、所有者の不一�
 既知の制約: 保存済みの発言は cwd を大文字小文字を区別しない形でしか持ちません。大文字小文字を区別するファイルシステムで大文字小文字だけが異なる cwd があり、`route-cache.json` が失われた後に保留中の発言を解決し直すと、もう片方の cwd の結果で付け替えたり、`excludeProjects` に一致して消したりすることがあります。
 ファイルごとに未知の形式の行が 5% を超えると、`conversations status` と `doctor` が `CONVERSATION_SOURCE_FORMAT_UNKNOWN` で警告します。
 
-定期実行するには、同期の定期実行に `--ingest-conversations` を付けます。設定ファイルがなければ何もしません。
+定期実行するには、同期の定期実行に `--ingest-conversations` を付けます。設定ファイルがなければ何もしません。取り込みロックの待機が時間切れになると、`CONVERSATION_INGEST_ALREADY_RUNNING` を理由に取り込みをスキップし、同期結果の終了コードを返します。
 
 ```console
 repo-knowledge schedule install owner/repository --ingest-conversations
@@ -772,7 +774,7 @@ MCP client から取り込む場合は `serve --allow-conversation-ingest` で�
 
 1. `prepare_conversation_distillation`（`limit` は 1 から 3、既定 1）が job を lease し、マスク済みの発言（設定が有効なら直前のアシスタント発言の文脈も）を返します。1 job の送信量は 8,000 字までで、超える分は古い発言の文脈から、次に古い発言から落とします。送信を拒否したリポジトリ、除外したプロジェクト、未登録のリポジトリの発言は入れません。返した字数は `conversations status` の `transmitted_characters.host_assisted` に加算します。purge、取り込み、`reset-key` の実行中は、それが終わるまで待ちます（lock を待ちきれない場合は再試行できるエラーを返します）。purge が条件を保存した後の prepare は、その条件に当たる発言を含む job を返しません。global ストアの job は `store: "global"` を指定したときだけ返します。`store` を省くと、`repo` や `workspace_path`（どちらもなければ server の起動時に決まったリポジトリ）で解決したリポジトリのストアだけを対象にするため、`hostAssisted.allowGlobalStore` を有効にしていても global の job は返りません。
 2. エージェントが返された instructions と output schema に従って候補を作り、`submit_conversation_distillation`（`phase: "extract"`）で送ります。ローカル検証（その lease の prepare で返していない発言 ID、文脈だけを根拠にした候補、貼り付けだけの根拠、global での固有名やパス、危険な操作、送信前の検査で見つかる機密情報）に通らない候補は捨てます。server を再起動すると、再起動前に prepare した extract の submit は `STALE_LEASE` になります。lease の期限が切れてから prepare し直してください。
-3. 候補が残ると `merge_decision_required` と既存ナレッジの候補が返ります。既存ナレッジの候補に送信前の検査で見つかる機密情報があれば、それを返さずに job を失敗にし、`SENSITIVE_CONTENT_DETECTED` を返します（lease し直した finalize の prepare では `blocked_jobs` の `sensitive_content_detected`）。候補ごとに `different`、`overlaps`、`same`、`contradicts` を決め、`phase: "finalize"` で送ります。新しいルールは常に `proposed` で、active なルールは書き換えず、変更提案（revision proposal）として review に出します。既存ナレッジの候補には、[別のストアのルール](#cross-store-conflicts)も入ります。候補を出したルールが prepare や extract の後に変わっていれば、finalize は `CONVERSATION_MATCH_SET_CHANGED` になります。照合する別のストアを読めない場合は `CONVERSATION_REMOTE_STORE_UNREADABLE` になります。`repo-knowledge doctor` で原因を確かめ、lease の期限内なら同じ request を再送し、切れていれば prepare し直してください。lease し直した finalize の prepare では、その job だけが `blocked_jobs` の `remote_store_unreadable` になり、lease の期限が切れた後の prepare で再び対象になります。
+3. 候補が残ると `merge_decision_required` と既存ナレッジの候補が返ります。既存ナレッジの候補に送信前の検査で見つかる機密情報があれば、それを返さずに job を失敗にし、`SENSITIVE_CONTENT_DETECTED` を返します（lease し直した finalize の prepare では `blocked_jobs` の `sensitive_content_detected`）。候補ごとに `different`、`overlaps`、`same`、`contradicts` を決め、`phase: "finalize"` で送ります。新しいルールは常に `proposed` で、active なルールは書き換えず、変更提案（revision proposal）として review に出します。既存ナレッジの候補には、[別のストアのルール](#cross-store-conflicts)も入ります。候補を出したルールが prepare や extract の後に変わっていれば、finalize は `CONVERSATION_MATCH_SET_CHANGED` になります。照合する別のストアを読めない場合は `CONVERSATION_REMOTE_STORE_UNREADABLE` になります。リポジトリの job では `repo-knowledge doctor` の `global.canonical`、global の job では発言元のリポジトリごとの `repo-knowledge doctor owner/repository` で原因を確かめ、lease の期限内なら同じ request を再送し、切れていれば prepare し直してください。lease し直した finalize の prepare では、その job だけが `blocked_jobs` の `remote_store_unreadable` になり、lease の期限が切れた後の prepare で再び対象になります。
 4. 同じ `submission_id` の再送は確定済みの結果を返します。purge の条件に当たった発言を含む job の submit は、どちらの場合も候補を一つも確定しません。purge が条件を保存したが終わっていない間（lease が有効なまま）は、submit が job を `superseded_context` で終わらせます。extract ではこの結果を receipt に残すため再送でも同じ結果が返りますが、finalize では receipt を書かないため、再送は `STALE_LEASE` になります。purge が終わった後は job がすでに failed になっているため、submit は lease の検査で `STALE_LEASE` を返します。`reset-key` の途中では prepare と submit を拒否します。
 
 `doctor` と `conversations status` は、鍵がないのに active な会話 evidence がある場合と、別の鍵の世代の evidence がある場合に警告し、`conversations reset-key` を案内します。読めないストアがあっても残りのストアは照合を続け、そのストアを照合できなかったことも警告します。`doctor` では、どのストアが読めないかを `doctor owner/repository` で確かめるよう案内します。

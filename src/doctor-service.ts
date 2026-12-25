@@ -23,6 +23,7 @@ import {
   inspectTransactions,
 } from "./doctor/checks-canonical.js";
 import { inspectConversationStore } from "./doctor/checks-conversations.js";
+import { inspectGlobalCanonicalState } from "./doctor/checks-global.js";
 import { inspectSqliteProjection } from "./doctor/checks-projection.js";
 import {
   DoctorReportBuilder,
@@ -142,6 +143,7 @@ export class RepoKnowledgeDoctor implements RepoKnowledgeDoctorLike {
       });
     }
     await inspectConversationStore(report, this.storageRoot);
+    await inspectGlobalCanonicalState(report, this.storageRoot);
     const config = storageExists
       ? await inspectConfig(report, this.storageRoot)
       : null;

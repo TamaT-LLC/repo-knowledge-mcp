@@ -631,9 +631,9 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - receipt は `ConversationSubmissionReceipt` として PR 用の receipt と別の表に持つ。依頼の digest は `lease_token` と `finalize_handle` を除いて求め、同じ `submission_id` の再送は確定済みの応答を返す。別の `submission_id` の依頼を受け付けるかは job の状態で決める。そのため再試行の job は extract をやり直せて、extract の receipt を複数持つことがある。finalize には最後の extract の候補を使う
 - extract の検証は候補ごとに行う。ローカル検証に通らない候補だけを捨て、件数を receipt の `validation_failures` に残す。schema に合わない出力と、すべての候補が棄却された出力は、job の `Failed`（`json_validation`、再試行 1 回）にする
 - extract の応答は、PR 用と同じく finalize の材料（候補、既存ナレッジの候補、`finalize_handle`、`match_set_digest`）も返す。期限が切れた `awaiting_finalize` の job は prepare が finalize の phase として lease し直す
-- prepare は、削除条件の照合から最後の lease までを会話データ領域の `.lock` の下で行う（[同時実行](#cd-concurrency)）。削除、取り込み、`reset-key` の実行中は、それが終わるまで待つ
+- prepare は、削除条件の照合から最後の lease と送信字数の記録までを会話データ領域の `.lock` の下で行う（[同時実行](#cd-concurrency)）。削除、取り込み、`reset-key` の実行中は、それが終わるまで待つ
 - 鍵がない間に `project_path_prefix` の削除条件が保存されていると、その条件は照合できない。prepare と extract の submit はこれを削除に当たったとはみなさず `CONVERSATION_KEY_MISSING` で拒み、送信も記録もしない。job は lease が切れた後、鍵が戻れば prepare し直せる
-- `path_prefix_hmacs` は発言を保存したときの鍵の値なので、別の世代の `local.key`（バックアップから戻したものなど）ではパスの条件が一致しなくなる。job の `key_id` が現在の鍵と異なれば、prepare と submit は `CONVERSATION_KEY_MISMATCH` で拒み、送信も記録もしない。別の鍵で保存した発言が残っている間は、`distill-conversations` も同じコードで拒む。job の `key_id` を、構成発言の HMAC を作った鍵と必ず一致させるためである。どちらも元の鍵を戻すか、`reset-key` で解消する。二つの鍵で保存した発言が混ざった後は、`reset-key` でだけ解消できる
+- `path_prefix_hmacs` は発言を保存したときの鍵の値なので、別の世代の `local.key`（バックアップから戻したものなど）ではパスの条件が一致しなくなる。job の `key_id` が現在の鍵と異なれば、prepare と submit は `CONVERSATION_KEY_MISMATCH` で拒み、送信も記録もしない。別の鍵で保存した発言が残っている間は、`distill-conversations` と、パスを条件にした purge（事前の件数の確認を含む）も同じコードで拒む。purge は条件を保存せず、何も消さない。job の `key_id` を、構成発言の HMAC を作った鍵と必ず一致させるためである。どちらも元の鍵を戻すか、`reset-key` で解消する。二つの鍵で保存した発言が混ざった後は、`reset-key` でだけ解消できる
 - prepare と extract の submit は、それぞれの lock を取った後に送信の設定を読み直す。lock を待つ間にも設定は変わりうるためである。extract の submit までに同意が取り消されていれば、`CONVERSATION_TRANSMISSION_DISABLED` で拒み、候補も既存ナレッジも返さず、記録もしない。確定済みの依頼の再送には receipt の応答だけを返す。receipt は依頼に含まれていた候補だけを持ち、既存ナレッジを含まない。finalize の submit は、応答に ID しか含まないため同意を確かめ直さない。ほかのストアのルールを返すかどうかも、読み直した `hostAssisted.allowGlobalStore` で決める
 - `finalize_handle` は、`snap_` ID を前提とする `RuntimeFinalizeContextStore` ではなく、サーバーのプロセス内の表で発行する。サーバーを再起動したら、期限切れを待って prepare からやり直す
 - extract の prepare が送った発言 ID は、job と lease の世代ごとにサーバーのプロセス内の表に控える。submit の根拠の照合は、控えた ID のうち今の方針でも送れるものに対して行う。方針は送った発言を減らすことはあっても増やさない。控えがない lease（サーバーを再起動した後など）の extract は `STALE_LEASE` で拒み、期限切れを待って prepare からやり直す。lease の record の schema は PR 用と共有の厳密なもので、旧版が読めなくなるため ID は canonical に書かない
@@ -645,14 +645,14 @@ history の行は時刻順に追記されるため、取り込みを分けても
 - lease が切れた finalize を prepare し直すときは、送信の方針をもう一度当てる。候補が引用した発言のどれかを方針が拒否するようになっていれば、候補の一部だけを送ることはせず（候補の集合は extract の receipt に結ばれている）、job を `transmission_denied_by_policy` で failed にする。本文が期限切れになった発言も、tombstone のパスで照合する。tombstone はリポジトリの名前だけを持ち `repo_id` を持たないため、リポジトリの発言の tombstone は、job の `project_keys` のリポジトリのどれかを方針が拒否していれば拒否とみなす
 - global の候補の固有名の検査は、送った発言の `owner/name`、名前、パス、パスの末尾を、前後が ASCII の英数字でない語として照合する（`app` は `happy` や `approval` に当たらない）。`owner/name` とパスは大文字小文字を区別せず、名前だけのものは同じ表記に限る（リポジトリ `api` は語の `API` に当たらない）
 - 貼り付けだけの根拠は、`paste` の flag があり修正シグナルがない発言とする
-- 送信した字数は経路ごとに `conversations/transmission-stats.json`（`.lock` の下）に足し、`conversations status` の `transmitted_characters` で示す
+- 送信する字数は経路ごとに `conversations/transmission-stats.json` に足し、`conversations status` の `transmitted_characters` で示す。送る内容を決めたのと同じ `.lock` の下で足す。送る直前に別の `.lock` を待つと、その間に同意の取り消しや削除があっても送ってしまうためである
 - `ingest-conversations` の purge の再実行にも canonical への後続処理（evidence の withdrawn）を渡す。送信の方針（`repoPolicies` と `excludeProjects` の名前）は `distill-conversations` と prepare で同じ関数を使う
 - doctor と `conversations status` の鍵の警告は、登録済みリポジトリと global のストアを書き込まずに読み、`CONVERSATION_EVIDENCE_KEY_MISSING` と `CONVERSATION_EVIDENCE_KEY_MISMATCH` とする。鍵が使えない場合は既存の警告に任せる
 
 実装（PR4e）では、ストアをまたぐ矛盾について次のように決めた。
 
 - 相手のストアは、canonical のファイルを一度読み取り、メモリ上に作った projection で検索する。既存の読み取り経路（projection の自動再構築を含む）は writer lock を取り、lock なしで `index.sqlite` を再構築すると、lock を持つ書き込み側が読む projection を古い内容に戻しうるためである。相手のストアには、lock も `index.sqlite` も含めて何も書かない
-- 相手のストアは、job のストアの writer lock を取る前に読む。その lock は相手のストアの変更を防がないため、lock の中で読んでも整合は変わらず、lock を持つ時間だけが延びる。`transactions/` に適用中の可能性がある transaction（`manifest.json` か `COMMITTED` があるもの）が残っているか、読んでいる間に commit が行われた場合は、ルールだけがあって根拠がまだない状態を読みうるため、読めなかったものとして扱う。どちらのファイルもない staging のディレクトリは適用されていないため、読み取りを妨げない。書き込みの途中で読めなかった場合は 3 回まで読み直す。それでも読めなければ `CONVERSATION_REMOTE_STORE_UNREADABLE` で拒む。照合を省いて進めると、矛盾が記録されないまま失われるためである。エラーには、どのストアかを含めない
+- 相手のストアは、job のストアの writer lock を取る前に読む。その lock は相手のストアの変更を防がないため、lock の中で読んでも整合は変わらず、lock を持つ時間だけが延びる。`transactions/` に適用中の可能性がある transaction（`manifest.json` か `COMMITTED` があるもの）が残っているか、読んでいる間に commit が行われた場合は、ルールだけがあって根拠がまだない状態を読みうるため、読めなかったものとして扱う。どちらのファイルもない staging のディレクトリは適用されていないため、読み取りを妨げない。書き込みの途中で読めなかった場合は 3 回まで読み直す。それでも読めなければ `CONVERSATION_REMOTE_STORE_UNREADABLE` で拒む。照合を省いて進めると、矛盾が記録されないまま失われるためである。エラーには、どのストアかを含めない。リポジトリの job の相手は global ストアだけなので、doctor の `global.canonical` で同じ読み取りを行い、読めないファイルを示す
 - finalize を prepare し直すときに相手のストアを読めなければ、その job だけを `blocked_jobs` に `remote_store_unreadable` として返し、残りの job の prepare は続ける。後で読めるようになりうるため、job は `Failed` にせず lease だけする。lease が切れるまでは選ばれないため、後ろの job を塞がない
 - 確定済みの応答の再送は、設定、送信の方針、発言、鍵、相手のストアを読む前に判定して返す。どれかが読めなくなっていても応答は変わらない
 - 相手のストアの選択と件数は、送信の方針が今許す発言（prepare が送る発言の選択と同じ）で決める。`excludeProjects` に当たるリポジトリと登録簿から外したリポジトリも相手にしない。許す発言が一つも残らないリポジトリの job は、グローバルストアとも照合しない
@@ -905,7 +905,7 @@ history には直前のアシスタント発言がないため、history 由来�
 
 ファイルの列挙は設定したホームディレクトリ配下に限定し、ホームの外を指すシンボリックリンクはたどらない。
 
-取り込みの各段階の前に、除外プロジェクト（M4-FR-019）、削除条件（M4-FR-017）、保存期間（M4-FR-021）を照合し、該当する発言は保存しない。
+取り込みの各段階の前に、除外プロジェクト（M4-FR-019）、削除条件（M4-FR-017）、保存期間（M4-FR-021）を照合し、該当する発言は保存しない。除外プロジェクトが設定されている場合、cwd のない Codex の history 行は除外対象か確認できないため、保存せずにスキップする。
 削除条件の照合を省略する経路は設けない。
 
 <a id="cd-normalize"></a>
@@ -1023,7 +1023,7 @@ M4-FR-005 のシグナルを検出し、シグナルのある発言だけを保�
 cwd ごとに次の順で解決し、結果を `route-cache.json` に保存する。
 既存の resolver（[repository resolver](../../src/repository-resolver.ts)）の順序（Git remote の次に `workspaceMappings`）に合わせる。
 
-1. worktree の正規化。`.claude/worktrees/<name>` と `.codex/worktrees/<id>/<name>` はパスの規則で元のリポジトリのパスへ寄せる。git worktree は `git rev-parse --git-common-dir` で元のリポジトリへ寄せる
+1. worktree の正規化。`.claude/worktrees/<name>` は親ディレクトリから元のリポジトリを特定する。存在する git worktree は `git rev-parse --git-common-dir` で元のリポジトリへ寄せる。削除された Codex の `.codex/worktrees/<id>/<name>` は、パスだけでは元のリポジトリを特定できないため、後続の `workspaceMappings` と経路キャッシュで解決する
 2. `git remote get-url origin` から `owner/name` を得て、repository registry の `currentName` と `aliases` に照合する
 3. 2 で決まらない場合は、`workspaceMappings` の最長前方一致
 4. いずれでも決まらない場合は、`route-cache.json` にある過去の解決結果
@@ -1746,7 +1746,7 @@ submit 側も、ストアの writer lock を持った状態で、書き込む ev
 | 取り込み同士、取り込みと削除 | 会話データ領域の `.lock` で直列化する。CLI と MCP の `ingest_conversations` も同じ lock を取る。MCP からの実行が lock を待つ場合は 5 秒で諦めて `rate_limited` を返す |
 | ストアをまたぐ照合 | finalize は job のストアの writer lock だけを取り、相手のストアは lock なしで読む。複数ストアの writer lock を同時に持つ処理はないため、ストア間の lock の順序は問題にならない |
 | job 作成 | 会話データ領域の `.lock` を取ってクラスタを読み、その後に各ストアの writer lock を取って job を追記する。ロックは常にこの順で取る |
-| 蒸留の prepare（host-assisted） | 会話データ領域の `.lock` を持ったまま、削除条件（`purge-filters.json` と `purge-progress.json` の条件）と会話データを読んで送る発言を決め、ストアの writer lock を取って job を lease する。削除は同じ `.lock` の下で条件を保存するため、送る発言を決めてから lease するまでの間に条件が加わることはない。lease の後に保存された条件は、削除の 5 で job を失敗にし、submit の照合でも拒む。送信字数の記録は lock を放してから行う |
+| 蒸留の prepare（host-assisted） | 会話データ領域の `.lock` を持ったまま、削除条件（`purge-filters.json` と `purge-progress.json` の条件）と会話データを読んで送る発言を決め、ストアの writer lock を取って job を lease する。削除は同じ `.lock` の下で条件を保存するため、送る発言を決めてから lease するまでの間に条件が加わることはない。lease の後に保存された条件は、削除の 5 で job を失敗にし、submit の照合でも拒む。送信字数も同じ lock の下で記録し、lock を放した後は何も待たずに返す |
 | 蒸留の submit | ストアの writer lock だけを取る。lock を持った状態で `purge-filters.json` と会話データ領域を読み、job の構成発言ごとに、発言か tombstone を引いて削除条件と照合する。どれかが削除条件に一致する場合、または発言も tombstone も見つからない場合（purge 済み）は、submit 全体を受け付けず、候補を一つも確定しない。job は `superseded_context` で終わらせる。作り直しは[再蒸留の条件](#cd-redistill)の「未完了の終了」に従う。削除された発言を見て作られた候補は、別の発言を根拠に挙げていても採用しない。tombstone だけが残り削除条件に一致しない発言（保存期間で消えただけのもの）は削除とみなさず、submit を受け付ける |
 | 削除の evidence 追記 | 会話データ領域の `.lock` を持ったままストアの writer lock を取り、lock の後で対象の evidence を列挙する。job 作成と同じ順序のため、互いに待ち合わない |
 | 鍵の作り直し | 会話データ領域の `.lock` を持ったまま、ストアごとに writer lock を取る。削除と同じ順序とする |
