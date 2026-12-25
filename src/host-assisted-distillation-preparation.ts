@@ -23,7 +23,7 @@ import {
   type NormalizedDistillationActor,
   type NormalizedDistillationComment,
 } from "./github-snapshot-normalizer.js";
-import { reviewSummaryThreadId } from "./github-pull-request-client.js";
+import { reviewSummaryThreadId } from "./pull-request-snapshot-view.js";
 import { type MergeCandidateSearchResult } from "./merge-candidate-service.js";
 import {
   SensitiveContentTransmissionError,
