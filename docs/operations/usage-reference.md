@@ -24,7 +24,8 @@ repository を位置引数と `--repo` の両方で指定しないでくださ�
 | `ingest [repo] <pr>` | PR 番号を指定して一件取得 |
 | `distill [repo]` | Provider Adapter が許可された pending job の処理 |
 | `list [repo]` | knowledge の一覧。`--status proposed` などで絞り込み |
-| `review [repo]` | 候補と変更提案を一つの TTY session で確認 |
+| `review [repo]` | 候補と変更提案を一つの TTY session で確認。会話由来の項目の見方は[会話由来の候補の確認](#conversation-review) |
+| `review --global` | global ストアの候補を同じ形で確認 |
 | `stats [repo]` | JSON 集計。`--bucket total` または `--bucket day --since <iso> --until <iso>` |
 | `export [repo] --bootstrap` | 明示した repository または workspace を含む `get_rules` の呼び出し指示を出力。ルール本文の一括 export は未対応 |
 | `serve` | stdio MCP server を起動。repository は `--repo` または `--workspace` で指定。`--allow-conversation-ingest` で `ingest_conversations` tool を、`--allow-conversation-distillation` で `prepare_conversation_distillation` と `submit_conversation_distillation` を公開 |
@@ -576,6 +577,7 @@ repo-knowledge stats owner/repository |
 | --- | --- |
 | `stats_schema_version` | 集計契約の version |
 | `canonical_digest` | canonical state の識別子 |
+| `conversations` | 会話由来のナレッジの件数（`knowledge`）、保留の件数（`held`）、active な根拠のセッション数とプロジェクト数の `human_tier` 別の内訳（`by_human_tier`）。集計期間によらず現在の状態を返す。会話由来のナレッジも根拠もなければ省く |
 | `knowledge` | status、category、severity ごとの knowledge 件数 |
 | `evidence` | 指定期間の evidence 件数と source |
 | `outcomes` | 指定期間の outcome 件数 |
@@ -658,7 +660,7 @@ symlink は拒否します。group や others に何らかの権限（読み・�
 
 | command | 用途 |
 | --- | --- |
-| `conversations status [--json]` | 設定の要約、保存件数、クラスタ数（`clusters`）、状態ごとの会話 job 数（`jobs`。読めないストアがあれば `null` にし、`jobs_error` にそのストアの `store_id` とエラーコードを出す。リポジトリの登録簿が読めずストアを列挙できない場合の `store_id` は `null`）、取り込み統計、プロジェクトの解決状況、鍵の状態、警告を JSON で出力する。発言本文は出力しない |
+| `conversations status [--json]` | 設定の要約、保存件数、クラスタ数（`clusters`）、状態ごとの会話 job 数（`jobs`。読めないストアがあれば `null` にし、`jobs_error` にそのストアの `store_id` とエラーコードを出す。リポジトリの登録簿が読めずストアを列挙できない場合の `store_id` は `null`）、全ストアの会話由来のナレッジと保留の件数、`human_tier` 別の内訳（`knowledge`。設定かストアを読めなければ `null`）、取り込み統計、プロジェクトの解決状況、鍵の状態、警告を JSON で出力する。発言本文は出力しない |
 | `conversations purge --session <id>` | 指定 session の発言を削除する |
 | `conversations purge --before <iso>` | 指定時刻より前の発言を削除する |
 | `conversations purge --source <claude-code\|codex>` | 指定 source の発言を削除する |
@@ -772,12 +774,51 @@ MCP client から取り込む場合は `serve --allow-conversation-ingest` で�
 
 `repo-knowledge serve --allow-conversation-distillation` で起動した MCP server だけが、`prepare_conversation_distillation` と `submit_conversation_distillation` を公開します。フラグがなければ tool 一覧は変わりません。フラグがあっても、`conversation-distillation.json` で `enabled`、`hostAssisted.enabled`、`hostAssisted.allowConversationContentTransmission`（global ストアには `hostAssisted.allowGlobalStore` も）を有効にしていなければ、prepare は `disabled` と足りない設定を返し、何も送りません。
 
+`hostAssisted.allowGlobalStore` を有効にすると、複数のプロジェクトの発言に加えて、照合の材料として他のリポジトリのストアにある active と proposed のルール本文も、現在のエージェントのコンテキストに渡ります。リポジトリの job でも、照合の材料として global ストアのルール本文（未承認の proposed を含む）が渡ります。無効な間は、どちらも渡しません。この範囲を許容できる場合だけ有効にしてください。
+
 1. `prepare_conversation_distillation`（`limit` は 1 から 3、既定 1）が job を lease し、マスク済みの発言（設定が有効なら直前のアシスタント発言の文脈も）を返します。1 job の送信量は 8,000 字までで、超える分は古い発言の文脈から、次に古い発言から落とします。送信を拒否したリポジトリ、除外したプロジェクト、未登録のリポジトリの発言は入れません。返した字数は `conversations status` の `transmitted_characters.host_assisted` に加算します。purge、取り込み、`reset-key` の実行中は、それが終わるまで待ちます（lock を待ちきれない場合は再試行できるエラーを返します）。purge が条件を保存した後の prepare は、その条件に当たる発言を含む job を返しません。global ストアの job は `store: "global"` を指定したときだけ返します。`store` を省くと、`repo` や `workspace_path`（どちらもなければ server の起動時に決まったリポジトリ）で解決したリポジトリのストアだけを対象にするため、`hostAssisted.allowGlobalStore` を有効にしていても global の job は返りません。
 2. エージェントが返された instructions と output schema に従って候補を作り、`submit_conversation_distillation`（`phase: "extract"`）で送ります。ローカル検証（その lease の prepare で返していない発言 ID、文脈だけを根拠にした候補、貼り付けだけの根拠、global での固有名やパス、危険な操作、送信前の検査で見つかる機密情報）に通らない候補は捨てます。server を再起動すると、再起動前に prepare した extract の submit は `STALE_LEASE` になります。lease の期限が切れてから prepare し直してください。
-3. 候補が残ると `merge_decision_required` と既存ナレッジの候補が返ります。既存ナレッジの候補に送信前の検査で見つかる機密情報があれば、それを返さずに job を失敗にし、`SENSITIVE_CONTENT_DETECTED` を返します（lease し直した finalize の prepare では `blocked_jobs` の `sensitive_content_detected`）。候補ごとに `different`、`overlaps`、`same`、`contradicts` を決め、`phase: "finalize"` で送ります。新しいルールは常に `proposed` で、active なルールは書き換えず、変更提案（revision proposal）として review に出します。
+3. 候補が残ると `merge_decision_required` と既存ナレッジの候補が返ります。既存ナレッジの候補に送信前の検査で見つかる機密情報があれば、それを返さずに job を失敗にし、`SENSITIVE_CONTENT_DETECTED` を返します（lease し直した finalize の prepare では `blocked_jobs` の `sensitive_content_detected`）。候補ごとに `different`、`overlaps`、`same`、`contradicts` を決め、`phase: "finalize"` で送ります。新しいルールは常に `proposed` で、active なルールは書き換えず、変更提案（revision proposal）として review に出します。既存ナレッジの候補には、[別のストアのルール](#cross-store-conflicts)も入ります。候補を出したルールが prepare や extract の後に変わっていれば、finalize は `CONVERSATION_MATCH_SET_CHANGED` になります。照合する別のストアを読めない場合は `CONVERSATION_REMOTE_STORE_UNREADABLE` になります。リポジトリの job では `repo-knowledge doctor` の `global.canonical`、global の job では発言元のリポジトリごとの `repo-knowledge doctor owner/repository` で原因を確かめ、lease の期限内なら同じ request を再送し、切れていれば prepare し直してください。lease し直した finalize の prepare では、その job だけが `blocked_jobs` の `remote_store_unreadable` になり、lease の期限が切れた後の prepare で再び対象になります。
 4. 同じ `submission_id` の再送は確定済みの結果を返します。purge の条件に当たった発言を含む job の submit は、どちらの場合も候補を一つも確定しません。purge が条件を保存したが終わっていない間（lease が有効なまま）は、submit が job を `superseded_context` で終わらせます。extract ではこの結果を receipt に残すため再送でも同じ結果が返りますが、finalize では receipt を書かないため、再送は `STALE_LEASE` になります。purge が終わった後は job がすでに failed になっているため、submit は lease の検査で `STALE_LEASE` を返します。`reset-key` の途中では prepare と submit を拒否します。
 
 `doctor` と `conversations status` は、鍵がないのに active な会話 evidence がある場合と、別の鍵の世代の evidence がある場合に警告し、`conversations reset-key` を案内します。読めないストアがあっても残りのストアは照合を続け、そのストアを照合できなかったことも警告します。`doctor` では、どのストアが読めないかを `doctor owner/repository` で確かめるよう案内します。
+
+<a id="cross-store-conflicts"></a>
+
+### リポジトリと global の矛盾
+
+会話から作ったルールは、別のストアのルールとも照合します。リポジトリの job は global ストアと、global の job は発言が含まれる登録済みリポジトリ（発言の多い順に最大 5 件）と照合します。同じ趣旨や逆向きの関係は job のストアに記録し、相手のストアは書き換えません。host-assisted では、`hostAssisted.allowGlobalStore` を有効にした場合だけ照合します。無効（既定）の間は逆向きでも矛盾として記録されず、`get_rules` は両方を返すことがあります。
+
+`get_rules` は、返すリポジトリのルールと逆向きと記録された global のルールを返しません。両方が active の場合だけで、どちらが新しいかは問いません。除いた件数は `suppressed_global_count` に出ます（なければ省きます）。リポジトリのルールが file や task に一致しない場合や `limit` で返らない場合は、global のルールを除きません。
+
+矛盾の記録は、どちらかのルールを後から編集して逆向きでなくなっても残り、両方が active の間は global のルールを返しません（既知の制限）。返すようにするには、どちらかを deprecate し、必要なら新しいルールとして追加し直してください。
+
+`repoPolicies` で送信を拒否したリポジトリのルールは照合に使いません。そのため、global のルールと逆向きでも矛盾として記録されず、`get_rules` は両方を返します。該当するリポジトリがあれば、review にもその旨を表示します。
+
+<a id="conversation-review"></a>
+
+### 会話由来の候補の確認
+
+会話から作った候補は、既存の候補と同じく `repo-knowledge review` で承認、却下、編集します。global ストアの候補は `repo-knowledge review --global` で確認します。承認するまで `get_rules` は返しません。
+
+根拠が閾値（[会話ログの蒸留 job](#conversation-distill) の表と同じ）に届かない候補は保留とし、review に出しません。purge で根拠が減った場合などに起きます。根拠が増えるか `thresholds` を下げると、reindex をしなくても次の review から出ます。保留の件数は `stats` の `conversations.held` で、内容は `list --status proposed` で確認できます。
+
+| 表示 | 意味 |
+| --- | --- |
+| `Conversation evidence` | 根拠のセッション数とプロジェクト数、期間。`human` は人の発言、`sdk_allowlisted` は `sdkAllowlist` で許可した経路の発言 |
+| `No human utterance supports this` | すべての根拠が `sdkAllowlist` 経由で、人の発言がない |
+| `User` / `Assistant` | 根拠の発言と、その直前のアシスタント発言（それぞれ先頭の 500 字まで） |
+| `Deleted` | purge などで発言を削除した。根拠として数えない |
+| `Expired` | `retentionDays` を過ぎて発言が消えた。根拠としては数える |
+| `Unavailable` | 会話データを読めない。続くエラーコードを `conversations status` か `doctor` で確認する |
+| `Recommended: hook` | 拒否の直後の指示が二回以上あり、文章のルールだけでは守られない可能性がある |
+| `WARNING: conflicts with …` | 逆向きのルールがある。根拠が新しい方を `recommended` に示す |
+| `Counterpart not found` | 記録された相手のルールかストアが見つからない |
+| `Existing rules of the same cluster` | 同じ話題の以前の job が作ったルール |
+
+発言と文脈を必ず読み、身に覚えのないものがあれば承認しないでください。ログファイルに書き込める別のプログラムが、利用者の発言を装うことがあるためです。
+
+global のルールの方が新しい矛盾では、`[d]eprecate the repository rule` を選ぶと、リポジトリのルールを `deprecated` にできます。選ばなければ何も変わらず、`get_rules` はリポジトリのルールを返し続けます。active なリポジトリのルールは候補ではないため、この操作は `review --global` で global のルールを承認する前に選んでください。
 
 ### 多めにマスクされるもの
 

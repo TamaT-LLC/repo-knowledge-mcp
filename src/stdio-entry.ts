@@ -1,3 +1,4 @@
+import { loadConversationThresholds } from "./conversation-config.js";
 import { createDefaultConversationIngestService } from "./conversation-ingest-runtime.js";
 import { createConversationDistillationTools } from "./host-assisted-conversation-runtime.js";
 import { GlobalStore } from "./global-store.js";
@@ -55,9 +56,10 @@ export async function serveDefaultRepoKnowledgeStdio(
     registry: new RepositoryRegistry(storage.rootPath),
     globalStore: new GlobalStore(storage.rootPath),
   };
-  const readServiceResolver = new CanonicalKnowledgeReadServiceResolver(
-    resolverOptions,
-  );
+  const readServiceResolver = new CanonicalKnowledgeReadServiceResolver({
+    ...resolverOptions,
+    conversationThresholds: () => loadConversationThresholds(storage.rootPath),
+  });
 
   const {
     allowConversationDistillation,

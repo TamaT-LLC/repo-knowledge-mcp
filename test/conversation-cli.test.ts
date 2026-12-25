@@ -666,6 +666,7 @@ describe("conversation admin service and doctor", () => {
       },
       jobs: null,
       jobs_error: null,
+      knowledge: null,
     });
     const current = harness(["conversations", "status"], {
       conversations: service,

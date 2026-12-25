@@ -19,9 +19,10 @@ import {
 } from "./cli-render.js";
 import type {
   CliAdminOperations,
-  CliRepositoryOperations,
+  CliReviewOperations,
   RepoKnowledgeCliIo,
 } from "./cli-types.js";
+import type { ReviewDeprecationTarget } from "./conversation-review.js";
 import type { ReviewInboxItem } from "./review-inbox-service.js";
 
 const REVIEW_INBOX_PAGE_LIMIT = 100;
@@ -35,7 +36,14 @@ const REVIEW_REFRESH_ERROR_CODES: ReadonlySet<string> = new Set([
   "REVISION_PROPOSAL_NOT_PENDING",
 ]);
 
-type ReviewAction = "approve" | "edit" | "quit" | "reject" | "skip";
+type ReviewAction =
+  | "approve"
+  | "deprecate"
+  | "edit"
+  | "quit"
+  | "reject"
+  | "skip";
+type ReviewDecision = Extract<ReviewAction, "approve" | "edit" | "reject">;
 
 export function assertReviewTerminal(io: RepoKnowledgeCliIo): void {
   if (!io.stdinIsTTY || !io.stdoutIsTTY || io.input === undefined) {
@@ -48,7 +56,7 @@ export function assertReviewTerminal(io: RepoKnowledgeCliIo): void {
 }
 
 export async function executeReviewSession(
-  service: CliRepositoryOperations,
+  service: CliReviewOperations,
   io: RepoKnowledgeCliIo,
 ): Promise<number> {
   const skipped = new Set<string>();
@@ -92,7 +100,15 @@ export async function executeReviewSession(
           skipped: skipped.size,
         }),
       );
-      const action = await promptReviewAction(io, next.item);
+      const deprecations =
+        service.deprecateRule === undefined
+          ? []
+          : reviewDeprecations(next.item);
+      const action = await promptReviewAction(
+        io,
+        next.item,
+        deprecations.length > 0,
+      );
       if (action === "quit") {
         io.writeStdout(
           renderReviewSessionPaused({
@@ -106,6 +122,30 @@ export async function executeReviewSession(
       if (action === "skip") {
         skipped.add(reviewItemKey(next.item));
         io.writeStdout("Skipped for this session; the item remains pending.\n");
+        continue;
+      }
+
+      if (action === "deprecate") {
+        const target = await promptDeprecation(io, next.item, deprecations);
+        if (target === undefined) {
+          io.writeStdout("Cancelled; no rule was deprecated.\n");
+          continue;
+        }
+        reloadItemKey = reviewItemKey(next.item);
+        try {
+          await runCliActivity(
+            io,
+            "review.deprecate",
+            "Deprecating the repository rule",
+            () => service.deprecateRule!(target),
+          );
+        } catch (error) {
+          if (!isReviewRefreshError(error)) throw error;
+          reportItemChanged(io, error);
+          continue;
+        }
+        if (target.id === next.item.knowledge_id) resolved += 1;
+        io.writeStdout("Deprecated the repository rule.\n");
         continue;
       }
 
@@ -128,11 +168,7 @@ export async function executeReviewSession(
       } catch (error) {
         if (!isReviewRefreshError(error)) throw error;
         reloadItemKey = reviewItemKey(next.item);
-        io.writeStderr(
-          `REVIEW_ITEM_CHANGED: ${safeDiagnosticMessage(
-            error instanceof Error ? error.message : String(error),
-          )}; reloading the latest inbox item.\n`,
-        );
+        reportItemChanged(io, error);
         continue;
       }
 
@@ -162,8 +198,23 @@ export async function executeReviewSession(
   }
 }
 
+function reportItemChanged(io: RepoKnowledgeCliIo, error: unknown): void {
+  io.writeStderr(
+    `REVIEW_ITEM_CHANGED: ${safeDiagnosticMessage(
+      error instanceof Error ? error.message : String(error),
+    )}; reloading the latest inbox item.\n`,
+  );
+}
+
+/** Repository rules the item's display offers to deprecate. */
+function reviewDeprecations(item: ReviewInboxItem): ReviewDeprecationTarget[] {
+  return (item.conversation?.cross_store ?? []).flatMap((relation) =>
+    relation.deprecation === null ? [] : [relation.deprecation],
+  );
+}
+
 async function nextReviewItem(
-  service: CliRepositoryOperations,
+  service: CliReviewOperations,
   skipped: ReadonlySet<string>,
 ): Promise<NextReviewItem | null> {
   return findReviewItem(
@@ -173,7 +224,7 @@ async function nextReviewItem(
 }
 
 async function reviewItemByKey(
-  service: CliRepositoryOperations,
+  service: CliReviewOperations,
   key: string,
 ): Promise<NextReviewItem | null> {
   return findReviewItem(
@@ -183,7 +234,7 @@ async function reviewItemByKey(
 }
 
 async function findReviewItem(
-  service: CliRepositoryOperations,
+  service: CliReviewOperations,
   select: (candidate: ReviewInboxItem) => boolean,
 ): Promise<NextReviewItem | null> {
   for (let attempt = 0; attempt <= REVIEW_INBOX_READ_RETRIES; attempt += 1) {
@@ -221,20 +272,25 @@ async function findReviewItem(
 async function promptReviewAction(
   io: RepoKnowledgeCliIo,
   item: ReviewInboxItem,
+  canDeprecate: boolean,
 ): Promise<ReviewAction> {
+  const [option, name] = canDeprecate
+    ? [" / [d]eprecate the repository rule", ", deprecate"]
+    : ["", ""];
   for (;;) {
     const answer = (
       await io.input!({
         id: `review.action.${reviewItemKey(item)}`,
-        message: "Action ([a]pprove / [r]eject / [s]kip / [e]dit / [q]uit)",
+        message: `Action ([a]pprove / [r]eject / [s]kip / [e]dit${option} / [q]uit)`,
       })
     )
       .trim()
       .toLocaleLowerCase("en-US");
     const action = reviewAction(answer);
-    if (action !== null) return action;
+    if (action !== null && (action !== "deprecate" || canDeprecate))
+      return action;
     io.writeStderr(
-      "REVIEW_ACTION_INVALID: enter approve, reject, skip, edit, or quit.\n",
+      `REVIEW_ACTION_INVALID: enter approve, reject, skip, edit${name}, or quit.\n`,
     );
   }
 }
@@ -244,6 +300,9 @@ function reviewAction(value: string): ReviewAction | null {
     case "a":
     case "approve":
       return "approve";
+    case "d":
+    case "deprecate":
+      return "deprecate";
     case "e":
     case "edit":
       return "edit";
@@ -258,6 +317,33 @@ function reviewAction(value: string): ReviewAction | null {
       return "skip";
     default:
       return null;
+  }
+}
+
+/** One rule needs no further question: the display named it. */
+async function promptDeprecation(
+  io: RepoKnowledgeCliIo,
+  item: ReviewInboxItem,
+  targets: readonly ReviewDeprecationTarget[],
+): Promise<ReviewDeprecationTarget | undefined> {
+  if (targets.length === 1) return targets[0];
+  for (;;) {
+    const answer = (
+      await io.input!({
+        id: `review.deprecate.${reviewItemKey(item)}`,
+        message: `Rule to deprecate, by its [number] above (1-${String(targets.length)}, or cancel)`,
+      })
+    )
+      .trim()
+      .toLocaleLowerCase("en-US");
+    if (answer === "cancel" || answer === "c") return undefined;
+    const target = /^\d+$/u.test(answer)
+      ? targets[Number(answer) - 1]
+      : undefined;
+    if (target !== undefined) return target;
+    io.writeStderr(
+      "REVIEW_DEPRECATION_INVALID: enter one of the numbers, or cancel.\n",
+    );
   }
 }
 
@@ -330,7 +416,7 @@ function parseReviewPatch(
 async function applyReviewAction(
   admin: CliAdminOperations,
   item: ReviewInboxItem,
-  action: Exclude<ReviewAction, "quit" | "skip">,
+  action: ReviewDecision,
   patch: KnowledgeRevisionPatch | undefined,
 ): Promise<void> {
   if (item.kind === "knowledge") {
@@ -376,9 +462,7 @@ function requiredReviewPatch(
   return patch;
 }
 
-function reviewActionActivityLabel(
-  action: Exclude<ReviewAction, "quit" | "skip">,
-): string {
+function reviewActionActivityLabel(action: ReviewDecision): string {
   switch (action) {
     case "approve":
       return "Approving the review item";

@@ -233,8 +233,8 @@ describe("domain SQLite projection", () => {
     }
   });
 
-  it("projects conversation jobs into conversation_jobs at schema version 5", async () => {
-    expect(PROJECTION_SCHEMA_VERSION).toBe("5");
+  it("projects conversation jobs into conversation_jobs at schema version 7", async () => {
+    expect(PROJECTION_SCHEMA_VERSION).toBe("7");
     const repository = await createRepository();
     const jobId = createDomainId("job");
     const created = {

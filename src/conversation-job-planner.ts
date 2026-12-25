@@ -6,6 +6,7 @@ import {
   CONVERSATION_OUTPUT_SCHEMA_DIGEST,
   CONVERSATION_PROMPT_DIGEST,
 } from "./conversation-distillation-prompt.js";
+import { PATH_PROJECT_KEY_PREFIX } from "./conversation-evidence.js";
 import {
   type ConversationDistillJob,
   isUnfinished,
@@ -17,7 +18,9 @@ import {
   type UtteranceRecord,
 } from "./conversation-records.js";
 import {
+  meetsThreshold,
   type ThresholdEntry,
+  thresholdCounts,
   withoutPseudoSessionCopies,
 } from "./conversation-threshold.js";
 import { GLOBAL_STORE_ID } from "./global-always-return.js";
@@ -99,9 +102,6 @@ export interface PlanContext {
   readonly key: ConversationKey;
 }
 
-/** Starts the key of a project that is not a repository. */
-export const PATH_PROJECT_KEY_PREFIX = "prj_";
-
 /** `repo_id` for a repository, else a hash of the path prefix HMACs. */
 export function projectKeyOf(record: UtteranceRecord): string {
   if (record.project.kind === "repository") return record.project.repo_id!;
@@ -180,52 +180,11 @@ export function countedMembers(
       project: projectKeyOf(record),
       real: record.session_kind === "real",
       record,
+      repository: record.project.kind === "repository",
       session: key.sessionKey(record.source, record.session_id),
+      signals: record.signals,
       time: Date.parse(record.timestamp),
     })),
-  );
-}
-
-/** True when one session carries an explicit, repeated or post-reject ask. */
-function hasStrongSession(members: readonly CountedMember[]): boolean {
-  const signals = new Map<string, Set<string>>();
-  for (const member of members) {
-    const set = signals.get(member.session) ?? new Set<string>();
-    for (const signal of member.record.signals) set.add(signal);
-    signals.set(member.session, set);
-  }
-  return [...signals.values()].some(
-    (set) =>
-      set.has("explicit_future") &&
-      (set.has("after_reject") || set.has("repeated_instruction")),
-  );
-}
-
-/** The threshold table (design: 閾値), for the store the members go to. */
-function meetsThreshold(
-  members: readonly CountedMember[],
-  allMembers: readonly UtteranceRecord[],
-  storeId: string,
-  thresholds: ConversationDistillationConfig["thresholds"],
-): boolean {
-  const sessions = new Set(members.map((member) => member.session)).size;
-  if (storeId !== GLOBAL_STORE_ID) {
-    // Pseudo sessions alone never meet a repository threshold.
-    if (!members.some((member) => member.real)) return false;
-    return (
-      sessions >= thresholds.repository.minSessions || hasStrongSession(members)
-    );
-  }
-  const projects = new Set(members.map((member) => member.project)).size;
-  const multiProject =
-    projects >= thresholds.global.minProjects &&
-    sessions >= thresholds.global.minSessions;
-  const noRepositoryOnly = allMembers.every(
-    (record) => record.project.kind === "no_repository",
-  );
-  return (
-    multiProject ||
-    (noRepositoryOnly && sessions >= thresholds.noRepository.minSessions)
   );
 }
 
@@ -368,7 +327,13 @@ export function planCluster(
 
   const storeId = decideStore(included);
   const counted = countedMembers(included, context.key);
-  if (!meetsThreshold(counted, included, storeId, context.config.thresholds)) {
+  if (
+    !meetsThreshold(
+      thresholdCounts(counted),
+      storeId,
+      context.config.thresholds,
+    )
+  ) {
     return hold("below_threshold", storeId);
   }
 

@@ -5,6 +5,7 @@ import {
   GLOBAL_STORE_ID,
   ALWAYS_RETURN_LIMIT,
 } from "./global-always-return.js";
+import type { ConversationCrossStoreRelation } from "./conversation-evidence.js";
 import {
   conversationSummary,
   isConversationKnowledge,
@@ -131,6 +132,8 @@ export interface GetRulesResult {
   readonly readiness: RepositoryReadiness;
   readonly repo: string;
   readonly rules: readonly GetRulesRule[];
+  /** Global rules left out: each contradicts a returned repository rule. */
+  readonly suppressed_global_count?: number;
   readonly truncated: boolean;
 }
 
@@ -314,22 +317,38 @@ export class KnowledgeReadService {
       limit - alwaysQuota,
     );
     const local = ordered.slice(0, limit - alwaysQuota - matchedQuota);
-    // PR4e will filter global candidates against this fixed local selection.
-    const always = ranked.always.slice(0, alwaysQuota);
-    const matched = ranked.matches.slice(
+    // The local selection is final: it is neither cut nor refilled below, so
+    // no contradicting pair is returned and no repository rule is lost.
+    const contradicted = contradictedGlobalRules(
+      local.map((item) => item.knowledge.id),
+      this.repoId,
+      snapshot.domain.conversationCrossStoreRelations,
+      global?.conflicts ?? [],
+    );
+    const compatible = (item: GlobalMatch) =>
+      !contradicted.has(item.knowledge.id);
+    const alwaysCandidates = ranked.always.filter(compatible);
+    const matchCandidates = ranked.matches.filter(compatible);
+    const always = alwaysCandidates.slice(0, alwaysQuota);
+    const matched = matchCandidates.slice(
       0,
       Math.min(5, limit - local.length - always.length),
     );
     const globalCount = ranked.always.length + ranked.matches.length;
+    const candidateCount = alwaysCandidates.length + matchCandidates.length;
+    const suppressedCount = globalCount - candidateCount;
     return {
       matched_count: matchedCount,
       ...(global === null ? { global_read_failed: true as const } : {}),
       ...(global?.active.length
         ? {
             global_matched_count: globalCount,
-            global_truncated: globalCount > always.length + matched.length,
+            global_truncated: candidateCount > always.length + matched.length,
           }
         : {}),
+      ...(suppressedCount === 0
+        ? {}
+        : { suppressed_global_count: suppressedCount }),
       readiness: deriveRepositoryReadiness(
         snapshot,
         checkpoint,
@@ -519,6 +538,37 @@ export class KnowledgeReadService {
 
 interface GlobalMatch extends RuleMatchAccumulator {
   setByMcp?: boolean;
+}
+
+/**
+ * Global rules a contradiction ties to one of the given repository rules
+ * (design: get_rules の出力, step 2), whichever store recorded it. Both sides
+ * are active, as only active rules reach here; `newer_side` is not consulted.
+ * A record names rules, not their wording, so it stands after either is edited.
+ */
+function contradictedGlobalRules(
+  repositoryRuleIds: readonly string[],
+  repoId: string,
+  repositoryRelations: readonly ConversationCrossStoreRelation[],
+  globalConflicts: readonly ConversationCrossStoreRelation[],
+): ReadonlySet<string> {
+  const returned = new Set(repositoryRuleIds);
+  const contradicted = new Set<string>();
+  for (const { kind, local_knowledge_id, remote } of repositoryRelations) {
+    if (
+      kind === "conflict" &&
+      remote.store_id === GLOBAL_STORE_ID &&
+      returned.has(local_knowledge_id)
+    ) {
+      contradicted.add(remote.knowledge_id);
+    }
+  }
+  for (const { local_knowledge_id, remote } of globalConflicts) {
+    if (remote.store_id === repoId && returned.has(remote.knowledge_id)) {
+      contradicted.add(local_knowledge_id);
+    }
+  }
+  return contradicted;
 }
 
 function rankGlobalRules(
