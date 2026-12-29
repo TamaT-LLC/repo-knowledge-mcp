@@ -26,7 +26,8 @@ repository を位置引数と `--repo` の両方で指定しないでくださ�
 | `list [repo]` | knowledge の一覧。`--status proposed` などで絞り込み |
 | `review [repo]` | 候補と変更提案を一つの TTY session で確認 |
 | `stats [repo]` | JSON 集計。`--bucket total` または `--bucket day --since <iso> --until <iso>` |
-| `export [repo] --bootstrap` | 明示した repository または workspace を含む `get_rules` の呼び出し指示を出力。ルール本文の一括 export は未対応 |
+| `export [repo] --bootstrap` | 明示した repository または workspace を含む `get_rules` の呼び出し指示を出力 |
+| `export [repo] --format claude-md\|agents-md` | 承認済みの active rule を CLAUDE.md / AGENTS.md に貼り付ける Markdown ブロックとして stdout に出力。`--store repository\|global\|all`（既定 `repository`）、`--origin conversation\|all`（既定 `all`）。ファイルには書き込まない。詳細は[active rule の書き出し](#rule-export) |
 | `serve` | stdio MCP server を起動。repository は `--repo` または `--workspace` で指定。`--allow-conversation-ingest` で `ingest_conversations` tool を公開 |
 | `reindex [repo]` | canonical data から `index.sqlite` を再構築 |
 | `redistill [repo] <selector>` | `--all`、`--author <login>`、`--prompt-version <version>`、`--failed`、`--outdated` の一つで再処理対象を選択 |
@@ -56,6 +57,9 @@ active rule がなく失敗した job だけが残る場合、MCP の `readiness
 
 `record_outcome` は MCP tool であり、同名の CLI command は提供しません。
 `--json` は `setup` 専用です（`conversations status` は互換のため受け付けますが、指定しなくても JSON を出力します）。`sync` と `stats` も既定で JSON を出力します。
+
+`repo-knowledge list owner/repository | head` のように読み手が stdout を先に閉じた場合（EPIPE）、CLI は以降の stdout 出力を捨てて command を最後まで実行し、stack trace を出さずに command 本来の exit code で終了します。成功した command は exit 0 です（shell 慣習の 141 は使いません）。
+それ以外の stdout 書き込みエラー（`ENOSPC` など）は従来どおり失敗として exit 1 になります。
 
 ## repository の解決と設定
 
@@ -764,6 +768,49 @@ MCP client から取り込む場合は `serve --allow-conversation-ingest` で�
   ただし、取り込みを実行している OS のユーザー名と、同じ発言（または同じ文脈）にある `/Users/<name>` や `/home/<name>` の `<name>` は、符号化した形（英数字以外を `-` にしたもの）を名前全体として置換します（`-Users-[REDACTED]-repo`）。
   ほかのユーザーの名前を確実に消したい場合は、`redactTerms` に符号化した形（`john-doe`）でも登録してください
 - 第三者の氏名や社名（自動の氏名検出は行いません）
+
+<a id="rule-export"></a>
+
+## active rule の書き出し
+
+`repo-knowledge export --format claude-md` と `--format agents-md` は、承認済みの active rule を、CLAUDE.md や AGENTS.md に貼り付ける Markdown ブロックとして stdout に出力します。
+proposed や保留の knowledge は出力しません。
+ファイルには書き込まないため、貼り付けやリダイレクトは利用者が行います。
+
+```bash
+repo-knowledge export owner/repository --format claude-md
+```
+
+```bash
+repo-knowledge export --format agents-md --store global
+```
+
+| option | 内容 |
+| --- | --- |
+| `--format claude-md\|agents-md` | 出力の形式。二つは begin マーカーと hook の節の導入だけが異なる。`claude-md` は `### hook での強制を推奨` の見出し、`agents-md` は注記を置く |
+| `--store repository\|global\|all` | 対象のストア。既定は `repository`。`global` は個人用のグローバルストアで、リポジトリを指定しない。`all` はリポジトリ、グローバルの順に出す |
+| `[repo]` または `--repo <owner/name>` | 登録済みのリポジトリ。省略すると cwd の `workspaceMappings`、`defaultRepo` の順に選ぶ。GitHub には問い合わせず、現在の名前を改名前の名前（alias）より優先し、大文字小文字を区別せずに照合する。`--workspace` は使えない |
+| `--origin conversation\|all` | `conversation` は会話から蒸留した rule（frontmatter の `origin.source: conversation`）だけを出す。既定は `all` |
+
+出力は `<!-- repo-knowledge:begin format=... store=... -->` と `<!-- repo-knowledge:end -->` で囲まれます。
+scope を持つ rule は、本文の前に「（適用範囲: `glob`）」を置きます。
+rule 本文や scope は、改行と制御文字を空白にし、双方向制御文字と前後の空白を消して一行にします。
+そのうえで、`<!--`、`-->`、`--!>`、`repo-knowledge:begin`、`repo-knowledge:end` を、大文字小文字を区別せずに `&lt;!--` などへ置き換えます。
+scope のない rule の本文が見出し、引用、箇条書き、水平線、コードフェンス、参照リンクの定義などの記法で始まる場合は、先頭に `\` を付けて文字のまま表示させます。この `\` は表示を変えないため、stderr の件数には含めません。
+置き換えた rule の件数と、一致する rule がないことは stderr に出ます。stdout にはブロックだけが出ます。
+
+export は読み取りだけを行い、lock、registry、`index.sqlite` を作りません。
+ほかの repo-knowledge のコマンドが書き込み中の場合は約 2 秒まで待つか読み直し、終わらなければ `RULE_EXPORT_STORE_BUSY` で終了します。
+成功時は exit 0、下表のエラーは exit 1、引数の誤り（`CLI_ARGUMENT_INVALID`）は exit 2 です。
+
+| エラー | 意味と対処 |
+| --- | --- |
+| `RULE_EXPORT_REPOSITORY_NOT_REGISTERED` | リポジトリが未登録。`repo-knowledge setup owner/name` を先に実行する |
+| `RULE_EXPORT_REPOSITORY_UNRESOLVED` | リポジトリを選べない。`--repo` を渡すか、`workspaceMappings` か `defaultRepo` を設定する |
+| `RULE_EXPORT_STORE_BUSY` | 書き込みが続いている。少し待って再実行する |
+| `RULE_EXPORT_RECOVERY_REQUIRED` | 中断された書き込みが残っている。表示された `reindex` を実行する。`reindex` が適用できない項目を示した場合は、その項目を戻すか取り除く |
+| `RULE_EXPORT_STORE_UNSAFE` | ストレージルート、ストアやその配下がシンボリックリンクか、ディレクトリとファイルが入れ替わっている。実ディレクトリに直す |
+| `CONFIG_PATH_UNSAFE` | `REPO_KNOWLEDGE_HOME` が空。storage root を明示する |
 
 ## storage と直接編集
 
