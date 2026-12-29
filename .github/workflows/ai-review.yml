@@ -2,7 +2,7 @@ name: AI Code Review
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, reopened, ready_for_review]
   issue_comment:
     types: [created]
 
@@ -36,7 +36,7 @@ jobs:
           persist-credentials: false
 
       - name: Run AI Code Review
-        uses: TamaT-LLC/ai-code-review@67b65f4cdbaafb8e76b76946a51a3c0bf0cf0c61 # v1
+        uses: TamaT-LLC/ai-code-review@d37901f07f9e84092f43fb573d49e8cfad731136 # v1
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           anthropic_organization_id: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
