@@ -243,6 +243,97 @@ describe("canonical job state transitions", () => {
     },
   );
 
+  describe("a job ended by the ingest and then redistilled", () => {
+    const obsoleted = (recordedAt: string) =>
+      event(
+        "DistillationJobObsoleted",
+        { job_id: JOB_ID, reason: "source_removed" },
+        recordedAt,
+      );
+    const redistill = (generationNumber: number, recordedAt: string) =>
+      event(
+        "DistillationJobRedistillRequested",
+        {
+          distillation_key: KEY,
+          job_id: JOB_ID,
+          lease_generation: generationNumber,
+        },
+        recordedAt,
+      );
+    const minute = (value: number) => `2026-08-06T00:0${String(value)}:00.000Z`;
+    const leasedAgain = event(
+      "DistillationJobLeased",
+      {
+        job_id: JOB_ID,
+        lease_expires_at: EXPIRY,
+        lease_generation: 2,
+        lease_token_hash: OTHER_KEY,
+      },
+      minute(3),
+    );
+
+    it.each<[string, readonly CanonicalJsonlRecord[]]>([
+      [
+        "before its first lease",
+        [created, obsoleted(minute(1)), redistill(0, minute(2))],
+      ],
+      [
+        "during a lease",
+        [created, leased, obsoleted(minute(1)), redistill(1, minute(2))],
+      ],
+      [
+        "and leased again",
+        [
+          created,
+          leased,
+          obsoleted(minute(1)),
+          redistill(1, minute(2)),
+          leasedAgain,
+        ],
+      ],
+      [
+        "twice at one instant",
+        [
+          created,
+          obsoleted(START),
+          redistill(0, START),
+          obsoleted(START),
+          redistill(0, START),
+        ],
+      ],
+      [
+        "and ended again at the instant of the reset",
+        [
+          created,
+          leased,
+          obsoleted(START),
+          redistill(1, START),
+          obsoleted(START),
+        ],
+      ],
+    ])("replays to the state its commands saw: %s", (_, log) => {
+      const live = log.reduce<DistillJob | undefined>(
+        applyDistillationJobRecord,
+        undefined,
+      );
+
+      expect(reduceDistillationJobRecords(log)).toEqual([live]);
+    });
+
+    it("does not depend on the order events of different times are read in", () => {
+      const log = [
+        created,
+        event(leased.record_type, leased.payload, minute(1)),
+        obsoleted(minute(2)),
+        redistill(1, minute(3)),
+      ];
+
+      expect(reduceDistillationJobRecords(log.toReversed())).toEqual(
+        reduceDistillationJobRecords(log),
+      );
+    });
+  });
+
   it("orders same-time lease renewals before finalize and completion", () => {
     const records = [
       event("DistillationJobSucceeded", generation, LATER),

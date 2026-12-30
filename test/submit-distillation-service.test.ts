@@ -370,6 +370,32 @@ describe("SubmitDistillationService extract", () => {
     });
   });
 
+  it("M4-AC-044: keeps knowledge with active conversation evidence when its PR evidence is withdrawn", async () => {
+    const fixture = await createFixture({
+      conversationEvidence: true,
+      offset: 700_000,
+      withEvidence: true,
+    });
+    const response = await service(
+      fixture.store,
+      runtimeContexts([], START + 702_000),
+      START + 702_000,
+    ).submitExtract(skipRequest(fixture, "typo"));
+
+    expect(response).toEqual({
+      skip_reason: "typo",
+      staled_knowledge_ids: [],
+      state: "skipped",
+      withdrawn_evidence_ids: [fixture.evidenceId],
+    });
+    const snapshot = await fixture.store.readSnapshot();
+    expect(snapshot.domain.evidence[0]?.status).toBe("withdrawn");
+    expect(
+      snapshot.domain.knowledge.find((item) => item.id === KNOWLEDGE_ID)
+        ?.status,
+    ).toBe("active");
+  });
+
   it("resumes the committed candidate receipt after a process restart without re-extracting", async () => {
     const fixture = await createFixture({ offset: 900_000 });
     const request = extractRequest(fixture);
@@ -429,6 +455,7 @@ describe("SubmitDistillationService extract", () => {
 });
 
 interface FixtureOptions {
+  readonly conversationEvidence?: boolean;
   readonly offset?: number;
   readonly withEvidence?: boolean;
 }
@@ -592,6 +619,30 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
           new Date(timestamp - 1).toISOString(),
         ),
         createDomainId("event", timestamp + 2),
+        transactionId,
+      ),
+    );
+  }
+  if (options.conversationEvidence === true) {
+    records.push(
+      canonicalRecord(
+        "ConversationEvidenceCreated",
+        {
+          evidence_id: createDomainId("evidence", timestamp + 3),
+          human_tier: "human",
+          key_id: "0123456789abcdef",
+          knowledge_id: KNOWLEDGE_ID,
+          observed_at: observedAt,
+          polarity: "supports",
+          project_key: "project-1",
+          session_key: `ses_${"1".repeat(32)}`,
+          session_kind: "real",
+          signals: [],
+          source: "claude-code",
+          status: "active",
+          utterance_id: `utt_${"1".repeat(32)}`,
+        },
+        createDomainId("event", timestamp + 3),
         transactionId,
       ),
     );

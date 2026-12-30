@@ -4,7 +4,7 @@ import { delimiter, join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { runJsonRpcOverStdio } from "./helpers/stdio-jsonrpc-client.js";
+import { withMcpServer } from "../scripts/mcp-stdio-client.mjs";
 import {
   GetRulesOutputSchema,
   RepositoryRegistry,
@@ -135,56 +135,31 @@ async function getRules(environment: ReadinessEnvironment): Promise<{
   readonly output: ParsedGetRulesOutput;
   readonly summary: string;
 }> {
-  const messages = [
-    request(1, "initialize", {
-      capabilities: {},
-      clientInfo: { name: "readiness-e2e", version: "1.0.0" },
-      protocolVersion: "2025-11-25",
-    }),
-    { jsonrpc: "2.0", method: "notifications/initialized", params: {} },
-    request(2, "tools/call", {
-      arguments: {
-        file_paths: ["frontend/view.ts"],
-        repo: REPOSITORY,
-        task: "render a frontend view",
-      },
-      name: "get_rules",
-    }),
-  ];
-  const { replies, stderr } = await runJsonRpcOverStdio({
-    args: ["dist/bin.js", "serve"],
-    command: process.execPath,
-    cwd: process.cwd(),
-    env: environment.env,
-    messages,
-  });
+  const { stderr, value: toolResult } = await withMcpServer(
+    {
+      args: ["dist/bin.js", "serve"],
+      command: process.execPath,
+      cwd: process.cwd(),
+      env: environment.env,
+    },
+    (client) =>
+      client.callTool({
+        arguments: {
+          file_paths: ["frontend/view.ts"],
+          repo: REPOSITORY,
+          task: "render a frontend view",
+        },
+        name: "get_rules",
+      }),
+  );
   expect(stderr).toBe("");
-  const reply = replies.find((candidate) => candidate.id === 2);
-  expect(reply).toBeDefined();
-  expect(reply).not.toHaveProperty("error");
-  const toolResult = reply!.result as {
-    readonly content?: readonly {
-      readonly text?: unknown;
-      readonly type?: unknown;
-    }[];
-    readonly isError?: boolean;
-    readonly structuredContent?: unknown;
-  };
   expect(toolResult.isError).not.toBe(true);
-  const text = toolResult.content?.find((item) => item.type === "text")?.text;
-  expect(typeof text).toBe("string");
+  const text = toolResult.content.find((item) => item.type === "text");
+  expect(text?.type).toBe("text");
   return {
     output: GetRulesOutputSchema.parse(toolResult.structuredContent),
-    summary: text as string,
+    summary: text?.type === "text" ? text.text : "",
   };
-}
-
-function request(
-  id: number,
-  method: string,
-  params: Record<string, unknown>,
-): Record<string, unknown> {
-  return { id, jsonrpc: "2.0", method, params };
 }
 
 async function writeJobs(

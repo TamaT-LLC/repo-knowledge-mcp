@@ -1,4 +1,5 @@
 import type { ConversationIngestService } from "./conversation-ingest-service.js";
+import type { ConversationDistillationTools } from "./host-assisted-conversation-runtime.js";
 import {
   McpServer,
   type ToolAnnotations,
@@ -430,6 +431,8 @@ export interface BuildServerOptions {
     ConversationIngestService,
     "ingestFromMcp"
   >;
+  /** Registers the conversation distillation tools; absent unless serve opted in. */
+  readonly conversationDistillation?: ConversationDistillationTools;
   readonly instructions?: string;
   readonly mutationServiceResolver: KnowledgeMutationServiceResolver;
   readonly readServiceResolver: KnowledgeReadServiceResolver;
@@ -565,6 +568,9 @@ export function buildServer(options: BuildServerOptions): McpServer {
     ...(options.conversationIngest === undefined
       ? {}
       : { conversationIngest: options.conversationIngest }),
+    ...(options.conversationDistillation === undefined
+      ? {}
+      : { conversationDistillation: options.conversationDistillation }),
     mutationServiceResolver: options.mutationServiceResolver,
     ...(options.startupRepo === undefined
       ? {}

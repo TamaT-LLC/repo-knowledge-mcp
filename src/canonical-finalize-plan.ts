@@ -5,6 +5,7 @@ import {
 } from "./canonical.js";
 import { type CanonicalFileWriteRequest } from "./canonical-transaction-store.js";
 import { evaluateCodeExampleGrounding } from "./code-example-grounding.js";
+import { hasActiveConversationEvidence } from "./conversation-evidence.js";
 import {
   IsoDateTimeSchema,
   KnowledgeEvidenceSchema,
@@ -344,12 +345,18 @@ export function hasActiveEvidenceAfter(
   replacementKnowledgeIds: ReadonlySet<string>,
 ): boolean {
   if (replacementKnowledgeIds.has(knowledgeId)) return true;
-  return snapshot.domain.evidence.some(
-    (evidence) =>
-      evidence.repo_id === repoId &&
-      evidence.knowledge_id === knowledgeId &&
-      evidence.thread_id !== currentThreadId &&
-      evidence.status === "active",
+  return (
+    snapshot.domain.evidence.some(
+      (evidence) =>
+        evidence.repo_id === repoId &&
+        evidence.knowledge_id === knowledgeId &&
+        evidence.thread_id !== currentThreadId &&
+        evidence.status === "active",
+    ) ||
+    hasActiveConversationEvidence(
+      snapshot.domain.conversationEvidence,
+      knowledgeId,
+    )
   );
 }
 

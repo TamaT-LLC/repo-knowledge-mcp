@@ -41,6 +41,7 @@ const requiredPackagePaths = [
   "dist/index.d.ts",
   "dist/index.js",
   "package.json",
+  "prompts/distill-conversation.md",
   "prompts/distill.md",
 ];
 const obsoletePackagePaths = new Set([
@@ -53,6 +54,7 @@ const allowedRootPaths = new Set([
   "README.md",
   "SECURITY.md",
   "package.json",
+  "prompts/distill-conversation.md",
   "prompts/distill.md",
 ]);
 const forbiddenSegments = new Set([

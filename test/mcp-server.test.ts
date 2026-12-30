@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import type { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -20,22 +21,20 @@ import {
   type RepositoryStats,
 } from "../src/experimental.js";
 import {
-  WireClient,
+  MODERN_PROTOCOL_VERSION,
   asRecord,
   callTool,
-  modernParameters,
-  readTools,
-  toolResult,
+  connectClient,
+  listTools,
   toolStructuredContent,
   toolText,
-  type JsonRpcReply,
-  type McpParameters,
+  type McpEra,
 } from "./support/mcp-test-client.js";
 
 const KNOWLEDGE_ID = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const REPOSITORY = "owner/repository";
 const handles: Array<{ close(): Promise<void> }> = [];
-const clients: WireClient[] = [];
+const clients: Client[] = [];
 const temporaryHomes: string[] = [];
 const packageManifest = JSON.parse(
   await readFile(new URL("../package.json", import.meta.url), "utf8"),
@@ -63,13 +62,16 @@ describe("repo-knowledge MCP read server", () => {
       startupWorkspace: "/workspace/startup",
     });
 
-    expect(connection.initializeResult).toMatchObject({
-      instructions: REPO_KNOWLEDGE_SERVER_INSTRUCTIONS,
-      serverInfo: { name: "repo-knowledge", version: packageManifest.version },
+    expect(connection.client.getNegotiatedProtocolVersion()).toBe("2025-11-25");
+    expect(connection.client.getInstructions()).toBe(
+      REPO_KNOWLEDGE_SERVER_INSTRUCTIONS,
+    );
+    expect(connection.client.getServerVersion()).toMatchObject({
+      name: "repo-knowledge",
+      version: packageManifest.version,
     });
 
-    const listed = await connection.client.request("tools/list", {});
-    const tools = readTools(listed).filter((tool) =>
+    const tools = (await listTools(connection.client)).filter((tool) =>
       ["get_rules", "search_knowledge", "get_knowledge", "stats"].includes(
         tool.name,
       ),
@@ -178,20 +180,13 @@ describe("repo-knowledge MCP read server", () => {
     const legacy = await connect("legacy", legacyFixture.resolver);
     const modern = await connect("modern", modernFixture.resolver);
 
-    const legacyTools = readTools(
-      await legacy.client.request("tools/list", {}),
-    );
-    const modernTools = readTools(
-      await modern.client.request("tools/list", modern.parameters({})),
-    );
+    const legacyTools = await listTools(legacy.client);
+    const modernTools = await listTools(modern.client);
     expect(modernTools).toEqual(legacyTools);
 
-    const response = await callTool(
-      modern.client,
-      "get_rules",
-      { file_paths: ["src/mcp-server.ts"] },
-      modern.parameters,
-    );
+    const response = await callTool(modern.client, "get_rules", {
+      file_paths: ["src/mcp-server.ts"],
+    });
     expect(
       GetRulesOutputSchema.safeParse(toolStructuredContent(response)).success,
     ).toBe(true);
@@ -203,7 +198,7 @@ describe("repo-knowledge MCP read server", () => {
   it("keeps status out of read schemas and does not treat annotations as authorization", async () => {
     const fixture = createReadFixture();
     const connection = await connect("legacy", fixture.resolver);
-    const tools = readTools(await connection.client.request("tools/list", {}));
+    const tools = await listTools(connection.client);
 
     for (const name of ["get_rules", "search_knowledge"] as const) {
       const tool = tools.find((candidate) => candidate.name === name);
@@ -215,13 +210,13 @@ describe("repo-knowledge MCP read server", () => {
       query: "rules",
       status: "proposed",
     });
-    expect(toolResult(rejected)).toMatchObject({ isError: true });
+    expect(rejected).toMatchObject({ isError: true });
     expect(fixture.resolve).not.toHaveBeenCalled();
 
     const accepted = await callTool(connection.client, "search_knowledge", {
       query: "rules",
     });
-    expect(toolResult(accepted)).not.toHaveProperty("isError", true);
+    expect(accepted).not.toHaveProperty("isError", true);
     expect(fixture.resolve).toHaveBeenCalledOnce();
   });
 
@@ -274,7 +269,7 @@ describe("repo-knowledge MCP read server", () => {
     const replies = result.stdout
       .split(/\r?\n/u)
       .filter((line) => line.length > 0)
-      .map((line) => JSON.parse(line) as JsonRpcReply);
+      .map((line) => asRecord(JSON.parse(line)));
     expect(replies).toHaveLength(2);
     expect(replies[0]).toMatchObject({
       id: 1,
@@ -285,7 +280,8 @@ describe("repo-knowledge MCP read server", () => {
         },
       },
     });
-    expect(readTools(replies[1]!).map((tool) => tool.name)).toEqual([
+    const listed = asRecord(replies[1]?.result).tools as { name: string }[];
+    expect(listed.map((tool) => tool.name)).toEqual([
       "get_rules",
       "search_knowledge",
       "get_knowledge",
@@ -307,22 +303,16 @@ interface ConnectOptions {
 }
 
 interface Connection {
-  readonly client: WireClient;
-  readonly initializeResult?: Record<string, unknown>;
-  readonly parameters: McpParameters;
+  readonly client: Client;
 }
 
 async function connect(
-  era: "legacy" | "modern",
+  era: McpEra,
   resolver: KnowledgeReadServiceResolver,
   options: ConnectOptions = {},
 ): Promise<Connection> {
   const [clientTransport, serverTransport] =
     InMemoryTransport.createLinkedPair();
-  const client = new WireClient(clientTransport);
-  clients.push(client);
-  await client.start();
-
   const errors: Error[] = [];
   const handle = serveRepoKnowledgeStdio({
     logger: {
@@ -342,28 +332,17 @@ async function connect(
     transport: serverTransport,
   });
   handles.push(handle);
+  const client = await connectClient(clientTransport, era);
+  clients.push(client);
 
-  if (era === "legacy") {
-    const response = await client.request("initialize", {
-      capabilities: {},
-      clientInfo: { name: "repo-knowledge-test", version: "1.0.0" },
-      protocolVersion: "2025-11-25",
-    });
-    await client.notify("notifications/initialized", {});
-    expect(errors).toEqual([]);
-    return {
-      client,
-      initializeResult: asRecord(response.result),
-      parameters: (params) => params,
-    };
+  if (era === "modern") {
+    expect(client.getNegotiatedProtocolVersion()).toBe(MODERN_PROTOCOL_VERSION);
+    expect(client.getDiscoverResult()?.supportedVersions).toContain(
+      MODERN_PROTOCOL_VERSION,
+    );
   }
-
-  const parameters = modernParameters();
-  const discovery = await client.request("server/discover", parameters({}));
-  expect(discovery).not.toHaveProperty("error");
-  expect(asRecord(discovery.result).supportedVersions).toContain("2026-07-28");
   expect(errors).toEqual([]);
-  return { client, parameters };
+  return { client };
 }
 
 function unavailableMutationResolver(): KnowledgeMutationServiceResolver {

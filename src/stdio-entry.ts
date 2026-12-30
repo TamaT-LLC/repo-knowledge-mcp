@@ -1,4 +1,5 @@
 import { createDefaultConversationIngestService } from "./conversation-ingest-runtime.js";
+import { createConversationDistillationTools } from "./host-assisted-conversation-runtime.js";
 import { GlobalStore } from "./global-store.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +22,7 @@ import {
 
 export interface StdioEntrySelection {
   readonly allowAlwaysReturnChanges?: boolean;
+  readonly allowConversationDistillation?: boolean;
   readonly allowConversationIngest?: boolean;
   readonly startupRepo?: string;
   readonly startupWorkspace?: string;
@@ -57,9 +59,25 @@ export async function serveDefaultRepoKnowledgeStdio(
     resolverOptions,
   );
 
-  const { allowConversationIngest, ...serverSelection } = selection;
+  const {
+    allowConversationDistillation,
+    allowConversationIngest,
+    ...serverSelection
+  } = selection;
   return serveRepoKnowledgeStdio({
     ...serverSelection,
+    ...(allowConversationDistillation
+      ? {
+          conversationDistillation: createConversationDistillationTools(
+            storage.rootPath,
+            (input) =>
+              new RepositoryResolver({
+                ...resolverOptions,
+                ...serverSelection,
+              }).resolve(input),
+          ),
+        }
+      : {}),
     ...(allowConversationIngest
       ? {
           conversationIngest: createDefaultConversationIngestService(
@@ -105,6 +123,7 @@ export function parseStdioEntryArguments(
   argv: readonly string[],
 ): StdioEntrySelection {
   let allowAlwaysReturnChanges = false;
+  let allowConversationDistillation = false;
   let allowConversationIngest = false;
   let startupRepo: string | undefined;
   let startupWorkspace: string | undefined;
@@ -115,6 +134,12 @@ export function parseStdioEntryArguments(
       if (allowAlwaysReturnChanges)
         throw new TypeError("duplicate --allow-always-return-changes");
       allowAlwaysReturnChanges = true;
+      continue;
+    }
+    if (token === "--allow-conversation-distillation") {
+      if (allowConversationDistillation)
+        throw new TypeError("duplicate --allow-conversation-distillation");
+      allowConversationDistillation = true;
       continue;
     }
     if (token === "--allow-conversation-ingest") {
@@ -149,6 +174,7 @@ export function parseStdioEntryArguments(
   }
   return {
     ...(allowAlwaysReturnChanges ? { allowAlwaysReturnChanges } : {}),
+    ...(allowConversationDistillation ? { allowConversationDistillation } : {}),
     ...(allowConversationIngest ? { allowConversationIngest } : {}),
     ...(startupRepo === undefined ? {} : { startupRepo }),
     ...(startupWorkspace === undefined ? {} : { startupWorkspace }),

@@ -22,6 +22,7 @@ import {
 } from "./conversation-config.js";
 import { ConversationAdminService } from "./conversation-admin-service.js";
 import { createDefaultConversationIngestService } from "./conversation-ingest-runtime.js";
+import { createConversationDistillationTools } from "./host-assisted-conversation-runtime.js";
 import { loadDistillationPrompt } from "./distillation-prompt.js";
 import { reduceDomainRecords } from "./domain-projection.js";
 import type { RepoKnowledgeConfig } from "./domain-schemas.js";
@@ -141,6 +142,23 @@ export async function createDefaultCliRuntime(
       return serveRepoKnowledgeStdio({
         ...(request.allowAlwaysReturnChanges
           ? { allowAlwaysReturnChanges: true }
+          : {}),
+        ...(request.allowConversationDistillation
+          ? {
+              conversationDistillation: createConversationDistillationTools(
+                storage.rootPath,
+                (input) =>
+                  new RepositoryResolver({
+                    ...resolverOptions,
+                    ...(request.startupRepo === undefined
+                      ? {}
+                      : { startupRepo: request.startupRepo }),
+                    ...(request.startupWorkspace === undefined
+                      ? {}
+                      : { startupWorkspace: request.startupWorkspace }),
+                  }).resolve(input),
+              ),
+            }
           : {}),
         ...(request.allowConversationIngest
           ? {

@@ -1,34 +1,38 @@
+import { execFileSync } from "node:child_process";
 import {
+  appendFile,
   chmod,
+  mkdir,
   mkdtemp,
-  readFile,
   readdir,
+  readFile,
   rm,
   stat,
   symlink,
   writeFile,
-  appendFile,
 } from "node:fs/promises";
-import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  parseConversationDistillationConfig,
   type ConversationDistillationConfig,
+  parseConversationDistillationConfig,
 } from "../src/conversation-config.js";
-import { ConversationKey } from "../src/conversation-key.js";
 import {
+  ConversationKey,
+  encodeConversationKeyFile,
+} from "../src/conversation-key.js";
+import {
+  matchesPurgeFilter,
   rawMatchTarget,
   storedMatchTarget,
-  matchesPurgeFilter,
   type UtteranceRecord,
 } from "../src/conversation-records.js";
 import {
-  ConversationStore,
   type ConversationCanonicalFollowUp,
+  ConversationStore,
   type ConversationStoreCheckpoint,
   type UtteranceDraft,
 } from "../src/conversation-store.js";
@@ -91,6 +95,14 @@ function projectAt(rawPath: string, name: string | null = null) {
     repo_id: name === null ? null : `R_${name.replace("/", "_")}`,
   };
 }
+
+/** A synthetic episodes.jsonl line in the PR4a format. */
+const EPISODE_LINE = `${JSON.stringify({
+  type: "episode",
+  episode_id: `ep_${"0".repeat(32)}`,
+  cluster_id: `cl_${"0".repeat(32)}`,
+  utterance_ids: [`utt_${"0".repeat(32)}`],
+})}\n`;
 
 class Crash extends Error {}
 
@@ -892,6 +904,57 @@ describe("purge", () => {
     ).rejects.toMatchObject({ code: "CONVERSATION_KEY_MISSING" });
   });
 
+  it("refuses a path purge when local.key is not the key the utterances were saved with", async () => {
+    await store().saveUtterances([draft({ session_id: "s1" })], config());
+    const keyPath = join(root, "conversations", "local.key");
+    const key = await readFile(keyPath);
+    await writeFile(keyPath, encodeConversationKeyFile(Buffer.alloc(32, 7)));
+    const before = await rawData();
+    const criteria = { project_path_prefix: "/Users/alice" };
+
+    await expect(store().previewPurge(criteria)).rejects.toMatchObject({
+      code: "CONVERSATION_KEY_MISMATCH",
+    });
+    await expect(store().purge(criteria)).rejects.toMatchObject({
+      code: "CONVERSATION_KEY_MISMATCH",
+    });
+    expect(await rawData()).toBe(before);
+    expect(await store().readPurgeFilters()).toEqual([]);
+
+    await writeFile(keyPath, key);
+    await expect(store().purge(criteria)).resolves.toMatchObject({
+      removed_utterances: 1,
+    });
+  });
+
+  it("refuses a path purge repeated after local.key was replaced", async () => {
+    const criteria = { project_path_prefix: "/Users/alice" };
+    // A backup brings the purged utterances back, and with them another key.
+    await store().saveUtterances([draft({ session_id: "s1" })], config());
+    const stored = await rawData();
+    await store().purge(criteria);
+    await writeFile(join(root, "conversations", "utterances.jsonl"), stored);
+    await writeFile(
+      join(root, "conversations", "local.key"),
+      encodeConversationKeyFile(Buffer.alloc(32, 7)),
+    );
+    await expect(store().purge(criteria)).rejects.toMatchObject({
+      code: "CONVERSATION_KEY_MISMATCH",
+    });
+    expect(await rawData()).toBe(stored);
+  });
+
+  it("purges by session under a key the utterances were not saved with", async () => {
+    await store().saveUtterances([draft({ session_id: "s1" })], config());
+    await writeFile(
+      join(root, "conversations", "local.key"),
+      encodeConversationKeyFile(Buffer.alloc(32, 7)),
+    );
+    await expect(store().purge({ session_id: "s1" })).resolves.toMatchObject({
+      removed_utterances: 1,
+    });
+  });
+
   it("matches a deep filter and excludeProjects through the same HMACs", async () => {
     const deep = "/Users/alice/w/a/b/c/d/e/f/g/h/i/j/k/l/m";
     await store().saveUtterances(
@@ -1337,6 +1400,7 @@ describe("purge", () => {
     ).rejects.toBeInstanceOf(Crash);
     const followUp = {
       failJobsFor: vi.fn(async () => undefined),
+      failJobsNotFromKey: vi.fn(async () => undefined),
       withdrawEvidenceFor: vi.fn(async () => undefined),
       withdrawEvidenceNotFromKey: vi.fn(async () => undefined),
     };
@@ -1365,6 +1429,9 @@ describe("purge", () => {
       failJobsFor: vi.fn(async () => {
         if (await lockHeld()) held.push("failJobsFor");
       }),
+      failJobsNotFromKey: vi.fn(async () => {
+        if (await lockHeld()) held.push("failJobsNotFromKey");
+      }),
       withdrawEvidenceFor: vi.fn(async () => {
         if (await lockHeld()) held.push("withdrawEvidenceFor");
       }),
@@ -1381,6 +1448,7 @@ describe("purge", () => {
       "withdrawEvidenceFor",
       "failJobsFor",
       "withdrawEvidenceNotFromKey",
+      "failJobsNotFromKey",
     ]);
     // Outside the operations the lock is free again.
     expect(await lockHeld()).toBe(false);
@@ -1658,6 +1726,27 @@ describe("purge", () => {
     expect(await readFile(episodes, "utf8")).not.toContain(old!.utterance_id);
   });
 
+  it("keeps an episode while any of its members is left after expiry", async () => {
+    await store().saveUtterances(
+      [draft({ timestamp: "2026-01-01T00:00:00.000Z" }), draft()],
+      config(),
+    );
+    const [old, recent] = await utterances();
+    const episodes = join(root, "conversations", "episodes.jsonl");
+    const line = `${JSON.stringify({ utterance_ids: [old!.utterance_id, recent!.utterance_id] })}\n`;
+    await writeFile(episodes, line, { mode: 0o600 });
+
+    await expect(
+      store().applyRetention(config({ retentionDays: 30 })),
+    ).resolves.toMatchObject({ expired: 1, removed_episodes: 0 });
+    expect(await readFile(episodes, "utf8")).toBe(line);
+    // A purge of the tombstone still drops the episode that names it.
+    await expect(
+      store().purge({ before: "2026-02-01T00:00:00.000Z" }),
+    ).resolves.toMatchObject({ removed_episodes: 1 });
+    expect(await readFile(episodes, "utf8")).toBe("");
+  });
+
   it("works before anything was ingested and refuses empty criteria", async () => {
     await expect(store().purge({ source: "codex" })).resolves.toMatchObject({
       filter_added: true,
@@ -1671,7 +1760,9 @@ describe("purge", () => {
     "purge:ids-recorded",
     "compaction:before-rename",
     "purge:compacted",
+    // M4-AC-049: stopped before stage 5 (jobs), or after it.
     "purge:evidence-withdrawn",
+    "purge:jobs-failed",
   ];
 
   it.each(PURGE_POINTS)(
@@ -1695,6 +1786,7 @@ describe("purge", () => {
         .sort();
       const followUp = {
         failJobsFor: vi.fn(async () => undefined),
+        failJobsNotFromKey: vi.fn(async () => undefined),
         withdrawEvidenceFor: vi.fn(async () => undefined),
         withdrawEvidenceNotFromKey: vi.fn(async () => undefined),
       };
@@ -1722,6 +1814,7 @@ describe("purge", () => {
           "purge:compacted": "compacted",
           "purge:evidence-withdrawn": "evidence_withdrawn",
           "purge:filter-appended": "filter_saved",
+          "purge:jobs-failed": "jobs_failed",
           "purge:ids-recorded": "ids_recorded",
         }[point as string],
       );
@@ -1762,7 +1855,7 @@ describe("reset-key", () => {
       // checkpoints.json and route-cache.json in their PR3 format.
       await writeFile(
         join(root, "conversations", file),
-        file.endsWith(".json") ? '{"schema_version":1}\n' : "{}\n",
+        file.endsWith(".json") ? '{"schema_version":1}\n' : EPISODE_LINE,
         { mode: 0o600 },
       );
     }
@@ -1773,6 +1866,7 @@ describe("reset-key", () => {
     const oldKeyId = await seed();
     const followUp = {
       failJobsFor: vi.fn(async () => undefined),
+      failJobsNotFromKey: vi.fn(async () => undefined),
       withdrawEvidenceFor: vi.fn(async () => undefined),
       withdrawEvidenceNotFromKey: vi.fn(async () => undefined),
     };
@@ -2086,6 +2180,56 @@ describe("reset-key", () => {
   });
 });
 
+describe("episodes", () => {
+  function episode(digit: string) {
+    return {
+      ...(JSON.parse(EPISODE_LINE) as Record<string, unknown>),
+      episode_id: `ep_${digit.repeat(32)}`,
+    } as never;
+  }
+
+  it("refuses a read-only plan when a purge starts while it reads", async () => {
+    await store().saveUtterances([draft({ session_id: "doomed" })], config());
+    const area = await store().readOnlyPlanningArea();
+    await expect(
+      crashingStore("purge:progress-recorded").purge({ session_id: "doomed" }),
+    ).rejects.toBeInstanceOf(Crash);
+
+    await expect(area.readRecords()).rejects.toMatchObject({
+      code: "CONVERSATION_PURGE_PENDING",
+    });
+    await expect(area.readEpisodes()).rejects.toMatchObject({
+      code: "CONVERSATION_PURGE_PENDING",
+    });
+  });
+
+  it("appends a run's episodes all or none", async () => {
+    await store().saveUtterances([draft()], config());
+    const path = join(root, "conversations", "episodes.jsonl");
+    await writeFile(path, EPISODE_LINE, { mode: 0o600 });
+
+    await expect(
+      crashingStore("episodes:before-rename").withJobPlanningLock((area) =>
+        area.appendEpisodes([episode("1"), episode("2")]),
+      ),
+    ).rejects.toBeInstanceOf(Crash);
+    expect(await readFile(path, "utf8")).toBe(EPISODE_LINE);
+    expect(
+      (await readdir(join(root, "conversations"))).filter((name) =>
+        name.includes(".tmp"),
+      ),
+    ).toEqual([]);
+
+    await store().withJobPlanningLock((area) =>
+      area.appendEpisodes([episode("1"), episode("2")]),
+    );
+    expect(
+      (await store().readEpisodes()).map((record) => record.episode_id),
+    ).toEqual([0, 1, 2].map((digit) => `ep_${String(digit).repeat(32)}`));
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+  });
+});
+
 describe("an empty or damaged data area", () => {
   it("refuses a blank storage root for reads as for writes", async () => {
     await expect(new ConversationStore("").status()).rejects.toMatchObject({
@@ -2193,14 +2337,46 @@ describe("an empty or damaged data area", () => {
 });
 
 describe("status", () => {
+  it("reports an unreadable episodes file and still counts the rest", async () => {
+    await store().saveUtterances([draft()], config());
+    const current = store();
+    vi.spyOn(current, "readEpisodes").mockRejectedValueOnce(
+      Object.assign(new Error("EACCES: permission denied"), {
+        code: "EACCES",
+      }),
+    );
+
+    const status = await current.status();
+
+    expect(status).toMatchObject({ clusters: null, utterances: { total: 1 } });
+    expect(status.warnings.map((warning) => warning.code)).toContain(
+      "CONVERSATION_DATA_UNREADABLE",
+    );
+    expect(await current.status()).toMatchObject({ clusters: 0 });
+  });
+
+  it("reports an episodes path that is not a file and still counts the rest", async () => {
+    await store().saveUtterances([draft()], config());
+    await mkdir(join(root, "conversations", "episodes.jsonl"));
+
+    const status = await store().status();
+
+    expect(status).toMatchObject({ clusters: null, utterances: { total: 1 } });
+    expect(status.warnings.map((warning) => warning.code)).toContain(
+      "CONVERSATION_DATA_PATH_UNSAFE",
+    );
+  });
+
   it("reads without creating anything", async () => {
     const status = await store().status();
 
     expect(status).toEqual({
+      clusters: 0,
       data_directory: { present: false },
       key: { key_id: null, state: "missing" },
       purge: { filters: 0, in_progress: null },
       reset_pending: null,
+      transmitted_characters: { host_assisted: 0, provider: 0 },
       utterances: {
         by_source: { "claude-code": 0, codex: 0 },
         superseded: 0,

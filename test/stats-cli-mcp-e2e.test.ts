@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { execa } from "execa";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { runJsonRpcOverStdio } from "./helpers/stdio-jsonrpc-client.js";
+import { withMcpServer } from "../scripts/mcp-stdio-client.mjs";
 import {
   CanonicalTransactionStore,
   StatsOutputSchema,
@@ -37,12 +37,6 @@ const WINDOW = {
   until: "2026-08-03T00:00:00.000Z",
 } as const;
 const E2E_TIMEOUT_MS = 120_000;
-
-interface JsonRpcReply {
-  readonly error?: unknown;
-  readonly id?: number | string;
-  readonly result?: unknown;
-}
 
 interface StatsEnvironment {
   readonly env: NodeJS.ProcessEnv;
@@ -113,29 +107,17 @@ describe("stats CLI and MCP E2E over a real CLI process and stdio client", () =>
     ]);
 
     // 4. The real stdio client lists and calls the same read-only tool.
-    const replies = await runMcpStats(environment, {
+    const { result, tools } = await runMcpStats(environment, {
       repo: REPOSITORY,
       ...WINDOW,
     });
-    const listReply = replies.find((reply) => reply.id === 2);
-    const toolNames = readToolNames(listReply);
-    expect(toolNames).toContain("stats");
-    const statsTool = readTools(listReply).find(
-      (tool) => asRecord(tool).name === "stats",
-    );
-    expect(asRecord(asRecord(statsTool).annotations)).toEqual({
+    const statsTool = tools.find((tool) => tool.name === "stats");
+    expect(statsTool?.annotations).toEqual({
       destructiveHint: false,
       idempotentHint: true,
       openWorldHint: false,
       readOnlyHint: true,
     });
-    const callReply = replies.find((reply) => reply.id === 3);
-    expect(callReply).toBeDefined();
-    expect(callReply).not.toHaveProperty("error");
-    const result = callReply!.result as {
-      readonly isError?: boolean;
-      readonly structuredContent?: unknown;
-    };
     expect(result.isError).not.toBe(true);
     const mcpStats = StatsOutputSchema.parse(result.structuredContent);
 
@@ -217,44 +199,28 @@ async function runCliStats(
   };
 }
 
-/** Drives the packaged stdio server with a newline-delimited JSON-RPC client. */
+/** Lists and calls `stats` through the packaged stdio server. */
 async function runMcpStats(
   environment: StatsEnvironment,
   toolArguments: Record<string, unknown>,
-): Promise<JsonRpcReply[]> {
-  const messages = [
+) {
+  const { stderr, value } = await withMcpServer(
     {
-      id: 1,
-      jsonrpc: "2.0",
-      method: "initialize",
-      params: {
-        capabilities: {},
-        clientInfo: { name: "stats-e2e", version: "1.0.0" },
-        protocolVersion: "2025-11-25",
-      },
+      args: ["dist/bin.js", "serve"],
+      command: process.execPath,
+      cwd: process.cwd(),
+      env: environment.env,
     },
-    { jsonrpc: "2.0", method: "notifications/initialized", params: {} },
-    { id: 2, jsonrpc: "2.0", method: "tools/list", params: {} },
-    {
-      id: 3,
-      jsonrpc: "2.0",
-      method: "tools/call",
-      params: { arguments: toolArguments, name: "stats" },
-    },
-  ];
-  const { replies, stderr } = await runJsonRpcOverStdio({
-    args: ["dist/bin.js", "serve"],
-    command: process.execPath,
-    cwd: process.cwd(),
-    env: environment.env,
-    messages,
-  });
-  expect(stderr).toBe("");
-  // Every stdout frame must remain valid JSON-RPC while stats runs.
-  expect(replies.every((reply) => "id" in reply || "method" in reply)).toBe(
-    true,
+    async (client) => ({
+      result: await client.callTool({
+        arguments: toolArguments,
+        name: "stats",
+      }),
+      tools: (await client.listTools()).tools,
+    }),
   );
-  return replies;
+  expect(stderr).toBe("");
+  return value;
 }
 
 async function repositoryDirectory(
@@ -423,23 +389,6 @@ function canonicalRecord<T>(
     schema_version: 1,
     transaction_id: createDomainId("transaction"),
   };
-}
-
-function readTools(reply: JsonRpcReply | undefined): readonly unknown[] {
-  const tools = asRecord(reply?.result).tools;
-  if (!Array.isArray(tools)) throw new TypeError("tools/list failed");
-  return tools;
-}
-
-function readToolNames(reply: JsonRpcReply | undefined): readonly string[] {
-  return readTools(reply).map((tool) => String(asRecord(tool).name));
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new TypeError("expected an object");
-  }
-  return value as Record<string, unknown>;
 }
 
 /**

@@ -1,272 +1,104 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFile } from "node:fs/promises";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
+
+import { withMcpServer } from "../scripts/mcp-stdio-client.mjs";
 
 const REPOSITORY = "owner/repository";
-// サーバー起動直後の initialize は CPU 競合下で 5 秒を超えることがあるため、
-// vitest の testTimeout(30s) より先に誤発火しない範囲で余裕を持たせる。
-const RPC_TIMEOUT_MS = 15_000;
-const SIGKILL_GRACE_MS = 5_000;
 const KNOWLEDGE_ID = "kn_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const JOB_ID = "job_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const HASH = `sha256:${"a".repeat(64)}`;
-const children: StdioProcessClient[] = [];
 const packageManifest = JSON.parse(
   await readFile(new URL("../package.json", import.meta.url), "utf8"),
 ) as { version: string };
 
-afterEach(async () => {
-  await Promise.all(children.splice(0).map((client) => client.close()));
-});
-
-describe("M1 real stdio MCP E2E", () => {
-  it("lists and successfully calls every tool without stdout contamination", async () => {
-    const client = new StdioProcessClient();
-    children.push(client);
-    await client.start();
-
-    const initialized = await client.request("initialize", {
-      capabilities: {},
-      clientInfo: { name: "m1-stdio-gate", version: "1.0.0" },
-      protocolVersion: "2025-11-25",
-    });
-    expect(initialized).toMatchObject({
-      result: {
-        serverInfo: {
-          name: "repo-knowledge",
-          version: packageManifest.version,
-        },
-      },
-    });
-    client.notify("notifications/initialized", {});
-
-    const listed = await client.request("tools/list", {});
-    const toolNames = readTools(listed).sort();
-    expect(toolNames).toEqual([
-      "add_knowledge",
-      "get_knowledge",
-      "get_rules",
-      "ingest_pr",
-      "prepare_distillation",
-      "record_outcome",
-      "search_knowledge",
-      "stats",
-      "submit_distillation",
-      "sync_repo",
-      "update_knowledge",
-    ]);
-
-    const calls: Readonly<Record<string, Record<string, unknown>>> = {
-      add_knowledge: {
-        category: "architecture",
-        detail: "stdio fixture detail",
-        repo: REPOSITORY,
-        rule: "Keep stdio clean",
-        scope: ["src/**"],
-        severity: "must",
-      },
-      get_knowledge: { id: KNOWLEDGE_ID, repo: REPOSITORY },
-      get_rules: { file_paths: ["src/index.ts"], repo: REPOSITORY },
-      ingest_pr: { pr_number: 7, repo: REPOSITORY },
-      prepare_distillation: { repo: REPOSITORY },
-      record_outcome: {
-        at: "2026-08-07T00:00:00.000Z",
-        context: { task_id: "m1-stdio-gate" },
-        event_id: "evt_01ARZ3NDEKTSV4RRFFQ69G5FAV",
-        knowledge_id: KNOWLEDGE_ID,
-        note: "observed the stdio fixture result",
-        outcome: "applied",
-        repo: REPOSITORY,
-        result_observed: true,
-      },
-      search_knowledge: { query: "stdio", repo: REPOSITORY },
-      stats: { repo: REPOSITORY },
-      submit_distillation: {
-        candidates: [],
-        job_id: JOB_ID,
-        lease_generation: 1,
-        lease_token: "lease-token",
-        phase: "extract",
-        repo: REPOSITORY,
-        request_schema_version: 1,
-        skip_reason: "typo",
-        submission_id: "stdio-submission",
-        thread_fingerprint: HASH,
-      },
-      sync_repo: { repo: REPOSITORY, since: "2026-08-01T00:00:00.000Z" },
-      update_knowledge: {
-        expected_etag: "a".repeat(64),
-        expected_revision: 1,
-        id: KNOWLEDGE_ID,
-        patch: { rule: "Keep every stdio frame valid JSON-RPC" },
-        repo: REPOSITORY,
-      },
-    };
-    for (const name of toolNames) {
-      const response = await client.request("tools/call", {
-        arguments: calls[name],
-        name,
-      });
-      expect(response).not.toHaveProperty("error");
-      expect(response).toMatchObject({
-        result: { content: expect.any(Array) },
-      });
-      expect((response.result as { isError?: boolean }).isError).not.toBe(true);
-    }
-
-    expect(client.invalidStdout).toEqual([]);
-    expect(client.messages.every(isJsonRpcMessage)).toBe(true);
-    expect(client.stderr).toBe("");
-  });
-});
-
-class StdioProcessClient {
-  readonly invalidStdout: string[] = [];
-  readonly messages: Array<Record<string, unknown>> = [];
-  stderr = "";
-
-  private child: ChildProcessWithoutNullStreams | null = null;
-  private nextId = 0;
-  private readonly pending = new Map<
-    number,
+// M1 gate: the real stdio server answers every tool, and stdout carries only
+// JSON-RPC (withMcpServer fails on any other line).
+it("lists and successfully calls every tool without stdout contamination", async () => {
+  const { stderr } = await withMcpServer(
     {
-      reject(error: Error): void;
-      resolve(value: Record<string, unknown>): void;
-      timer: ReturnType<typeof setTimeout>;
-    }
-  >();
-  private stdoutBuffer = "";
-
-  async start(): Promise<void> {
-    this.child = spawn(
-      process.execPath,
-      ["--input-type=module", "--eval", SERVER_SOURCE],
-      { cwd: process.cwd(), stdio: "pipe" },
-    );
-    this.child.stdout.setEncoding("utf8");
-    this.child.stderr.setEncoding("utf8");
-    this.child.stdout.on("data", (chunk: string) => this.consumeStdout(chunk));
-    this.child.stderr.on("data", (chunk: string) => {
-      this.stderr += chunk;
-    });
-    this.child.once("exit", (code, signal) => {
-      if (this.pending.size === 0) return;
-      const error = new Error(
-        `stdio fixture exited early (${String(code)}, ${String(signal)})`,
-      );
-      for (const pending of this.pending.values()) {
-        clearTimeout(pending.timer);
-        pending.reject(error);
-      }
-      this.pending.clear();
-    });
-    await new Promise<void>((resolve, reject) => {
-      this.child!.once("spawn", resolve);
-      this.child!.once("error", reject);
-    });
-  }
-
-  notify(method: string, params: Record<string, unknown>): void {
-    this.send({ jsonrpc: "2.0", method, params });
-  }
-
-  request(
-    method: string,
-    params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    const id = ++this.nextId;
-    const response = new Promise<Record<string, unknown>>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`timed out waiting for ${method}`));
-      }, RPC_TIMEOUT_MS);
-      this.pending.set(id, { reject, resolve, timer });
-    });
-    this.send({ id, jsonrpc: "2.0", method, params });
-    return response;
-  }
-
-  async close(): Promise<void> {
-    const child = this.child;
-    this.child = null;
-    if (
-      child === null ||
-      child.exitCode !== null ||
-      child.signalCode !== null
-    ) {
-      return;
-    }
-    child.stdin.end();
-    child.kill("SIGTERM");
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
-        child.kill("SIGKILL");
-        resolve();
-      }, SIGKILL_GRACE_MS);
-      child.once("exit", () => {
-        clearTimeout(timer);
-        resolve();
+      args: ["--input-type=module", "--eval", SERVER_SOURCE],
+      command: process.execPath,
+      cwd: process.cwd(),
+      env: process.env,
+    },
+    async (client) => {
+      expect(client.getServerVersion()).toMatchObject({
+        name: "repo-knowledge",
+        version: packageManifest.version,
       });
-    });
-  }
 
-  private send(message: Record<string, unknown>): void {
-    if (this.child === null) throw new Error("stdio fixture is not running");
-    this.child.stdin.write(`${JSON.stringify(message)}\n`);
-  }
+      const { tools } = await client.listTools();
+      const toolNames = tools.map((tool) => tool.name).sort();
+      expect(toolNames).toEqual([
+        "add_knowledge",
+        "get_knowledge",
+        "get_rules",
+        "ingest_pr",
+        "prepare_distillation",
+        "record_outcome",
+        "search_knowledge",
+        "stats",
+        "submit_distillation",
+        "sync_repo",
+        "update_knowledge",
+      ]);
 
-  private consumeStdout(chunk: string): void {
-    this.stdoutBuffer += chunk;
-    while (true) {
-      const newline = this.stdoutBuffer.indexOf("\n");
-      if (newline < 0) return;
-      const line = this.stdoutBuffer.slice(0, newline).replace(/\r$/u, "");
-      this.stdoutBuffer = this.stdoutBuffer.slice(newline + 1);
-      if (line.length === 0) continue;
-      let message: Record<string, unknown>;
-      try {
-        const value = JSON.parse(line) as unknown;
-        if (!isRecord(value)) throw new TypeError("frame is not an object");
-        message = value;
-      } catch {
-        this.invalidStdout.push(line);
-        continue;
+      const calls: Readonly<Record<string, Record<string, unknown>>> = {
+        add_knowledge: {
+          category: "architecture",
+          detail: "stdio fixture detail",
+          repo: REPOSITORY,
+          rule: "Keep stdio clean",
+          scope: ["src/**"],
+          severity: "must",
+        },
+        get_knowledge: { id: KNOWLEDGE_ID, repo: REPOSITORY },
+        get_rules: { file_paths: ["src/index.ts"], repo: REPOSITORY },
+        ingest_pr: { pr_number: 7, repo: REPOSITORY },
+        prepare_distillation: { repo: REPOSITORY },
+        record_outcome: {
+          at: "2026-08-07T00:00:00.000Z",
+          context: { task_id: "m1-stdio-gate" },
+          event_id: "evt_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+          knowledge_id: KNOWLEDGE_ID,
+          note: "observed the stdio fixture result",
+          outcome: "applied",
+          repo: REPOSITORY,
+          result_observed: true,
+        },
+        search_knowledge: { query: "stdio", repo: REPOSITORY },
+        stats: { repo: REPOSITORY },
+        submit_distillation: {
+          candidates: [],
+          job_id: JOB_ID,
+          lease_generation: 1,
+          lease_token: "lease-token",
+          phase: "extract",
+          repo: REPOSITORY,
+          request_schema_version: 1,
+          skip_reason: "typo",
+          submission_id: "stdio-submission",
+          thread_fingerprint: HASH,
+        },
+        sync_repo: { repo: REPOSITORY, since: "2026-08-01T00:00:00.000Z" },
+        update_knowledge: {
+          expected_etag: "a".repeat(64),
+          expected_revision: 1,
+          id: KNOWLEDGE_ID,
+          patch: { rule: "Keep every stdio frame valid JSON-RPC" },
+          repo: REPOSITORY,
+        },
+      };
+      for (const name of toolNames) {
+        const result = await client.callTool({ arguments: calls[name], name });
+        expect(result.content).toEqual(expect.any(Array));
+        expect(result.isError).not.toBe(true);
       }
-      this.messages.push(message);
-      const id = message.id;
-      if (typeof id !== "number") continue;
-      const pending = this.pending.get(id);
-      if (pending === undefined) continue;
-      clearTimeout(pending.timer);
-      this.pending.delete(id);
-      pending.resolve(message);
-    }
-  }
-}
-
-function readTools(response: Record<string, unknown>): string[] {
-  const result = asRecord(response.result);
-  if (!Array.isArray(result.tools)) throw new TypeError("tools/list failed");
-  return result.tools.map((tool) => {
-    const name = asRecord(tool).name;
-    if (typeof name !== "string") throw new TypeError("tool has no name");
-    return name;
-  });
-}
-
-function isJsonRpcMessage(value: Record<string, unknown>): boolean {
-  return value.jsonrpc === "2.0";
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  if (!isRecord(value)) throw new TypeError("expected an object");
-  return value;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+    },
+  );
+  expect(stderr).toBe("");
+});
 
 const SERVER_SOURCE = `
 import { serveRepoKnowledgeStdio } from "./dist/experimental.js";

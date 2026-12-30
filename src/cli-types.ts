@@ -3,7 +3,10 @@ import type {
   KnowledgeStatus,
 } from "./domain-schemas.js";
 import type { AdminPlaneService } from "./admin-plane-service.js";
-import type { ConversationAdminOperations } from "./conversation-admin-service.js";
+import type {
+  ConversationAdminOperations,
+  DistillConversationsCommand,
+} from "./conversation-admin-service.js";
 import type {
   ConversationIngestRequest,
   ConversationIngestService,
@@ -45,6 +48,7 @@ export interface RepoKnowledgeCliIo {
 
 export interface RepoKnowledgeServeRequest {
   readonly allowAlwaysReturnChanges?: boolean;
+  readonly allowConversationDistillation?: boolean;
   readonly allowConversationIngest?: boolean;
   readonly startupRepo?: string;
   readonly startupWorkspace?: string;
@@ -173,6 +177,10 @@ export type ParsedCliCommand =
   | { readonly kind: "reindex-global" | "always-return-list" }
   | { readonly kind: "conversations-status" }
   | {
+      readonly kind: "distill-conversations";
+      readonly request: DistillConversationsCommand;
+    }
+  | {
       readonly kind: "ingest-conversations";
       readonly request: ConversationIngestRequest;
     }
@@ -209,6 +217,7 @@ export type ParsedCliCommand =
   | {
       readonly kind: "serve";
       readonly allowAlwaysReturnChanges?: true;
+      readonly allowConversationDistillation?: true;
       readonly allowConversationIngest?: true;
       readonly selection: CliRepositorySelection;
     }

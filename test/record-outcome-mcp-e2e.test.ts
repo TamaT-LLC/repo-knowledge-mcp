@@ -16,10 +16,7 @@ import { GlobalStore } from "../src/global-store.js";
 import { createDomainId } from "../src/ids.js";
 import { afterEach, describe, expect, it } from "vitest";
 
-import {
-  type JsonRpcFrame as JsonRpcReply,
-  runJsonRpcOverStdio,
-} from "./helpers/stdio-jsonrpc-client.js";
+import { withMcpServer } from "../scripts/mcp-stdio-client.mjs";
 import {
   CanonicalTransactionStore,
   KnowledgeReadService,
@@ -83,7 +80,7 @@ describe("record_outcome MCP E2E over a real stdio server and canonical store", 
     };
     // 1. get_rules hands out the id the agent will report an outcome for.
     const before = await runServe(environment, [
-      request(2, "tools/list", {}),
+      listTools(2),
       callTool(3, "get_rules", {
         file_paths: ["src/feature/a.ts"],
         repo: REPOSITORY,
@@ -221,7 +218,7 @@ describe("personal rules over CLI and MCP", () => {
     const setAlwaysReturn = (knowledge_id: string, enabled: boolean) =>
       tool("set_global_always_return", { knowledge_id, enabled });
     const before = await runServe(environment, [
-      request(2, "tools/list", {}),
+      listTools(2),
       callTool(3, "get_rules", { repo: REPOSITORY, file_paths: ["src/x.ts"] }),
     ]);
     expect(listedToolNames(replyById(before, 2))).not.toContain(
@@ -244,7 +241,7 @@ describe("personal rules over CLI and MCP", () => {
     expect(structuredContent(empty, 2)).toEqual(structuredContent(before, 3));
     const listed = await runServe(
       environment,
-      [request(2, "tools/list", {})],
+      [listTools(2)],
       ["--allow-always-return-changes"],
     );
     expect(listedToolNames(replyById(listed, 2))).toContain(
@@ -499,16 +496,28 @@ finally:
           : { rule: "Validate schema" },
       );
     const timestamp = CREATED_AT;
+    // Canonical conversation evidence never carries utterance text; the
+    // summary must still not echo the utterance or evidence identifiers.
     const evidence = {
       knowledge_id: conversationId,
       evidence_id: createDomainId("evidence"),
-      utterance_id: "utt-private",
-      excerpt: "confidential-snippet",
-      status: "active",
-      polarity: "supports",
-      session_key: "s1",
+      utterance_id: `utt_${"ab".repeat(16)}`,
+      source: "claude-code",
+      session_key: `ses_${"1".repeat(32)}`,
+      session_kind: "real",
+      key_id: "0123456789abcdef",
       project_key: "p1",
       observed_at: timestamp,
+      polarity: "supports",
+      signals: [],
+      human_tier: "human",
+      status: "active",
+    };
+    const withdrawn = {
+      ...evidence,
+      evidence_id: createDomainId("evidence"),
+      session_key: `ses_${"2".repeat(32)}`,
+      project_key: "p2",
     };
     const transactionId = createDomainId("transaction");
     await global.store.commit({
@@ -516,19 +525,17 @@ finally:
       transactionId,
       fileWrites: [],
       appendRecords: [
-        evidence,
-        {
-          ...evidence,
-          evidence_id: createDomainId("evidence"),
-          session_key: "invalid-session",
-          project_key: "invalid-project",
-          observed_at: "2026-01-01",
-        },
-      ].map((payload) => ({
+        ["ConversationEvidenceCreated", evidence],
+        ["ConversationEvidenceCreated", withdrawn],
+        [
+          "ConversationEvidenceWithdrawn",
+          { ...withdrawn, status: "withdrawn" },
+        ],
+      ].map(([recordType, payload]) => ({
         targetPath: "events/conversation_evidence.jsonl",
         record: {
           schema_version: 1,
-          record_type: "ConversationEvidenceCreated",
+          record_type: recordType as string,
           recorded_at: timestamp,
           record_id: createDomainId("event"),
           transaction_id: transactionId,
@@ -651,9 +658,16 @@ finally:
         has_conflict: false,
       },
     });
-    expect(JSON.stringify(detail)).not.toMatch(
-      /utt-private|confidential-snippet|utterance-private|Record outcome E2E fixture detail/,
-    );
+    const serialized = JSON.stringify(detail);
+    for (const hidden of [
+      evidence.evidence_id,
+      evidence.utterance_id,
+      evidence.session_key,
+      "utterance-private",
+      "Record outcome E2E fixture detail",
+    ]) {
+      expect(serialized).not.toContain(hidden);
+    }
   });
 });
 
@@ -728,7 +742,7 @@ describe("global matches across repeated reads", () => {
         globalStore: global,
       }).getKnowledge({ id: UNKNOWN_ID }),
     ).rejects.toMatchObject({ code: "KNOWLEDGE_NOT_FOUND" });
-    expect(replyById(replies, 2).result).toMatchObject({
+    expect(replyById(replies, 2)).toMatchObject({
       structuredContent: {
         global_read_failed: true,
         matched_count: 1,
@@ -1054,20 +1068,25 @@ describe("global store review follow-ups", () => {
   });
 });
 
-function request(
-  id: number,
-  method: string,
-  params: Record<string, unknown>,
-): Record<string, unknown> {
-  return { id, jsonrpc: "2.0", method, params };
+/** One MCP call; the id only labels its result. */
+interface McpCall {
+  readonly arguments?: Record<string, unknown>;
+  readonly id: number;
+  readonly name?: string;
+}
+
+type McpReplies = ReadonlyMap<number, Record<string, unknown>>;
+
+function listTools(id: number): McpCall {
+  return { id };
 }
 
 function callTool(
   id: number,
   name: string,
   toolArguments: Record<string, unknown>,
-): Record<string, unknown> {
-  return request(id, "tools/call", { arguments: toolArguments, name });
+): McpCall {
+  return { arguments: toolArguments, id, name };
 }
 
 function runCli(environment: OutcomeEnvironment, ...args: string[]) {
@@ -1077,68 +1096,53 @@ function runCli(environment: OutcomeEnvironment, ...args: string[]) {
   });
 }
 
-/** Drives the packaged stdio server with a newline-delimited JSON-RPC client. */
+/** Runs the calls in order against one packaged stdio server process. */
 async function runServe(
   environment: OutcomeEnvironment,
-  calls: readonly Record<string, unknown>[],
+  calls: readonly McpCall[],
   flags: string[] = [],
-): Promise<JsonRpcReply[]> {
-  const messages = [
-    request(1, "initialize", {
-      capabilities: {},
-      clientInfo: { name: "record-outcome-e2e", version: "1.0.0" },
-      protocolVersion: "2025-11-25",
-    }),
-    { jsonrpc: "2.0", method: "notifications/initialized", params: {} },
-    ...calls,
-  ];
-  const { replies, stderr } = await runJsonRpcOverStdio({
-    args: ["dist/bin.js", "serve", ...flags],
-    command: process.execPath,
-    cwd: process.cwd(),
-    env: environment.env,
-    messages,
-  });
-  expect(stderr).toBe("");
-  // Every stdout frame must remain valid JSON-RPC while outcomes are recorded.
-  expect(replies.every((reply) => "id" in reply || "method" in reply)).toBe(
-    true,
+): Promise<McpReplies> {
+  const { stderr, value } = await withMcpServer(
+    {
+      args: ["dist/bin.js", "serve", ...flags],
+      command: process.execPath,
+      cwd: process.cwd(),
+      env: environment.env,
+    },
+    async (client) => {
+      const replies = new Map<number, Record<string, unknown>>();
+      for (const { arguments: args, id, name } of calls) {
+        replies.set(
+          id,
+          name === undefined
+            ? await client.listTools()
+            : await client.callTool({ arguments: args, name }),
+        );
+      }
+      return replies;
+    },
   );
-  return replies;
+  expect(stderr).toBe("");
+  return value;
 }
 
-function listedToolNames(reply: JsonRpcReply): string[] {
-  const result = reply.result as { readonly tools?: unknown };
-  if (!Array.isArray(result.tools)) throw new TypeError("tools/list failed");
-  return result.tools.map((tool) => {
-    const name = (tool as { readonly name?: unknown }).name;
-    if (typeof name !== "string") throw new TypeError("tool has no name");
-    return name;
-  });
+function listedToolNames(result: Record<string, unknown>): string[] {
+  const { tools } = result as { readonly tools: { readonly name: string }[] };
+  return tools.map((tool) => tool.name);
 }
 
-function replyById(replies: readonly JsonRpcReply[], id: number): JsonRpcReply {
-  const reply = replies.find((candidate) => candidate.id === id);
-  expect(reply, `missing JSON-RPC reply ${String(id)}`).toBeDefined();
-  expect(reply).not.toHaveProperty("error");
+function replyById(replies: McpReplies, id: number): Record<string, unknown> {
+  const reply = replies.get(id);
+  expect(reply, `missing MCP reply ${String(id)}`).toBeDefined();
   return reply!;
 }
 
-function structuredContent(
-  replies: readonly JsonRpcReply[],
-  id: number,
-): unknown {
-  const result = replyById(replies, id).result as {
-    readonly structuredContent?: unknown;
-  };
-  return result.structuredContent;
+function structuredContent(replies: McpReplies, id: number): unknown {
+  return replyById(replies, id).structuredContent;
 }
 
-function errorCode(replies: readonly JsonRpcReply[], id: number): string {
-  const result = replyById(replies, id).result as {
-    readonly isError?: boolean;
-  };
-  expect(result.isError).toBe(true);
+function errorCode(replies: McpReplies, id: number): string {
+  expect(replyById(replies, id).isError).toBe(true);
   const parsed = RecordOutcomeOutputSchema.parse(
     structuredContent(replies, id),
   );
