@@ -16,7 +16,7 @@ Issueを作る前に、既存Issueと[READMEのトラブルシュート](./READM
 
 Node.js 22.13.0以上の22.x、または24.0.0以上を使用してください。
 CLI の対話操作を検証するテストでは Python 3 の PTY を使うため、`python3` を PATH に追加してください。
-CIの検証対象はNode.js 22と24です。許容範囲の正本は[package.json](./package.json)の`engines.node`です。
+CIの検証対象はNode.js 22、24、26です。許容範囲の正本は[package.json](./package.json)の`engines.node`です。
 ただし開発ではNode.js 25を使えません。テストに使うVitest 5の`engines.node`が`^22.12.0 || ^24.0.0 || >=26.0.0`で、25を含まないためです。
 依存packageのlifecycle scriptは、registry signatureと既知vulnerabilityを確認してから実行します。
 
@@ -59,7 +59,7 @@ npm run package:smoke
 ```
 
 文書だけの変更でも、少なくとも`npm run docs:check`と`npm run format:check`を実行してください。
-Pull RequestのCIはNode.js 22と24で全gateを再実行します。
+Pull RequestのCIはNode.js 22、24、26で全gateを再実行します。
 
 ### Coverage gate
 
@@ -92,7 +92,7 @@ CLIの引数処理、setup、ジョブの状態遷移、評価・運用用CLIの
 | Statements | 83.78% | 83% |
 
 閾値はmainでcoverageが上がったときに引き上げ、原則として下げません。
-更新時はNode.js 22と24で`npm run test:coverage`を実行し、低い方の実測値を超えない整数へ変更してください。
+更新時はNode.js 22、24、26で`npm run test:coverage`を実行し、最も低い実測値を超えない整数へ変更してください。
 除外対象の追加や閾値の引き下げが必要な場合は、理由と影響範囲をIssueとPull Requestへ記録してください。
 
 ## Pull Requestを作る
